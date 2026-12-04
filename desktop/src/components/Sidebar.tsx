@@ -20,6 +20,7 @@ interface SidebarProps {
   relayConnected: boolean;
   relayStatusText: string;
   scanningLan: boolean;
+  scanHint?: string;
   onScanLan: () => void;
   onOpenSettings: () => void;
   onOpenAddManual: () => void;
@@ -33,6 +34,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   relayConnected,
   relayStatusText,
   scanningLan,
+  scanHint,
   onScanLan,
   onOpenSettings,
   onOpenAddManual,
@@ -84,14 +86,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <div className="sidebar-actions">
         <button className="btn" style={{ flex: 1 }} onClick={onScanLan} disabled={scanningLan}>
-          <Radio size={13} className={scanningLan ? 'spin' : ''} />
-          {scanningLan ? '扫描局域网...' : '扫描局域网'}
+          <Radio size={13} />
+          {scanningLan ? '扫描中...' : '扫描局域网'}
         </button>
         <button className="btn btn-primary" onClick={onOpenAddManual}>
           <Plus size={13} />
           添加主机
         </button>
       </div>
+
+      {scanHint && (
+        <div
+          style={{
+            margin: '0 12px 6px',
+            padding: '6px 9px',
+            borderRadius: 7,
+            background: 'rgba(59, 130, 246, 0.1)',
+            border: '1px solid rgba(59, 130, 246, 0.22)',
+            color: 'var(--text-secondary)',
+            fontSize: 11,
+            lineHeight: 1.4,
+          }}
+        >
+          {scanHint}
+        </div>
+      )}
 
       <div className="sidebar-list">
         {grouped.length === 0 ? (

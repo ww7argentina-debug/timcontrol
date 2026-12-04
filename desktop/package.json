@@ -1,7 +1,7 @@
 {
   "name": "timcontrol-desktop",
   "productName": "TimControl",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "TimControl - Private full-privilege cross-platform remote desktop controller for macOS, Windows & Ubuntu",
   "author": "TimControl",
   "main": "dist-electron/main.cjs",
@@ -48,7 +48,10 @@
       "icon": "build/icon.png",
       "target": ["dmg"],
       "artifactName": "TimControl-${version}-mac-${arch}.${ext}",
-      "darkModeSupport": true
+      "darkModeSupport": true,
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "TimControl 需要访问本地局域网，用于自动发现并高速直连您家里的 Windows、Unraid 虚拟机和 Ubuntu 设备。"
+      }
     },
     "dmg": {
       "title": "TimControl ${version} ${arch}"

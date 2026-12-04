@@ -49,7 +49,7 @@ declare global {
     timcontrol?: {
       platform: string;
       getVersion: () => Promise<string>;
-      discoverLAN: () => Promise<DeviceInfo[]>;
+      discoverLAN: () => Promise<{ devices: DeviceInfo[]; subnets: string[] } | DeviceInfo[]>;
       readClipboard: () => Promise<string>;
       writeClipboard: (text: string) => Promise<void>;
       checkUpdate: (opts: { repo?: string; token?: string }) => Promise<UpdateCheckResult>;

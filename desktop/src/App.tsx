@@ -54,6 +54,7 @@ export const App: React.FC = () => {
   const [relayConnected, setRelayConnected] = useState(false);
   const [relayStatusText, setRelayStatusText] = useState('未配置 VPS 中继');
   const [scanningLan, setScanningLan] = useState(false);
+  const [scanHint, setScanHint] = useState('');
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -92,13 +93,27 @@ export const App: React.FC = () => {
     return () => sub.stop();
   }, [settings.relayUrl, settings.relaySecret]);
 
-  // Scan home LAN via Electron UDP broadcast
+  // Scan home LAN via Electron UDP broadcast + parallel /24 HTTP health sweep
   const scanLan = useCallback(async () => {
-    if (!window.timcontrol) return;
+    if (!window.timcontrol) {
+      setScanHint('仅桌面客户端支持局域网扫描');
+      return;
+    }
     setScanningLan(true);
+    setScanHint('正在扫描局域网（UDP + 全网段探测）...');
     try {
-      const found = await window.timcontrol.discoverLAN();
+      const res = await window.timcontrol.discoverLAN();
+      const found = Array.isArray(res) ? res : res.devices || [];
+      const subnets = Array.isArray(res) ? [] : res.subnets || [];
       setLanDevices(found.map((d) => ({ ...d, source: 'lan', online: true })));
+      const netLabel = subnets.length > 0 ? subnets.join(', ') : '本地网段';
+      if (found.length > 0) {
+        setScanHint(`已扫描 ${netLabel}：发现 ${found.length} 台设备`);
+      } else {
+        setScanHint(`已扫描 ${netLabel}：暂未发现设备（请确认目标电脑已启动被控端）`);
+      }
+    } catch (e) {
+      setScanHint(`扫描失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setScanningLan(false);
     }
@@ -196,6 +211,7 @@ export const App: React.FC = () => {
         relayConnected={relayConnected}
         relayStatusText={relayStatusText}
         scanningLan={scanningLan}
+        scanHint={scanHint}
         onScanLan={() => void scanLan()}
         onOpenSettings={() => setShowSettings(true)}
         onOpenAddManual={() => setShowAddManual(true)}

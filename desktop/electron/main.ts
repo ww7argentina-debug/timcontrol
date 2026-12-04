@@ -48,55 +48,138 @@ function createWindow() {
   });
 }
 
-function getBroadcastAddresses(): string[] {
-  const addrs = new Set<string>(['255.255.255.255', '127.0.0.1']);
-  const ifaces = os.networkInterfaces();
-  for (const entries of Object.values(ifaces)) {
-    if (!entries) continue;
-    for (const info of entries) {
-      if (info.family === 'IPv4' && !info.internal && info.address && info.netmask) {
-        const ip = info.address.split('.').map(Number);
-        const mask = info.netmask.split('.').map(Number);
-        if (ip.length === 4 && mask.length === 4) {
-          const bcast = ip.map((v, i) => (v | (~mask[i] & 255))).join('.');
-          addrs.add(bcast);
-        }
-      }
-    }
-  }
-  return Array.from(addrs);
+interface LocalSubnet {
+  iface: string;
+  ip: string;
+  prefix3: string; // e.g. "192.168.8"
+  broadcast: string;
 }
 
-function discoverLANDevices(timeoutMs = 1200): Promise<unknown[]> {
-  return new Promise((resolve) => {
-    const found = new Map<string, unknown>();
-    const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+function getRealLANSubnets(): LocalSubnet[] {
+  const subnets: LocalSubnet[] = [];
+  const seenPrefix = new Set<string>();
+  const ifaces = os.networkInterfaces();
 
+  for (const [name, entries] of Object.entries(ifaces)) {
+    if (!entries) continue;
+    const lname = name.toLowerCase();
+    // Skip VPN/proxy TUNs, Docker bridges, Apple AWDL/llw/bridge virtual links
+    if (
+      lname.startsWith('utun') ||
+      lname.startsWith('tun') ||
+      lname.startsWith('tap') ||
+      lname.startsWith('awdl') ||
+      lname.startsWith('llw') ||
+      lname.startsWith('docker') ||
+      lname.startsWith('veth') ||
+      lname.startsWith('br-')
+    ) {
+      continue;
+    }
+    for (const info of entries) {
+      if (info.family !== 'IPv4' || info.internal || !info.address || !info.netmask) continue;
+      const ip = info.address.split('.').map(Number);
+      const mask = info.netmask.split('.').map(Number);
+      if (ip.length !== 4 || mask.length !== 4) continue;
+      // Skip link-local 169.254.x.x and proxy TUN fake-IP 198.18.0.0/15
+      if ((ip[0] === 169 && ip[1] === 254) || (ip[0] === 198 && (ip[1] === 18 || ip[1] === 19))) {
+        continue;
+      }
+      // Only scan standard private RFC1918 LAN ranges
+      const isPrivate =
+        ip[0] === 10 ||
+        (ip[0] === 172 && ip[1] >= 16 && ip[1] <= 31) ||
+        (ip[0] === 192 && ip[1] === 168);
+      if (!isPrivate) continue;
+
+      const prefix3 = `${ip[0]}.${ip[1]}.${ip[2]}`;
+      if (seenPrefix.has(prefix3)) continue;
+      seenPrefix.add(prefix3);
+      const bcast = ip.map((v, i) => v | (~mask[i] & 255)).join('.');
+      subnets.push({ iface: name, ip: info.address, prefix3, broadcast: bcast });
+    }
+  }
+  return subnets;
+}
+
+async function probeAgentHTTP(ip: string, port = 17890, timeoutMs = 450): Promise<Record<string, unknown> | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`http://${ip}:${port}/health`, { signal: ctrl.signal });
+    if (!resp.ok) return null;
+    const dev = (await resp.json()) as Record<string, unknown>;
+    if (dev && typeof dev.id === 'string') {
+      const ips = Array.isArray(dev.lan_ips) ? (dev.lan_ips as string[]) : [];
+      if (!ips.includes(ip)) ips.unshift(ip);
+      dev.lan_ips = ips;
+      dev.online = true;
+      return dev;
+    }
+  } catch {
+    // host not running TimControl Agent
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+async function sweepSubnetsHTTP(subnets: LocalSubnet[], found: Map<string, Record<string, unknown>>): Promise<void> {
+  const targets: string[] = [];
+  for (const s of subnets.slice(0, 2)) {
+    for (let i = 1; i <= 254; i++) {
+      targets.push(`${s.prefix3}.${i}`);
+    }
+  }
+  targets.push('127.0.0.1');
+
+  const concurrency = 64;
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, targets.length) }, async () => {
+    while (idx < targets.length) {
+      const ip = targets[idx++];
+      const dev = await probeAgentHTTP(ip, 17890, 420);
+      if (dev && typeof dev.id === 'string') {
+        found.set(dev.id, dev);
+      }
+    }
+  });
+  await Promise.all(workers);
+}
+
+function udpBroadcastDiscover(
+  subnets: LocalSubnet[],
+  found: Map<string, Record<string, unknown>>,
+  timeoutMs = 1300
+): Promise<void> {
+  return new Promise((resolve) => {
+    const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       try {
         sock.close();
       } catch {
         // ignore
       }
-      resolve(Array.from(found.values()));
+      resolve();
     };
 
     const timer = setTimeout(finish, timeoutMs);
 
+    // Do NOT abort early on single-target macOS EHOSTUNREACH/EACCES errors!
     sock.on('error', () => {
-      clearTimeout(timer);
-      finish();
+      // keep socket alive for other broadcast targets
     });
 
     sock.on('message', (msg, rinfo) => {
       try {
-        const dev = JSON.parse(msg.toString('utf8'));
+        const dev = JSON.parse(msg.toString('utf8')) as Record<string, unknown>;
         if (dev && typeof dev.id === 'string') {
-          if (!Array.isArray(dev.lan_ips) || dev.lan_ips.length === 0) {
-            dev.lan_ips = [rinfo.address];
-          } else if (!dev.lan_ips.includes(rinfo.address)) {
-            dev.lan_ips.unshift(rinfo.address);
-          }
+          const ips = Array.isArray(dev.lan_ips) ? (dev.lan_ips as string[]) : [];
+          if (!ips.includes(rinfo.address)) ips.unshift(rinfo.address);
+          dev.lan_ips = ips;
           dev.online = true;
           found.set(dev.id, dev);
         }
@@ -105,18 +188,49 @@ function discoverLANDevices(timeoutMs = 1200): Promise<unknown[]> {
       }
     });
 
-    sock.bind(0, () => {
-      try {
-        sock.setBroadcast(true);
-      } catch {
-        // ignore
-      }
+    const targets = Array.from(
+      new Set([...subnets.map((s) => s.broadcast), '255.255.255.255', '127.0.0.1'])
+    );
+
+    const sendAll = () => {
       const payload = Buffer.from('TIMCONTROL_DISCOVER');
-      for (const target of getBroadcastAddresses()) {
-        sock.send(payload, 0, payload.length, 17891, target);
+      for (const target of targets) {
+        try {
+          sock.send(payload, 0, payload.length, 17891, target, () => {
+            // ignore individual target send errors (common on macOS multi-interface / VPN)
+          });
+        } catch {
+          // ignore
+        }
       }
-    });
+    };
+
+    try {
+      sock.bind(0, () => {
+        try {
+          sock.setBroadcast(true);
+        } catch {
+          // ignore
+        }
+        sendAll();
+        setTimeout(sendAll, 350);
+      });
+    } catch {
+      clearTimeout(timer);
+      finish();
+    }
   });
+}
+
+async function discoverLANDevices(): Promise<{ devices: unknown[]; subnets: string[] }> {
+  const subnets = getRealLANSubnets();
+  const found = new Map<string, Record<string, unknown>>();
+  // Race BOTH UDP broadcast AND parallel /24 HTTP /health sweep (works even when routers drop UDP broadcast!)
+  await Promise.all([udpBroadcastDiscover(subnets, found, 1300), sweepSubnetsHTTP(subnets, found)]);
+  return {
+    devices: Array.from(found.values()),
+    subnets: subnets.map((s) => `${s.prefix3}.0/24`),
+  };
 }
 
 app.whenReady().then(() => {
@@ -165,7 +279,7 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   }
 
-  ipcMain.handle('timcontrol:discover-lan', async () => discoverLANDevices(1200));
+  ipcMain.handle('timcontrol:discover-lan', async () => discoverLANDevices());
   ipcMain.handle('timcontrol:clipboard-read', () => clipboard.readText());
   ipcMain.handle('timcontrol:clipboard-write', (_ev, text: string) => {
     clipboard.writeText(text || '');
