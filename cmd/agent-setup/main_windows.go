@@ -3,8 +3,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +20,7 @@ import (
 
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/sysinfo"
+	"github.com/timcontrol/timcontrol/pkg/updater"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -112,6 +117,7 @@ const (
 	esAutoHScroll = 0x0080
 
 	wmDestroy       = 0x0002
+	wmClose         = 0x0010
 	wmPaint         = 0x000F
 	wmEraseBkgnd    = 0x0014
 	wmSetCursor     = 0x0020
@@ -627,6 +633,17 @@ func doInstall() {
 			return
 		}
 
+		// Copy this macOS-style management wizard into Program Files & register Start Menu shortcut
+		installedSetup := filepath.Join(installDir, "TimControl-Setup.exe")
+		if selfExe, err := os.Executable(); err == nil {
+			if !strings.EqualFold(filepath.Clean(selfExe), filepath.Clean(installedSetup)) {
+				if raw, err := os.ReadFile(selfExe); err == nil && len(raw) > 0 {
+					_ = os.WriteFile(installedSetup, raw, 0755)
+				}
+			}
+		}
+		createStartMenuShortcut(installedSetup)
+
 		ips := sysinfo.LocalIPv4s()
 		ipHint := "本机局域网 IP"
 		if len(ips) > 0 {
@@ -640,31 +657,181 @@ func doInstall() {
 	}()
 }
 
-func doUpgrade() {
-	targetExe := `C:\Program Files\TimControl\timcontrol-agent.exe`
-	if _, err := os.Stat(targetExe); err != nil {
-		showMsg("尚未安装", "本机还未安装 TIM control 被控端，请先点击「一键安装 / 保存并启动」。", mbOK|mbIconInformation)
-		return
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	setBusy(true, "正在从 GitHub Releases 检查并升级最新版本...")
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func createStartMenuShortcut(targetExe string) {
+	lnk := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`
+	ps := fmt.Sprintf(`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='TIM control Windows 被控端管理';$s.Save()`, lnk, targetExe, filepath.Dir(targetExe))
+	_ = runHidden("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps)
+}
+
+func upgradeSetupSelf(repo, token string) (bool, string, error) {
+	rel, err := updater.FetchLatestRelease(repo, token)
+	if err != nil {
+		return false, "", err
+	}
+	const wantAsset = "TimControl-Agent-Setup-windows-amd64.exe"
+	var dlURL string
+	var remoteSize int64
+	for _, a := range rel.Assets {
+		if a.Name == wantAsset {
+			remoteSize = a.Size
+			if token != "" {
+				dlURL = a.URL
+			} else {
+				dlURL = a.BrowserDownloadURL
+			}
+			break
+		}
+	}
+	if dlURL == "" {
+		return false, "", nil
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return false, "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	curVer := strings.TrimPrefix(strings.TrimSpace(config.Version), "v")
+	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	if st, err := os.Stat(exePath); err == nil && curVer == latestVer && remoteSize > 0 && st.Size() == remoteSize {
+		return false, latestVer, nil
+	}
+
+	tmpPath := exePath + ".new"
+	client := &http.Client{Timeout: 5 * time.Minute}
+	req, err := http.NewRequest(http.MethodGet, dlURL, nil)
+	if err != nil {
+		return false, "", err
+	}
+	req.Header.Set("User-Agent", "TimControl-Setup/"+config.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/octet-stream")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, "", fmt.Errorf("下载新版向导失败 HTTP %d", resp.StatusCode)
+	}
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return false, "", err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		if copyErr != nil {
+			return false, "", copyErr
+		}
+		return false, "", closeErr
+	}
+
+	oldSum, _ := fileSHA256(exePath)
+	newSum, _ := fileSHA256(tmpPath)
+	if oldSum != "" && oldSum == newSum {
+		_ = os.Remove(tmpPath)
+		return false, latestVer, nil
+	}
+
+	// Atomically swap running Setup Wizard .exe on Windows
+	oldPath := exePath + ".old"
+	_ = os.Remove(oldPath)
+	if err := os.Rename(exePath, oldPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, "", fmt.Errorf("替换向导程序失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		_ = os.Rename(oldPath, exePath)
+		return false, "", fmt.Errorf("写入新版向导失败: %w", err)
+	}
+
+	// Also refresh installed copy in Program Files if different
+	installedSetup := `C:\Program Files\TimControl\TimControl-Setup.exe`
+	if !strings.EqualFold(filepath.Clean(exePath), filepath.Clean(installedSetup)) {
+		if raw, err := os.ReadFile(exePath); err == nil && len(raw) > 0 {
+			_ = os.WriteFile(installedSetup, raw, 0755)
+		}
+	}
+	return true, latestVer, nil
+}
+
+func doUpgrade() {
+	setBusy(true, "正在从 GitHub Releases 检查并升级服务与向导界面...")
 
 	go func() {
+		relaunchSelf := false
 		defer func() {
-			setBusy(false, "")
-			refreshStatusState()
+			if !relaunchSelf {
+				setBusy(false, "")
+				refreshStatusState()
+			}
 		}()
-		cmd := exec.Command(targetExe, "--config", config.DefaultAgentConfigPath(), "upgrade")
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			showMsg("升级失败", fmt.Sprintf("%v\n%s", err, strings.TrimSpace(string(out))), mbOK|mbIconError)
+
+		cfg, _ := config.LoadOrCreateAgentConfig(config.DefaultAgentConfigPath())
+		repo := config.DefaultGitHubRepo
+		token := ""
+		if cfg != nil {
+			if cfg.GitHubRepo != "" {
+				repo = cfg.GitHubRepo
+			}
+			token = cfg.GitHubToken
+		}
+
+		// 1. Upgrade background LocalSystem Windows Service (timcontrol-agent.exe) if installed
+		svcMsg := "后台服务尚未安装（跳过）"
+		targetExe := `C:\Program Files\TimControl\timcontrol-agent.exe`
+		if _, err := os.Stat(targetExe); err == nil {
+			cmd := exec.Command(targetExe, "--config", config.DefaultAgentConfigPath(), "upgrade")
+			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				svcMsg = fmt.Sprintf("后台服务升级失败: %v (%s)", err, strings.TrimSpace(string(out)))
+			} else {
+				svcMsg = strings.TrimSpace(string(out))
+				if svcMsg == "" {
+					svcMsg = "后台服务已升级到最新版本并重启"
+				}
+			}
+		}
+
+		// 2. Also self-upgrade this macOS-style Setup Wizard .exe if newer on GitHub Releases!
+		setBusy(true, "正在检查向导界面更新...")
+		setupUpdated, latestVer, setupErr := upgradeSetupSelf(repo, token)
+		if setupErr != nil {
+			showMsg("在线升级结果", fmt.Sprintf("【后台服务】%s\n\n【向导界面】检查失败：%v", svcMsg, setupErr), mbOK|mbIconInformation)
 			return
 		}
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = "已升级到最新版本并重启服务！"
+		if setupUpdated {
+			relaunchSelf = true
+			showMsg("升级完成", fmt.Sprintf("【后台服务】%s\n\n【向导界面】已更新到 v%s，点击确定后将自动重启新版界面！", svcMsg, latestVer), mbOK|mbIconInformation)
+			if selfExe, err := os.Executable(); err == nil {
+				c := exec.Command(selfExe)
+				_ = c.Start()
+			}
+			procPostMessageW.Call(hMainWnd, wmClose, 0, 0)
+			return
 		}
-		showMsg("在线升级结果", msg, mbOK|mbIconInformation)
+
+		showMsg("在线升级结果", fmt.Sprintf("【后台服务】%s\n\n【向导界面】当前已是最新版本 v%s", svcMsg, config.Version), mbOK|mbIconInformation)
 	}()
 }
 
@@ -689,6 +856,7 @@ func doUninstall() {
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent LAN")
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent Discovery")
 		time.Sleep(1 * time.Second)
+		_ = os.Remove(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`)
 		_ = os.RemoveAll(`C:\Program Files\TimControl`)
 		showMsg("卸载完成", "TIM control 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\TimControl\\agent.json。", mbOK|mbIconInformation)
 	}()
@@ -1254,6 +1422,11 @@ func main() {
 		}
 		showMsg("需要管理员权限", "请右键本程序选择「以管理员身份运行」以安装 LocalSystem 系统服务。", mbOK|mbIconError)
 		return
+	}
+
+	// Clean up leftover .old binary after a previous Setup Wizard self-upgrade
+	if selfExe, err := os.Executable(); err == nil {
+		_ = os.Remove(selfExe + ".old")
 	}
 
 	si := gdiplusStartupInput{GdiplusVersion: 1}
