@@ -65,9 +65,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mac-client
-          path: |
-            desktop/release/*.dmg
-            desktop/release/*.zip
+          path: desktop/release/*.dmg
 
   build-win-client:
     name: Build Windows Controller (.exe)

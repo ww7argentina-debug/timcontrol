@@ -4,13 +4,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"log"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/timcontrol/timcontrol/internal/encoder"
 	"github.com/timcontrol/timcontrol/internal/terminal"
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/crypto"
@@ -20,18 +21,17 @@ import (
 )
 
 // Handler manages a single authenticated, end-to-end encrypted control session
-// over either a Direct LAN WebSocket or a VPS Relay Tunnel WebSocket.
+// over Direct LAN WS, Public IPv6 WS, WebRTC P2P DataChannel, or VPS Relay WS.
 type Handler struct {
-	ws           *websocket.Conn
+	transport    Transport
 	accessSecret string
 	deviceID     string
 	githubRepo   string
 	githubToken  string
 	backend      DesktopBackend
-	transportTag string // "LAN" or "Relay"
+	transportTag string // "LAN", "IPv6", "P2P", or "Relay"
 
 	cipher  *crypto.SessionCipher
-	writeMu sync.Mutex
 	closed  atomic.Bool
 	done    chan struct{}
 
@@ -42,6 +42,10 @@ type Handler struct {
 	lastSentSeq atomic.Uint32
 	lastSentAt  atomic.Int64
 
+	h264Mu  sync.Mutex
+	h264Enc *encoder.H264Stream
+	h264Seq atomic.Uint32
+
 	termMu    sync.Mutex
 	terminals map[string]terminal.Session
 
@@ -51,9 +55,9 @@ type Handler struct {
 	lastClipText string
 }
 
-func NewHandler(ws *websocket.Conn, cfg *config.AgentConfig, backend DesktopBackend, transportTag string) *Handler {
+func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBackend, transportTag string) *Handler {
 	return &Handler{
-		ws:           ws,
+		transport:    transport,
 		accessSecret: cfg.AccessSecret,
 		deviceID:     cfg.DeviceID,
 		githubRepo:   cfg.GitHubRepo,
@@ -74,27 +78,31 @@ func NewHandler(ws *websocket.Conn, cfg *config.AgentConfig, backend DesktopBack
 
 func (h *Handler) Run() {
 	defer h.cleanup()
-	h.ws.SetReadLimit(32 * 1024 * 1024)
 
 	// Step 1: Mutual-Auth ECDH P-256 + AES-256-GCM E2EE Handshake
-	_ = h.ws.SetReadDeadline(time.Now().Add(15 * time.Second))
-	var initMsg protocol.AuthInit
-	if err := h.ws.ReadJSON(&initMsg); err != nil {
+	_, rawInit, err := h.transport.ReadMessage(15 * time.Second)
+	if err != nil {
 		log.Printf("[session:%s] handshake read error: %v", h.transportTag, err)
+		return
+	}
+	var initMsg protocol.AuthInit
+	if err := json.Unmarshal(rawInit, &initMsg); err != nil {
+		log.Printf("[session:%s] handshake JSON error: %v", h.transportTag, err)
 		return
 	}
 	resp, sc, err := crypto.AgentHandshake(h.accessSecret, &initMsg)
 	if err != nil {
 		log.Printf("[session:%s] AUTH REJECTED: %v", h.transportTag, err)
-		_ = h.ws.WriteJSON(protocol.AuthResp{Type: "auth_err", Error: err.Error()})
+		errBytes, _ := json.Marshal(protocol.AuthResp{Type: "auth_err", Error: err.Error()})
+		_ = h.transport.WriteText(errBytes)
 		return
 	}
-	if err := h.ws.WriteJSON(resp); err != nil {
+	respBytes, _ := json.Marshal(resp)
+	if err := h.transport.WriteText(respBytes); err != nil {
 		log.Printf("[session:%s] handshake write error: %v", h.transportTag, err)
 		return
 	}
 	h.cipher = sc
-	_ = h.ws.SetReadDeadline(time.Time{}) // clear deadline after handshake
 	log.Printf("[session:%s] E2EE session established!", h.transportTag)
 
 	// Step 2: Send host info & monitor metadata
@@ -108,11 +116,11 @@ func (h *Handler) Run() {
 
 	// Step 4: Main encrypted message read loop
 	for {
-		mt, raw, err := h.ws.ReadMessage()
+		isBin, raw, err := h.transport.ReadMessage(0)
 		if err != nil {
 			return
 		}
-		if mt != websocket.BinaryMessage {
+		if !isBin {
 			continue
 		}
 		pt, err := h.cipher.Decrypt(raw)
@@ -132,6 +140,7 @@ func (h *Handler) cleanup() {
 		return
 	}
 	close(h.done)
+	h.closeH264()
 	_ = h.backend.InjectInput(protocol.InputEvent{Kind: "action", Action: "release_all"}, 0)
 
 	h.termMu.Lock()
@@ -142,19 +151,25 @@ func (h *Handler) cleanup() {
 	h.termMu.Unlock()
 
 	h.files.closeAll()
-	_ = h.ws.Close()
+	_ = h.transport.Close()
 	log.Printf("[session:%s] session closed", h.transportTag)
+}
+
+func (h *Handler) closeH264() {
+	h.h264Mu.Lock()
+	if h.h264Enc != nil {
+		_ = h.h264Enc.Close()
+		h.h264Enc = nil
+	}
+	h.h264Mu.Unlock()
 }
 
 func (h *Handler) sendEncryptedRaw(payload []byte) error {
 	if h.closed.Load() {
-		return websocket.ErrCloseSent
+		return errors.New("session closed")
 	}
 	ct := h.cipher.Encrypt(payload)
-	h.writeMu.Lock()
-	defer h.writeMu.Unlock()
-	_ = h.ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	return h.ws.WriteMessage(websocket.BinaryMessage, ct)
+	return h.transport.WriteBinary(ct)
 }
 
 func (h *Handler) sendJSON(msgType byte, v any) error {
@@ -170,6 +185,11 @@ func (h *Handler) sendJSON(msgType byte, v any) error {
 
 func (h *Handler) sendHostInfo() {
 	priv, label := sysinfo.PrivilegeStatus()
+	_, rawCapOK := h.backend.(RawCapturer)
+	h264OK, h264Name := false, ""
+	if rawCapOK {
+		h264OK, h264Name = encoder.ProbeH264()
+	}
 	info := protocol.HostInfo{
 		DeviceID:       h.deviceID,
 		Hostname:       sysinfo.Hostname(),
@@ -180,6 +200,8 @@ func (h *Handler) sendHostInfo() {
 		Displays:       h.backend.Displays(),
 		AgentVersion:   config.Version,
 		DesktopStatus:  h.backend.DesktopStatus(),
+		H264Available:  h264OK,
+		H264Encoder:    h264Name,
 	}
 	_ = h.sendJSON(protocol.MsgHostInfo, info)
 }
@@ -234,14 +256,29 @@ func (h *Handler) screenLoop() {
 
 		t0 := time.Now()
 		force := h.forceKey.Swap(false)
-		pkt, err := h.backend.CaptureFrame(cfg.DisplayIndex, cfg.Quality, cfg.Scale, force)
-		if err == nil && pkt != nil {
-			encoded := protocol.EncodeFrame(pkt)
-			if err := h.sendEncryptedRaw(encoded); err != nil {
-				return
+
+		rawCap, hasRaw := h.backend.(RawCapturer)
+		h264Ready, _ := encoder.ProbeH264()
+		useH264 := cfg.PreferH264 && hasRaw && h264Ready
+
+		if useH264 {
+			if err := h.pushH264Frame(rawCap, cfg, force); err != nil {
+				// Graceful fallback to Dirty-Tile JPEG on any H.264 error
+				h.closeH264()
+				useH264 = false
 			}
-			h.lastSentSeq.Store(pkt.Seq)
-			h.lastSentAt.Store(time.Now().UnixMilli())
+		}
+		if !useH264 {
+			h.closeH264()
+			pkt, err := h.backend.CaptureFrame(cfg.DisplayIndex, cfg.Quality, cfg.Scale, force)
+			if err == nil && pkt != nil {
+				encoded := protocol.EncodeFrame(pkt)
+				if err := h.sendEncryptedRaw(encoded); err != nil {
+					return
+				}
+				h.lastSentSeq.Store(pkt.Seq)
+				h.lastSentAt.Store(time.Now().UnixMilli())
+			}
 		}
 
 		// Notify client if desktop switched (e.g., Default -> Winlogon UAC) or monitor count changed.
@@ -332,6 +369,10 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 				h.forceKey.Store(true)
 			}
 			h.streamCfg.PauseVideo = cfg.PauseVideo
+			h.streamCfg.PreferH264 = cfg.PreferH264
+			if cfg.BitrateKbps > 0 {
+				h.streamCfg.BitrateKbps = cfg.BitrateKbps
+			}
 			h.cfgMu.Unlock()
 			if cfg.RequestKeyframe {
 				h.forceKey.Store(true)
@@ -493,4 +534,67 @@ func (h *Handler) openTerminal(req protocol.TermOpenMsg) {
 			}
 		}
 	}()
+}
+
+func (h *Handler) pushH264Frame(rawCap RawCapturer, cfg protocol.SessionConfig, forceRestart bool) error {
+	img, disp, err := rawCap.CaptureRGBA(cfg.DisplayIndex, cfg.Scale)
+	if err != nil || img == nil {
+		return err
+	}
+	w := img.Bounds().Dx() & ^1
+	hgt := img.Bounds().Dy() & ^1
+	if w < 64 || hgt < 64 {
+		return errors.New("frame too small for h264")
+	}
+
+	h.h264Mu.Lock()
+	needNew := h.h264Enc == nil || forceRestart || h.h264Enc.Width() != w || h.h264Enc.Height() != hgt
+	if needNew {
+		if h.h264Enc != nil {
+			_ = h.h264Enc.Close()
+			h.h264Enc = nil
+		}
+		bitrate := cfg.BitrateKbps
+		if bitrate <= 0 {
+			if cfg.Quality >= 78 {
+				bitrate = 4500
+			} else if cfg.Quality <= 50 {
+				bitrate = 1200
+			} else {
+				bitrate = 2500
+			}
+		}
+		enc, err := encoder.NewH264Stream(w, hgt, cfg.MaxFPS, bitrate)
+		if err != nil {
+			h.h264Mu.Unlock()
+			return err
+		}
+		h.h264Enc = enc
+		dispIdx := uint8(disp.Index)
+		go h.drainH264Stream(enc, uint16(w), uint16(hgt), dispIdx)
+	}
+	enc := h.h264Enc
+	h.h264Mu.Unlock()
+
+	return enc.PushFrame(img)
+}
+
+func (h *Handler) drainH264Stream(enc *encoder.H264Stream, w, hgt uint16, dispIdx uint8) {
+	for {
+		select {
+		case <-h.done:
+			return
+		case unit, ok := <-enc.Frames():
+			if !ok {
+				return
+			}
+			seq := h.h264Seq.Add(1)
+			pkt := protocol.EncodeH264Frame(seq, w, hgt, dispIdx, unit.Keyframe, unit.Data)
+			if err := h.sendEncryptedRaw(pkt); err != nil {
+				return
+			}
+			h.lastSentSeq.Store(seq)
+			h.lastSentAt.Store(time.Now().UnixMilli())
+		}
+	}
 }

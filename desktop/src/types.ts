@@ -34,7 +34,7 @@ export interface ManualDevice {
   accessSecret?: string;
 }
 
-export type RouteMode = 'auto' | 'lan' | 'relay';
+export type RouteMode = 'auto' | 'lan' | 'p2p' | 'relay';
 
 export interface OpenTab {
   tabId: string;

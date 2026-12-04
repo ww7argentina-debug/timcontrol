@@ -7,6 +7,7 @@ export const MsgType = {
   SessionConfig: 0x04,
   HostInfo: 0x05,
   Clipboard: 0x06,
+  H264Frame: 0x07,
 
   TermOpen: 0x10,
   TermData: 0x11,
@@ -41,6 +42,7 @@ export interface DeviceInfo {
   arch: string;
   version: string;
   lan_ips: string[];
+  ipv6s?: string[];
   lan_port: number;
   privileged: boolean;
   privilege_label: string;
@@ -63,6 +65,8 @@ export interface HostInfo {
   displays: DisplayInfo[];
   agent_version: string;
   desktop_status?: string;
+  h264_available?: boolean;
+  h264_encoder?: string;
 }
 
 export interface SessionConfig {
@@ -72,10 +76,12 @@ export interface SessionConfig {
   scale: number;
   pause_video: boolean;
   request_keyframe?: boolean;
+  prefer_h264?: boolean;
+  bitrate_kbps?: number;
 }
 
 export interface InputEvent {
-  kind: 'mouse_move' | 'mouse_down' | 'mouse_up' | 'mouse_wheel' | 'key_down' | 'key_up' | 'action';
+  kind: 'mouse_move' | 'mouse_down' | 'mouse_up' | 'mouse_wheel' | 'key_down' | 'key_up' | 'text_commit' | 'action';
   x?: number;
   y?: number;
   button?: number;
@@ -83,6 +89,7 @@ export interface InputEvent {
   dy?: number;
   code?: string;
   key?: string;
+  text?: string;
   modifiers?: {
     ctrl: boolean;
     alt: boolean;
@@ -177,6 +184,35 @@ export function decodeFramePacket(payload: Uint8Array): FramePacket | null {
     off += dlen;
   }
   return { seq, width, height, displayIdx, flags, rects };
+}
+
+export interface H264FramePacket {
+  seq: number;
+  width: number;
+  height: number;
+  displayIdx: number;
+  keyframe: boolean;
+  data: Uint8Array;
+}
+
+export function decodeH264FramePacket(payload: Uint8Array): H264FramePacket | null {
+  if (payload.byteLength < 14) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const seq = view.getUint32(0, false);
+  const width = view.getUint16(4, false);
+  const height = view.getUint16(6, false);
+  const displayIdx = payload[8];
+  const flags = payload[9];
+  const dataLen = view.getUint32(10, false);
+  if (14 + dataLen > payload.byteLength) return null;
+  return {
+    seq,
+    width,
+    height,
+    displayIdx,
+    keyframe: (flags & 1) !== 0,
+    data: payload.subarray(14, 14 + dataLen),
+  };
 }
 
 export function encodeFrameAck(seq: number): Uint8Array {

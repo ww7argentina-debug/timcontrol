@@ -1,6 +1,7 @@
 package session
 
 import (
+	"image"
 	"sync"
 
 	"github.com/timcontrol/timcontrol/internal/capture"
@@ -8,6 +9,12 @@ import (
 	"github.com/timcontrol/timcontrol/internal/input"
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 )
+
+// RawCapturer is an optional interface implemented by backends that can expose raw RGBA frames
+// directly for zero-latency H.264 hardware/software streaming.
+type RawCapturer interface {
+	CaptureRGBA(displayIdx int, scale float64) (*image.RGBA, protocol.DisplayInfo, error)
+}
 
 // DesktopBackend abstracts desktop capture, input injection, and clipboard access
 // so both in-process mode and Windows Session-0 Service <-> Active-Session Worker mode share one session engine.
@@ -72,6 +79,22 @@ func (b *LocalBackend) CaptureFrame(displayIdx int, quality int, scale float64, 
 	}
 	b.mu.Unlock()
 	return b.differ.EncodeDiff(img, disp.Index, quality, scale, forceKeyframe)
+}
+
+func (b *LocalBackend) CaptureRGBA(displayIdx int, scale float64) (*image.RGBA, protocol.DisplayInfo, error) {
+	img, disp, err := b.capturer.Capture(displayIdx)
+	if err != nil && img == nil {
+		return nil, disp, err
+	}
+	b.mu.Lock()
+	if displayIdx >= 0 && displayIdx < len(b.displays) {
+		b.displays[displayIdx] = disp
+	}
+	b.mu.Unlock()
+	if scale > 0.25 && scale < 0.99 {
+		img = capture.DownscaleRGBA(img, scale)
+	}
+	return img, disp, nil
 }
 
 func (b *LocalBackend) InjectInput(ev protocol.InputEvent, displayIdx int) error {

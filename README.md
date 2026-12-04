@@ -90,7 +90,9 @@ timcontrol-ctl uninstall            # 一键卸载服务与防火墙规则（加
 
 ## 核心特性一览
 
-- **双通道智能路由**：在家自动走局域网直连（1~5ms，不绕国外 VPS）；外出无缝切自建 VPS 加密中继，断网/休眠自动重连，彻底告别微软 RDP 连不上和断连。
+- **Happy-Eyeballs 4 级智能竞速路由**：自动按 **局域网 IPv4 直连 → 家庭公网 IPv6 直连 → WebRTC P2P NAT 打洞直连 → 海外 VPS 加密中继保底** 择优连通；外出时也能尽可能点对点直连家中机器，不绕道国外 VPS，断网/休眠自动重连。
+- **H.264 硬件编码 / Mac WebCodecs GPU 硬解 + 静止 Retina 锐化**：支持 H.264 低延迟视频流（自动探测 NVENC / QSV / Media Foundation / libx264，Mac 端原生 WebCodecs GPU 硬解）及静止 350ms 后自动高清锐化补帧。
+- **Mac 本地中文输入法直通**：支持直接使用 Mac 本机输入法输入中文，通过 Windows `KEYEVENTF_UNICODE` / Ubuntu `xdotool` 无冲突直写远程应用，平滑适配 MacBook 触控板滚动。
 - **真正完全权限**：Windows `LocalSystem` Session-0 + 活动/Winlogon 安全桌面切换 + `SendSAS`；Ubuntu `systemd root` + XTest / `/dev/uinput` + 无头 Xorg Dummy 虚拟桌面。
 - **端到端加密（E2EE）**：HMAC-SHA256 双向认证 + ECDH P-256 + HKDF-SHA256 + AES-256-GCM 严格序号防重放。
 - **桌面 + 终端 + 全盘文件**：内置 SYSTEM PowerShell / Root Bash 终端、拖拽文件管理器、多显示器切换、Mac `⌘→Ctrl / ⌘→Win` 键位映射、双向剪贴板。

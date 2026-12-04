@@ -6,11 +6,16 @@ import (
 	"image/color"
 	"image/jpeg"
 	"sync"
+	"time"
 
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 )
 
-const tileSize = 64
+const (
+	tileSize           = 64
+	retinaRefineDelay  = 350 * time.Millisecond
+	retinaRefineQual   = 90
+)
 
 // Capturer abstracts OS-specific screen capture (Windows Win32/Winlogon, Linux X11/SHM).
 type Capturer interface {
@@ -20,15 +25,18 @@ type Capturer interface {
 	Close() error
 }
 
-// Differ tracks the previous frame and produces compact dirty-rect JPEG packets.
+// Differ tracks the previous frame and produces compact dirty-rect JPEG packets,
+// plus automatic OpenUU-style Retina crisp still-frame refinement after motion stops.
 type Differ struct {
-	mu      sync.Mutex
-	prev    *image.RGBA
-	prevW   int
-	prevH   int
-	prevIdx int
-	seq     uint32
-	bufPool sync.Pool
+	mu           sync.Mutex
+	prev         *image.RGBA
+	prevW        int
+	prevH        int
+	prevIdx      int
+	seq          uint32
+	lastMotionAt time.Time
+	needsRefine  bool
+	bufPool      sync.Pool
 }
 
 func NewDiffer() *Differ {
@@ -82,22 +90,36 @@ func (d *Differ) EncodeDiff(cur *image.RGBA, displayIdx int, quality int, scale 
 
 	fullFrame := forceKeyframe || d.prev == nil || d.prevW != w || d.prevH != h || d.prevIdx != displayIdx
 	var rects []image.Rectangle
+	encodeQuality := quality
 
 	if fullFrame {
 		rects = []image.Rectangle{image.Rect(0, 0, w, h)}
+		d.lastMotionAt = time.Now()
+		d.needsRefine = quality < retinaRefineQual-5
 	} else {
 		rects = computeDirtyRects(d.prev, frame, w, h)
 		if len(rects) == 0 {
-			return nil, nil
-		}
-		// If dirty area exceeds ~55% of screen, send one whole keyframe instead of many tiles.
-		dirtyPixels := 0
-		for _, r := range rects {
-			dirtyPixels += r.Dx() * r.Dy()
-		}
-		if dirtyPixels*100 > w*h*55 || len(rects) > 24 {
-			fullFrame = true
-			rects = []image.Rectangle{image.Rect(0, 0, w, h)}
+			// Still-frame Retina crisp refinement: once motion stops for 350ms, send one razor-sharp frame!
+			if d.needsRefine && time.Since(d.lastMotionAt) >= retinaRefineDelay {
+				d.needsRefine = false
+				fullFrame = true
+				rects = []image.Rectangle{image.Rect(0, 0, w, h)}
+				encodeQuality = retinaRefineQual
+			} else {
+				return nil, nil
+			}
+		} else {
+			d.lastMotionAt = time.Now()
+			d.needsRefine = quality < retinaRefineQual-5
+			// If dirty area exceeds ~55% of screen, send one whole keyframe instead of many tiles.
+			dirtyPixels := 0
+			for _, r := range rects {
+				dirtyPixels += r.Dx() * r.Dy()
+			}
+			if dirtyPixels*100 > w*h*55 || len(rects) > 24 {
+				fullFrame = true
+				rects = []image.Rectangle{image.Rect(0, 0, w, h)}
+			}
 		}
 	}
 
@@ -122,7 +144,7 @@ func (d *Differ) EncodeDiff(cur *image.RGBA, displayIdx int, quality int, scale 
 		pkt.Flags |= protocol.FrameFlagKeyframe
 	}
 
-	opts := &jpeg.Options{Quality: quality}
+	opts := &jpeg.Options{Quality: encodeQuality}
 	for _, r := range rects {
 		sub := frame.SubImage(r).(*image.RGBA)
 		buf := d.bufPool.Get().(*bytes.Buffer)
@@ -229,6 +251,11 @@ func computeDirtyRects(prev, cur *image.RGBA, w, h int) []image.Rectangle {
 		}
 	}
 	return merged
+}
+
+// DownscaleRGBA performs fast downscaling (used by both Dirty-Tile Differ and H.264 pipeline).
+func DownscaleRGBA(src *image.RGBA, scale float64) *image.RGBA {
+	return downscaleRGBA(src, scale)
 }
 
 // downscaleRGBA performs fast nearest/box downscaling to keep frame rate high on slow links.

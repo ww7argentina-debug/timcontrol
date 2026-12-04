@@ -282,6 +282,13 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 			}
 			delete(l.pressed, kc)
 		}
+	case "text_commit":
+		if ev.Text != "" {
+			if path, err := exec.LookPath("xdotool"); err == nil {
+				cmd := exec.Command(path, "type", "--clearmodifiers", "--delay", "1", ev.Text)
+				_ = cmd.Run()
+			}
+		}
 	case "action":
 		switch ev.Action {
 		case "lock_screen":

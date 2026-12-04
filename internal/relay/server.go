@@ -67,6 +67,7 @@ type Server struct {
 	agents  map[string]*agentConn
 	clients map[*clientSub]struct{}
 	tunnels map[string]*pendingTunnel
+	p2pWait map[string]chan protocol.RelayEnvelope
 }
 
 func NewServer(relaySecret string) *Server {
@@ -76,6 +77,7 @@ func NewServer(relaySecret string) *Server {
 		agents:  make(map[string]*agentConn),
 		clients: make(map[*clientSub]struct{}),
 		tunnels: make(map[string]*pendingTunnel),
+		p2pWait: make(map[string]chan protocol.RelayEnvelope),
 	}
 	go s.cleanupExpiredTunnels()
 	return s
@@ -103,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/api/devices", s.withCORS(s.handleListDevices))
 	mux.HandleFunc("/api/tunnels", s.withCORS(s.handleCreateTunnel))
+	mux.HandleFunc("/api/p2p/offer", s.withCORS(s.handleP2POffer))
 	mux.HandleFunc("/ws/agent", s.handleAgentWS)
 	mux.HandleFunc("/ws/client", s.handleClientWS)
 	mux.HandleFunc("/ws/tunnel", s.handleTunnelWS)
@@ -253,6 +256,69 @@ func (s *Server) handleCreateTunnel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleP2POffer exchanges a single-roundtrip WebRTC SDP Offer/Answer (with gathered STUN ICE candidates)
+// between Mac Client and Agent so direct UDP P2P traversal works without using Relay media bandwidth.
+func (s *Server) handleP2POffer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.checkSecret(s.extractSecret(r)) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		DeviceID string `json:"device_id"`
+		SDP      string `json:"sdp"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID == "" || req.SDP == "" {
+		http.Error(w, "invalid p2p offer request", http.StatusBadRequest)
+		return
+	}
+	s.mu.RLock()
+	ag := s.agents[req.DeviceID]
+	s.mu.RUnlock()
+	if ag == nil {
+		http.Error(w, "target device is offline", http.StatusServiceUnavailable)
+		return
+	}
+
+	sid := config.RandomHex(12)
+	ch := make(chan protocol.RelayEnvelope, 1)
+	s.mu.Lock()
+	s.p2pWait[sid] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.p2pWait, sid)
+		s.mu.Unlock()
+	}()
+
+	if err := ag.sendJSON(protocol.RelayEnvelope{
+		Type:      "p2p_offer",
+		SessionID: sid,
+		SDP:       req.SDP,
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+
+	select {
+	case ans := <-ch:
+		if ans.Error != "" {
+			http.Error(w, ans.Error, http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"session_id": sid,
+			"sdp":        ans.SDP,
+		})
+	case <-time.After(10 * time.Second):
+		http.Error(w, "agent p2p answer timeout", http.StatusGatewayTimeout)
+	}
+}
+
 func remoteIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		parts := strings.Split(xff, ",")
@@ -353,18 +419,33 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		if err := ws.ReadJSON(&msg); err != nil {
 			return
 		}
-		if msg.Type == "heartbeat" && msg.Device != nil {
-			s.mu.Lock()
-			if cur := s.devices[dev.ID]; cur != nil {
-				updated := *msg.Device
-				updated.ID = dev.ID
-				updated.Online = true
-				updated.LastSeen = time.Now().Unix()
-				updated.PublicIP = dev.PublicIP
-				s.devices[dev.ID] = &updated
+		switch msg.Type {
+		case "heartbeat":
+			if msg.Device != nil {
+				s.mu.Lock()
+				if cur := s.devices[dev.ID]; cur != nil {
+					updated := *msg.Device
+					updated.ID = dev.ID
+					updated.Online = true
+					updated.LastSeen = time.Now().Unix()
+					updated.PublicIP = dev.PublicIP
+					s.devices[dev.ID] = &updated
+				}
+				s.mu.Unlock()
+				s.broadcastDevices()
 			}
-			s.mu.Unlock()
-			s.broadcastDevices()
+		case "p2p_answer":
+			if msg.SessionID != "" {
+				s.mu.RLock()
+				ch := s.p2pWait[msg.SessionID]
+				s.mu.RUnlock()
+				if ch != nil {
+					select {
+					case ch <- msg:
+					default:
+					}
+				}
+			}
 		}
 	}
 }

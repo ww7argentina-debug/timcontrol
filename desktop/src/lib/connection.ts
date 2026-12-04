@@ -2,11 +2,13 @@ import { completeClientHandshake, createClientAuthInit, E2EECipher, AuthRespMsg 
 import {
   ControlResp,
   decodeFramePacket,
+  decodeH264FramePacket,
   decodeJSONPayload,
   encodeFrameAck,
   encodeJSONMessage,
   FileResp,
   FramePacket,
+  H264FramePacket,
   HostInfo,
   InputEvent,
   MsgType,
@@ -16,11 +18,13 @@ import {
 import { RouteMode } from '../types';
 
 export type SessionStatus = 'connecting' | 'authenticating' | 'connected' | 'reconnecting' | 'error' | 'closed';
+export type TransportKind = 'LAN' | 'IPv6' | 'P2P' | 'Relay';
 
 export interface SessionCallbacks {
-  onStatus?: (status: SessionStatus, detail?: string, transport?: 'LAN' | 'Relay') => void;
+  onStatus?: (status: SessionStatus, detail?: string, transport?: TransportKind) => void;
   onHostInfo?: (info: HostInfo) => void;
   onFrame?: (frame: FramePacket) => void;
+  onH264Frame?: (frame: H264FramePacket) => void;
   onClipboard?: (text: string) => void;
   onTermData?: (id: string, dataBase64: string) => void;
   onTermClose?: (id: string, reason: string) => void;
@@ -35,6 +39,195 @@ export interface ConnectParams {
   relayUrl: string;
   relaySecret: string;
   routeMode: RouteMode;
+}
+
+interface ClientTransport {
+  isOpen(): boolean;
+  sendText(text: string): void;
+  sendBinary(bytes: Uint8Array): void;
+  onMessage(handler: (data: string | Uint8Array) => void): void;
+  onClose(handler: () => void): void;
+  close(): void;
+}
+
+class WSClientTransport implements ClientTransport {
+  private msgHandler: ((data: string | Uint8Array) => void) | null = null;
+  private closeHandler: (() => void) | null = null;
+
+  constructor(private readonly ws: WebSocket) {
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = (ev) => {
+      if (!this.msgHandler) return;
+      if (typeof ev.data === 'string') {
+        this.msgHandler(ev.data);
+      } else if (ev.data instanceof ArrayBuffer) {
+        this.msgHandler(new Uint8Array(ev.data));
+      }
+    };
+    ws.onclose = () => {
+      this.closeHandler?.();
+    };
+    ws.onerror = () => {
+      // handled cleanly by onclose
+    };
+  }
+
+  isOpen(): boolean {
+    return this.ws.readyState === WebSocket.OPEN;
+  }
+  sendText(text: string): void {
+    if (this.isOpen()) this.ws.send(text);
+  }
+  sendBinary(bytes: Uint8Array): void {
+    if (this.isOpen()) this.ws.send(bytes);
+  }
+  onMessage(handler: (data: string | Uint8Array) => void): void {
+    this.msgHandler = handler;
+  }
+  onClose(handler: () => void): void {
+    this.closeHandler = handler;
+  }
+  close(): void {
+    this.msgHandler = null;
+    this.closeHandler = null;
+    try {
+      this.ws.onclose = null;
+      this.ws.onmessage = null;
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+// Matches Go internal/session/transport.go DataChannelTransport 9-byte chunk header byte-for-byte.
+const DC_MAX_CHUNK = 48 * 1024;
+const DC_FLAG_BIN = 1 << 0;
+const DC_FLAG_FIN = 1 << 1;
+const textEnc = new TextEncoder();
+const textDec = new TextDecoder();
+
+class P2PClientTransport implements ClientTransport {
+  private msgHandler: ((data: string | Uint8Array) => void) | null = null;
+  private closeHandler: (() => void) | null = null;
+  private nextId = 0;
+
+  private curId = 0;
+  private curBin = false;
+  private curTotal = 0;
+  private curChunks: Uint8Array[] = [];
+  private curLen = 0;
+
+  constructor(
+    private readonly pc: RTCPeerConnection,
+    private readonly dc: RTCDataChannel
+  ) {
+    dc.binaryType = 'arraybuffer';
+    dc.onmessage = (ev) => {
+      if (!(ev.data instanceof ArrayBuffer)) return;
+      this.feedChunk(new Uint8Array(ev.data));
+    };
+    dc.onclose = () => {
+      this.closeHandler?.();
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
+        this.closeHandler?.();
+      }
+    };
+  }
+
+  private feedChunk(raw: Uint8Array): void {
+    if (raw.byteLength < 9) return;
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    const flags = raw[0];
+    const id = view.getUint32(1, false);
+    const total = view.getUint32(5, false);
+    const payload = raw.subarray(9);
+
+    if (id !== this.curId) {
+      this.curId = id;
+      this.curBin = (flags & DC_FLAG_BIN) !== 0;
+      this.curTotal = total;
+      this.curChunks = [];
+      this.curLen = 0;
+    }
+    const copy = new Uint8Array(payload.byteLength);
+    copy.set(payload);
+    this.curChunks.push(copy);
+    this.curLen += copy.byteLength;
+
+    if ((flags & DC_FLAG_FIN) !== 0 || this.curLen >= this.curTotal) {
+      const merged = new Uint8Array(this.curLen);
+      let off = 0;
+      for (const c of this.curChunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      const isBin = this.curBin;
+      this.curId = 0;
+      this.curChunks = [];
+      this.curLen = 0;
+      if (this.msgHandler) {
+        this.msgHandler(isBin ? merged : textDec.decode(merged));
+      }
+    }
+  }
+
+  private sendFramed(isBin: boolean, data: Uint8Array): void {
+    if (!this.isOpen()) return;
+    this.nextId = (this.nextId + 1) >>> 0;
+    const id = this.nextId;
+    const total = data.byteLength;
+    if (total === 0) {
+      const pkt = new Uint8Array(9);
+      pkt[0] = DC_FLAG_FIN | (isBin ? DC_FLAG_BIN : 0);
+      const v = new DataView(pkt.buffer);
+      v.setUint32(1, id, false);
+      v.setUint32(5, 0, false);
+      this.dc.send(pkt);
+      return;
+    }
+    for (let off = 0; off < total; off += DC_MAX_CHUNK) {
+      const end = Math.min(total, off + DC_MAX_CHUNK);
+      const fin = end >= total;
+      const pkt = new Uint8Array(9 + (end - off));
+      pkt[0] = (isBin ? DC_FLAG_BIN : 0) | (fin ? DC_FLAG_FIN : 0);
+      const v = new DataView(pkt.buffer);
+      v.setUint32(1, id, false);
+      v.setUint32(5, total, false);
+      pkt.set(data.subarray(off, end), 9);
+      this.dc.send(pkt);
+    }
+  }
+
+  isOpen(): boolean {
+    return this.dc.readyState === 'open';
+  }
+  sendText(text: string): void {
+    this.sendFramed(false, textEnc.encode(text));
+  }
+  sendBinary(bytes: Uint8Array): void {
+    this.sendFramed(true, bytes);
+  }
+  onMessage(handler: (data: string | Uint8Array) => void): void {
+    this.msgHandler = handler;
+  }
+  onClose(handler: () => void): void {
+    this.closeHandler = handler;
+  }
+  close(): void {
+    this.msgHandler = null;
+    this.closeHandler = null;
+    try {
+      this.dc.onclose = null;
+      this.dc.onmessage = null;
+      this.dc.close();
+      this.pc.close();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function toWSBase(base: string): string {
@@ -95,14 +288,103 @@ function openWSWithTimeout(url: string, timeoutMs: number): Promise<WebSocket> {
   });
 }
 
+async function dialWebRTCP2P(
+  deviceId: string,
+  relayUrl: string,
+  relaySecret: string,
+  timeoutMs = 5500
+): Promise<P2PClientTransport> {
+  if (typeof RTCPeerConnection === 'undefined') {
+    throw new Error('当前环境不支持 WebRTC P2P');
+  }
+  const pc = new RTCPeerConnection({
+    iceServers: [
+      {
+        urls: [
+          'stun:stun.cloudflare.com:3478',
+          'stun:stun.miwifi.com:3478',
+          'stun:stun.l.google.com:19302',
+        ],
+      },
+    ],
+  });
+
+  const dc = pc.createDataChannel('timcontrol', { ordered: true });
+  const dcOpenPromise = new Promise<void>((resolve, reject) => {
+    const t = window.setTimeout(() => reject(new Error('P2P NAT 打洞超时')), timeoutMs);
+    dc.onopen = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    dc.onerror = () => {
+      clearTimeout(t);
+      reject(new Error('P2P DataChannel 错误'));
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') {
+        clearTimeout(t);
+        reject(new Error('P2P ICE 穿透失败'));
+      }
+    };
+  });
+
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    // Wait up to 2.2s for STUN ICE gathering to finish so we send a complete single-roundtrip offer
+    await new Promise<void>((resolve) => {
+      if (pc.iceGatheringState === 'complete') {
+        resolve();
+        return;
+      }
+      const timer = window.setTimeout(resolve, 2200);
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === 'complete') {
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+    });
+
+    const localSDP = pc.localDescription?.sdp;
+    if (!localSDP) throw new Error('无法生成 P2P SDP Offer');
+
+    const httpBase = toHTTPBase(relayUrl);
+    const resp = await fetch(`${httpBase}/api/p2p/offer`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(relaySecret ? { Authorization: `Bearer ${relaySecret}` } : {}),
+      },
+      body: JSON.stringify({ device_id: deviceId, sdp: localSDP }),
+    });
+    if (!resp.ok) {
+      throw new Error(`P2P 信令失败 (${resp.status})`);
+    }
+    const { sdp: answerSDP } = (await resp.json()) as { sdp: string };
+    await pc.setRemoteDescription({ type: 'answer', sdp: answerSDP });
+    await dcOpenPromise;
+    return new P2PClientTransport(pc, dc);
+  } catch (err) {
+    try {
+      dc.close();
+      pc.close();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
 export class TimControlSession {
-  private ws: WebSocket | null = null;
+  private transportObj: ClientTransport | null = null;
   private cipher: E2EECipher | null = null;
   private recvChain: Promise<void> = Promise.resolve();
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private closedByUser = false;
-  private transport: 'LAN' | 'Relay' = 'LAN';
+  private transportKind: TransportKind = 'LAN';
   private reconnectAttempts = 0;
 
   constructor(
@@ -113,31 +395,30 @@ export class TimControlSession {
   public async connect(): Promise<void> {
     this.closedByUser = false;
     this.clearTimers();
-    this.cb.onStatus?.('connecting', '正在探测最佳线路...');
+    this.cb.onStatus?.('connecting', '正在竞速探测最佳线路（LAN → IPv6 → P2P → 中继）...');
 
     try {
-      const { ws, transport } = await this.dialBestTransport();
+      const { transport, kind } = await this.dialBestTransport();
       if (this.closedByUser) {
-        ws.close();
+        transport.close();
         return;
       }
-      this.ws = ws;
-      this.transport = transport;
-      this.cb.onStatus?.('authenticating', `${transport === 'LAN' ? '局域网直连' : 'VPS 中继'}已建立，正在进行端到端加密握手...`, transport);
+      this.transportObj = transport;
+      this.transportKind = kind;
+      this.cb.onStatus?.('authenticating', `${this.kindLabel(kind)}已连通，正在进行端到端加密握手...`, kind);
 
-      const { cipher, earlyPackets } = await this.performHandshake(ws);
+      const { cipher, earlyPackets } = await this.performHandshake(transport);
       if (this.closedByUser) {
-        ws.close();
+        transport.close();
         return;
       }
       this.cipher = cipher;
       this.reconnectAttempts = 0;
-      this.attachRuntimeHandlers(ws, earlyPackets);
-      this.cb.onStatus?.('connected', transport === 'LAN' ? '局域网直连 (E2EE)' : 'VPS 加密中继 (E2EE)', transport);
+      this.attachRuntimeHandlers(transport, earlyPackets);
+      this.cb.onStatus?.('connected', `${this.kindLabel(kind)} (E2EE)`, kind);
       this.startPingLoop();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Do not infinite-retry on explicit secret mismatch
       if (msg.includes('invalid access secret') || msg.includes('认证失败') || msg.includes('访问密钥')) {
         this.cb.onStatus?.('error', msg);
         return;
@@ -148,19 +429,25 @@ export class TimControlSession {
     }
   }
 
+  private kindLabel(kind: TransportKind): string {
+    switch (kind) {
+      case 'LAN':
+        return '局域网直连';
+      case 'IPv6':
+        return '公网 IPv6 直连';
+      case 'P2P':
+        return 'WebRTC P2P 打洞直连';
+      case 'Relay':
+        return 'VPS 加密中继';
+    }
+  }
+
   public disconnect(): void {
     this.closedByUser = true;
     this.clearTimers();
-    if (this.ws) {
-      try {
-        this.ws.onclose = null;
-        this.ws.onerror = null;
-        this.ws.onmessage = null;
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
+    if (this.transportObj) {
+      this.transportObj.close();
+      this.transportObj = null;
     }
     this.cipher = null;
     this.cb.onStatus?.('closed', '已断开');
@@ -168,14 +455,9 @@ export class TimControlSession {
 
   public reconnectNow(): void {
     this.clearTimers();
-    if (this.ws) {
-      try {
-        this.ws.onclose = null;
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
+    if (this.transportObj) {
+      this.transportObj.close();
+      this.transportObj = null;
     }
     this.cipher = null;
     void this.connect();
@@ -184,7 +466,7 @@ export class TimControlSession {
   private scheduleReconnect(reason: string): void {
     this.reconnectAttempts += 1;
     const delay = Math.min(1500 * Math.pow(1.6, this.reconnectAttempts - 1), 10000);
-    this.cb.onStatus?.('reconnecting', `${reason}，${(delay / 1000).toFixed(1)}s 后自动重连...`, this.transport);
+    this.cb.onStatus?.('reconnecting', `${reason}，${(delay / 1000).toFixed(1)}s 后自动重连...`, this.transportKind);
     this.reconnectTimer = window.setTimeout(() => {
       if (!this.closedByUser) {
         void this.connect();
@@ -203,20 +485,26 @@ export class TimControlSession {
     }
   }
 
-  private async dialBestTransport(): Promise<{ ws: WebSocket; transport: 'LAN' | 'Relay' }> {
+  // Happy-Eyeballs 4-Stage Smart Multi-Path Racing (OpenUU-inspired!):
+  //   1. Home LAN IPv4 Direct (< 5ms)
+  //   2. Public IPv6 Direct (10~30ms, skips overseas VPS when traveling!)
+  //   3. WebRTC P2P NAT Traversal Direct (15~40ms across IPv4 NAT!)
+  //   4. Overseas VPS Encrypted Relay Fallback (100% reliable anywhere!)
+  private async dialBestTransport(): Promise<{ transport: ClientTransport; kind: TransportKind }> {
     const { device, routeMode, relayUrl, relaySecret } = this.params;
     const port = device.lan_port || 17890;
     const lanIPs = (device.lan_ips || []).filter(Boolean);
+    const ipv6s = (device.ipv6s || []).filter(Boolean);
 
-    // 1. Try ultra-low-latency direct LAN connection first (when routeMode is 'auto' or 'lan')
+    // Stage 1: Home LAN IPv4 Direct
     if ((routeMode === 'auto' || routeMode === 'lan') && lanIPs.length > 0) {
-      this.cb.onStatus?.('connecting', `尝试局域网直连 (${lanIPs[0]}:${port})...`);
-      const lanTimeout = routeMode === 'lan' ? 4000 : 900;
+      this.cb.onStatus?.('connecting', `[1/4] 尝试局域网直连 (${lanIPs[0]}:${port})...`);
+      const lanTimeout = routeMode === 'lan' ? 4000 : 850;
       try {
         const ws = await Promise.any(
           lanIPs.map((ip) => openWSWithTimeout(`ws://${ip}:${port}/ws/direct`, lanTimeout))
         );
-        return { ws, transport: 'LAN' };
+        return { transport: new WSClientTransport(ws), kind: 'LAN' };
       } catch {
         if (routeMode === 'lan') {
           throw new Error(`局域网直连失败 (${lanIPs.join(', ')}:${port})`);
@@ -224,11 +512,38 @@ export class TimControlSession {
       }
     }
 
-    // 2. Fallback to VPS Encrypted Relay tunnel (works from anywhere outside home!)
-    if (!relayUrl) {
-      throw new Error('局域网无法直连，且尚未配置 VPS 中继服务器地址');
+    // Stage 2: Public IPv6 Direct (zero relay bandwidth!)
+    if ((routeMode === 'auto' || routeMode === 'p2p') && ipv6s.length > 0) {
+      this.cb.onStatus?.('connecting', `[2/4] 尝试公网 IPv6 直连 ([${ipv6s[0]}]:${port})...`);
+      try {
+        const ws = await Promise.any(
+          ipv6s.map((ip6) => openWSWithTimeout(`ws://[${ip6}]:${port}/ws/direct`, 1800))
+        );
+        return { transport: new WSClientTransport(ws), kind: 'IPv6' };
+      } catch {
+        // continue to P2P
+      }
     }
-    this.cb.onStatus?.('connecting', '正在通过海外 VPS 中继建立加密隧道...');
+
+    if (!relayUrl) {
+      throw new Error('直连失败，且尚未配置海外 VPS 中继/信令服务器地址');
+    }
+
+    // Stage 3: WebRTC P2P NAT Traversal Direct
+    if (routeMode === 'auto' || routeMode === 'p2p') {
+      this.cb.onStatus?.('connecting', '[3/4] 正在尝试 WebRTC P2P 打洞直连...');
+      try {
+        const p2p = await dialWebRTCP2P(device.id, relayUrl, relaySecret, routeMode === 'p2p' ? 8000 : 4800);
+        return { transport: p2p, kind: 'P2P' };
+      } catch (e) {
+        if (routeMode === 'p2p') {
+          throw new Error(`P2P 打洞失败: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    }
+
+    // Stage 4: Guaranteed Overseas VPS Encrypted Relay Fallback
+    this.cb.onStatus?.('connecting', '[4/4] 切换至海外 VPS 加密中继保底通道...');
     const httpBase = toHTTPBase(relayUrl);
     const resp = await fetch(`${httpBase}/api/tunnels`, {
       method: 'POST',
@@ -248,10 +563,10 @@ export class TimControlSession {
       `${wsBase}/ws/tunnel?sid=${encodeURIComponent(session_id)}&role=client`,
       12000
     );
-    return { ws, transport: 'Relay' };
+    return { transport: new WSClientTransport(ws), kind: 'Relay' };
   }
 
-  private performHandshake(ws: WebSocket): Promise<{ cipher: E2EECipher; earlyPackets: Uint8Array[] }> {
+  private performHandshake(transport: ClientTransport): Promise<{ cipher: E2EECipher; earlyPackets: Uint8Array[] }> {
     return new Promise((resolve, reject) => {
       let done = false;
       let respReceived = false;
@@ -267,17 +582,16 @@ export class TimControlSession {
       (async () => {
         try {
           const { initMsg, ctx } = await createClientAuthInit(this.params.accessSecret);
-          ws.onmessage = async (ev) => {
-            // Any encrypted binary packet arriving while WebCrypto finishes key derivation is buffered in order.
+          transport.onMessage(async (data) => {
             if (respReceived) {
-              if (ev.data instanceof ArrayBuffer) {
-                earlyPackets.push(new Uint8Array(ev.data));
+              if (data instanceof Uint8Array) {
+                earlyPackets.push(data);
               }
               return;
             }
             respReceived = true;
             try {
-              const text = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data);
+              const text = typeof data === 'string' ? data : textDec.decode(data);
               const resp = JSON.parse(text) as AuthRespMsg;
               const cipher = await completeClientHandshake(ctx, resp);
               if (!done) {
@@ -292,22 +606,15 @@ export class TimControlSession {
                 reject(e);
               }
             }
-          };
-          ws.onerror = () => {
-            if (!done) {
-              done = true;
-              clearTimeout(timer);
-              reject(new Error('握手期间网络中断'));
-            }
-          };
-          ws.onclose = () => {
+          });
+          transport.onClose(() => {
             if (!done) {
               done = true;
               clearTimeout(timer);
               reject(new Error('被控端在握手阶段断开了连接'));
             }
-          };
-          ws.send(JSON.stringify(initMsg));
+          });
+          transport.sendText(JSON.stringify(initMsg));
         } catch (e) {
           if (!done) {
             done = true;
@@ -319,15 +626,14 @@ export class TimControlSession {
     });
   }
 
-  private attachRuntimeHandlers(ws: WebSocket, earlyPackets: Uint8Array[] = []): void {
+  private attachRuntimeHandlers(transport: ClientTransport, earlyPackets: Uint8Array[] = []): void {
     this.recvChain = Promise.resolve();
 
     const enqueueEncrypted = (raw: Uint8Array) => {
       const cipher = this.cipher;
       if (!cipher) return;
-      // Strict serial decrypt queue matching AES-GCM monotonic sequence counter
       this.recvChain = this.recvChain.then(async () => {
-        if (this.ws !== ws) return;
+        if (this.transportObj !== transport) return;
         try {
           const pt = await cipher.decrypt(raw);
           if (pt.length > 0) {
@@ -335,34 +641,30 @@ export class TimControlSession {
           }
         } catch (err) {
           console.error('[timcontrol] decrypt failed:', err);
-          ws.close();
+          transport.close();
         }
       });
     };
 
-    ws.onmessage = (ev) => {
-      if (!(ev.data instanceof ArrayBuffer)) return;
-      enqueueEncrypted(new Uint8Array(ev.data));
-    };
+    transport.onMessage((data) => {
+      if (data instanceof Uint8Array) {
+        enqueueEncrypted(data);
+      }
+    });
 
-    // Drain any encrypted packets that arrived immediately after AuthResp during async key derivation
     for (const pkt of earlyPackets) {
       enqueueEncrypted(pkt);
     }
 
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
+    transport.onClose(() => {
+      if (this.transportObj !== transport) return;
+      this.transportObj = null;
       this.cipher = null;
       this.clearTimers();
       if (!this.closedByUser) {
         this.scheduleReconnect('连接已断开');
       }
-    };
-
-    ws.onerror = () => {
-      // onclose handles reconnect cleanly
-    };
+    });
   }
 
   private handleDecryptedMessage(msgType: number, payload: Uint8Array): void {
@@ -371,6 +673,14 @@ export class TimControlSession {
         const pkt = decodeFramePacket(payload);
         if (pkt) {
           this.cb.onFrame?.(pkt);
+          this.sendRaw(encodeFrameAck(pkt.seq));
+        }
+        break;
+      }
+      case MsgType.H264Frame: {
+        const pkt = decodeH264FramePacket(payload);
+        if (pkt) {
+          this.cb.onH264Frame?.(pkt);
           this.sendRaw(encodeFrameAck(pkt.seq));
         }
         break;
@@ -415,12 +725,12 @@ export class TimControlSession {
   }
 
   private sendRaw(plaintext: Uint8Array): void {
-    const ws = this.ws;
+    const tr = this.transportObj;
     const cipher = this.cipher;
-    if (!ws || !cipher || ws.readyState !== WebSocket.OPEN) return;
+    if (!tr || !cipher || !tr.isOpen()) return;
     void cipher.encryptOrdered(plaintext, (ct) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(ct);
+      if (tr.isOpen()) {
+        tr.sendBinary(ct);
       }
     });
   }

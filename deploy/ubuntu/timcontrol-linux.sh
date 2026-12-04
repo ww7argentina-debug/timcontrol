@@ -274,12 +274,12 @@ do_install_agent() {
   systemctl stop timcontrol-agent 2>/dev/null || true
   download_asset "timcontrol-agent-linux-${arch}" "$AGENT_BIN"
 
-  echo "[2/5] 启用内核 uinput 模块与剪贴板工具..."
+  echo "[2/5] 启用内核 uinput 模块、中文输入工具与 H.264 编码组件..."
   modprobe uinput 2>/dev/null || true
   echo "uinput" >/etc/modules-load.d/timcontrol-uinput.conf
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update -qq || true
-    apt-get install -y -qq xclip >/dev/null 2>&1 || true
+    apt-get install -y -qq xclip xdotool ffmpeg >/dev/null 2>&1 || true
   fi
 
   echo "[3/5] 写入配置文件 ${CONFIG_DIR}/agent.json..."

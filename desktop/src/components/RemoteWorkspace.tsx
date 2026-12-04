@@ -14,9 +14,10 @@ import {
   Terminal as TerminalIcon,
   Wifi,
 } from 'lucide-react';
-import { TimControlSession, SessionStatus } from '../lib/connection';
+import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
+import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
-import { FileResp, FramePacket, HostInfo } from '../lib/protocol';
+import { FileResp, FramePacket, H264FramePacket, HostInfo } from '../lib/protocol';
 import { AppSettings, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
@@ -31,10 +32,10 @@ interface RemoteWorkspaceProps {
 
 type QualityPreset = 'lan-hd' | 'balanced' | 'travel';
 
-const PRESETS: Record<QualityPreset, { label: string; quality: number; max_fps: number; scale: number }> = {
-  'lan-hd': { label: '超清 (局域网)', quality: 82, max_fps: 30, scale: 1.0 },
-  balanced: { label: '均衡 (默认)', quality: 65, max_fps: 24, scale: 1.0 },
-  travel: { label: '流畅 (外出/弱网)', quality: 45, max_fps: 18, scale: 0.75 },
+const PRESETS: Record<QualityPreset, { label: string; quality: number; max_fps: number; scale: number; bitrate_kbps: number }> = {
+  'lan-hd': { label: '超清 (局域网)', quality: 82, max_fps: 30, scale: 1.0, bitrate_kbps: 5000 },
+  balanced: { label: '均衡 (默认)', quality: 65, max_fps: 24, scale: 1.0, bitrate_kbps: 2500 },
+  travel: { label: '流畅 (外出/弱网)', quality: 45, max_fps: 20, scale: 0.75, bitrate_kbps: 1200 },
 };
 
 export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
@@ -46,11 +47,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 }) => {
   const [status, setStatus] = useState<SessionStatus>('connecting');
   const [statusDetail, setStatusDetail] = useState('正在初始化连接...');
-  const [transport, setTransport] = useState<'LAN' | 'Relay' | undefined>(undefined);
+  const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
   const [latency, setLatency] = useState<number | null>(null);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [displayIdx, setDisplayIdx] = useState(0);
   const [preset, setPreset] = useState<QualityPreset>('balanced');
+  const [preferH264, setPreferH264] = useState(true);
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const [fullscreen, setFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
@@ -59,7 +61,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const imeInputRef = useRef<HTMLInputElement | null>(null);
+  const composingRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const h264DecoderRef = useRef<WebCodecsH264Decoder | null>(null);
   const sessionRef = useRef<TimControlSession | null>(null);
   const frameCounterRef = useRef(0);
   const lastMoveTsRef = useRef(0);
@@ -113,6 +118,34 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     frameCounterRef.current += 1;
   }, []);
 
+  const paintH264Frame = useCallback((pkt: H264FramePacket) => {
+    if (!h264DecoderRef.current) {
+      h264DecoderRef.current = new WebCodecsH264Decoder((videoFrame) => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const w = videoFrame.displayWidth || pkt.width;
+        const h = videoFrame.displayHeight || pkt.height;
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(videoFrame, 0, 0, w, h);
+        }
+        frameCounterRef.current += 1;
+      });
+    }
+    h264DecoderRef.current.decode(pkt.width, pkt.height, pkt.keyframe, pkt.data);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      h264DecoderRef.current?.reset();
+      h264DecoderRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     const timer = window.setInterval(() => {
       setFpsCount(frameCounterRef.current);
@@ -136,7 +169,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (detail) setStatusDetail(detail);
           if (tr) {
             setTransport(tr);
-            // Auto-tune default preset: LAN -> HD, Relay -> Balanced
             if (st === 'connected') {
               setPreset(tr === 'LAN' ? 'lan-hd' : 'balanced');
             }
@@ -145,6 +177,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         onHostInfo: (info) => setHostInfo(info),
         onFrame: (pkt) => {
           void paintFrame(pkt);
+        },
+        onH264Frame: (pkt) => {
+          paintH264Frame(pkt);
         },
         onClipboard: (text) => {
           if (window.timcontrol) {
@@ -189,11 +224,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     };
   }, [tab.tabId, tab.device, tab.accessSecret, tab.routeMode, settings.relayUrl, settings.relaySecret, paintFrame]);
 
-  // Sync streaming config whenever view, visibility, preset, or display changes
+  // Sync streaming config whenever view, visibility, preset, codec, or display changes
   useEffect(() => {
     if (status !== 'connected' || !sessionRef.current) return;
     const p = PRESETS[preset];
     const shouldPause = !visible || tab.activeView !== 'desktop';
+    const canH264 = Boolean(hostInfo?.h264_available) && WebCodecsH264Decoder.isSupported();
     sessionRef.current.sendConfig({
       display_index: displayIdx,
       quality: p.quality,
@@ -201,8 +237,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       scale: p.scale,
       pause_video: shouldPause,
       request_keyframe: !shouldPause,
+      prefer_h264: preferH264 && canH264,
+      bitrate_kbps: p.bitrate_kbps,
     });
-  }, [status, visible, tab.activeView, preset, displayIdx]);
+  }, [status, visible, tab.activeView, preset, displayIdx, preferH264, hostInfo?.h264_available]);
 
   const computeNormalizedCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -224,7 +262,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    viewportRef.current?.focus();
+    // Focus hidden Mac IME bridge input so both raw keys and local Chinese IME work seamlessly!
+    imeInputRef.current?.focus({ preventScroll: true });
     if (status !== 'connected' || !sessionRef.current) return;
     const { x, y } = computeNormalizedCoords(e);
     sessionRef.current.sendInput({ kind: 'mouse_down', button: e.button, x, y });
@@ -242,8 +281,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     sessionRef.current.sendInput({ kind: 'mouse_wheel', dx: e.deltaX, dy: e.deltaY });
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (tab.activeView !== 'desktop' || status !== 'connected' || !sessionRef.current) return;
+    // Allow local Mac IME composition (Chinese/Japanese) to complete naturally without leaking pinyin keys!
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process') {
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
@@ -260,8 +303,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     });
   };
 
-  const handleKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleKeyUp = (e: React.KeyboardEvent<HTMLElement>) => {
     if (tab.activeView !== 'desktop' || status !== 'connected' || !sessionRef.current) return;
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process') {
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
@@ -334,9 +380,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           </div>
 
           {transport && (
-            <span className={`badge ${transport === 'LAN' ? 'badge-green' : 'badge-blue'}`}>
+            <span className={`badge ${transport === 'Relay' ? 'badge-blue' : 'badge-green'}`}>
               {transport === 'LAN' ? <Wifi size={11} /> : <Globe size={11} />}
-              {transport === 'LAN' ? 'LAN 直连' : 'VPS 中继'}
+              {transport === 'LAN'
+                ? 'LAN 直连'
+                : transport === 'IPv6'
+                ? 'IPv6 直连'
+                : transport === 'P2P'
+                ? 'P2P 直连'
+                : 'VPS 中继'}
               {latency !== null ? ` · ${latency}ms` : ''}
             </span>
           )}
@@ -389,6 +441,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                   </option>
                 ))}
               </select>
+
+              {hostInfo?.h264_available && WebCodecsH264Decoder.isSupported() && (
+                <button
+                  className={`btn btn-sm ${preferH264 ? 'btn-primary' : ''}`}
+                  title={`切换视频编码：H.264 硬解 (${hostInfo.h264_encoder}) 省流流畅 vs 脏矩形分块高清`}
+                  onClick={() => setPreferH264((v) => !v)}
+                >
+                  {preferH264 ? 'H.264 硬解' : '分块高清'}
+                </button>
+              )}
 
               <button
                 className={`btn btn-sm ${keymapMode === 'cmd-to-ctrl' ? 'btn-primary' : ''}`}
@@ -484,6 +546,40 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         onKeyUp={handleKeyUp}
         onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
       >
+        {/* Invisible Mac Local IME bridge: lets Mac Chinese/Japanese IME commit text directly to Windows/Ubuntu */}
+        <input
+          ref={imeInputRef}
+          type="text"
+          aria-label="Remote IME input bridge"
+          style={{
+            position: 'absolute',
+            left: -9999,
+            top: 0,
+            width: 1,
+            height: 1,
+            opacity: 0,
+            pointerEvents: 'none',
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            const text = e.data || e.currentTarget.value;
+            e.currentTarget.value = '';
+            if (text && status === 'connected' && sessionRef.current) {
+              sessionRef.current.sendInput({ kind: 'text_commit', text });
+            }
+          }}
+          onChange={(e) => {
+            if (!composingRef.current) {
+              e.currentTarget.value = '';
+            }
+          }}
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
+          onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
+        />
         <canvas
           ref={canvasRef}
           className="desktop-canvas"

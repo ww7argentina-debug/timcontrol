@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -48,6 +49,7 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 		Arch:           runtime.GOARCH,
 		Version:        config.Version,
 		LANIPs:         sysinfo.LocalIPv4s(),
+		IPv6s:          sysinfo.LocalIPv6s(),
 		LANPort:        a.cfg.LANPort,
 		Privileged:     priv,
 		PrivilegeLabel: label,
@@ -63,6 +65,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	log.Printf("  Device:     %s (ID: %s, Group: %s)", a.cfg.DeviceName, a.cfg.DeviceID, a.cfg.Group)
 	log.Printf("  Privilege:  %s (privileged=%v)", label, priv)
 	log.Printf("  LAN IPs:    %v (port %d)", sysinfo.LocalIPv4s(), a.cfg.LANPort)
+	if v6 := sysinfo.LocalIPv6s(); len(v6) > 0 {
+		log.Printf("  Public IPv6:%v (direct WAN enabled!)", v6)
+	}
 	if a.cfg.RelayURL != "" {
 		log.Printf("  VPS Relay:  %s", a.cfg.RelayURL)
 	} else {
@@ -95,8 +100,14 @@ func (a *Agent) serveDirectLAN(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		log.Printf("[agent] direct LAN connection from %s", r.RemoteAddr)
-		h := session.NewHandler(ws, a.cfg, a.backend, "LAN")
+		tag := "LAN"
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			if ip := net.ParseIP(host); ip != nil && ip.To4() == nil && !ip.IsLoopback() {
+				tag = "IPv6"
+			}
+		}
+		log.Printf("[agent] direct %s connection from %s", tag, r.RemoteAddr)
+		h := session.NewHandler(session.NewWSTransport(ws), a.cfg, a.backend, tag)
 		go h.Run()
 	})
 
@@ -221,6 +232,14 @@ func (a *Agent) connectRelayOnce(ctx context.Context) error {
 	_ = ws.SetReadDeadline(time.Time{})
 	log.Printf("[agent] registered with VPS Relay (%s)", a.cfg.RelayURL)
 
+	var wsWriteMu sync.Mutex
+	writeRelayJSON := func(v any) error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return ws.WriteJSON(v)
+	}
+
 	hbDone := make(chan struct{})
 	defer close(hbDone)
 	go func() {
@@ -234,8 +253,7 @@ func (a *Agent) connectRelayOnce(ctx context.Context) error {
 			case <-hbDone:
 				return
 			case <-ticker.C:
-				_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := ws.WriteJSON(protocol.RelayEnvelope{
+				if err := writeRelayJSON(protocol.RelayEnvelope{
 					Type:   "heartbeat",
 					Device: a.deviceInfo(),
 				}); err != nil {
@@ -251,8 +269,26 @@ func (a *Agent) connectRelayOnce(ctx context.Context) error {
 		if err := ws.ReadJSON(&cmd); err != nil {
 			return err
 		}
-		if cmd.Type == "open_tunnel" && cmd.SessionID != "" {
-			go a.openRelayedTunnel(ctx, cmd.SessionID)
+		switch cmd.Type {
+		case "open_tunnel":
+			if cmd.SessionID != "" {
+				go a.openRelayedTunnel(ctx, cmd.SessionID)
+			}
+		case "p2p_offer":
+			if cmd.SessionID != "" && cmd.SDP != "" {
+				go func(sid, offer string) {
+					ansSDP, err := a.acceptWebRTCOffer(offer)
+					env := protocol.RelayEnvelope{
+						Type:      "p2p_answer",
+						SessionID: sid,
+						SDP:       ansSDP,
+					}
+					if err != nil {
+						env.Error = err.Error()
+					}
+					_ = writeRelayJSON(env)
+				}(cmd.SessionID, cmd.SDP)
+			}
 		}
 	}
 }
@@ -270,6 +306,6 @@ func (a *Agent) openRelayedTunnel(ctx context.Context, sid string) {
 		return
 	}
 	log.Printf("[agent] joined VPS Relay tunnel sid=%s", sid[:8])
-	h := session.NewHandler(ws, a.cfg, a.backend, "Relay")
+	h := session.NewHandler(session.NewWSTransport(ws), a.cfg, a.backend, "Relay")
 	h.Run()
 }

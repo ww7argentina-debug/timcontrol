@@ -7,6 +7,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/timcontrol/timcontrol/internal/capture"
@@ -42,6 +43,7 @@ const (
 
 	keyEventFExtendedKey = 0x0001
 	keyEventFKeyUp       = 0x0002
+	keyEventFUnicode     = 0x0004
 
 	smXVirtualScreen  = 76
 	smYVirtualScreen  = 77
@@ -178,12 +180,17 @@ func (w *winInjector) execOnThread(ev protocol.InputEvent, disp protocol.Display
 		}
 	case "mouse_wheel":
 		if ev.DY != 0 {
-			delta := int32(math.Round(-ev.DY))
+			// Smoothly scale macOS trackpad continuous pixel deltas vs discrete mouse notches
+			scaled := -ev.DY
+			if math.Abs(scaled) < 40 {
+				scaled *= 2.5
+			}
+			delta := int32(math.Round(scaled))
 			if delta == 0 {
 				if ev.DY > 0 {
-					delta = -120
+					delta = -30
 				} else {
-					delta = 120
+					delta = 30
 				}
 			}
 			sendMouseInput(0, 0, uint32(delta), mouseEventFWheel)
@@ -191,6 +198,12 @@ func (w *winInjector) execOnThread(ev protocol.InputEvent, disp protocol.Display
 		if ev.DX != 0 {
 			delta := int32(math.Round(ev.DX))
 			sendMouseInput(0, 0, uint32(delta), mouseEventFHWheel)
+		}
+	case "text_commit":
+		// Direct Unicode IME commit (OpenUU-inspired): type Chinese/Unicode directly from Mac IME
+		// into Windows via KEYEVENTF_UNICODE with zero remote IME conflicts!
+		if ev.Text != "" {
+			sendUnicodeText(ev.Text)
 		}
 	case "key_down":
 		if vk, ext, ok := domCodeToWinVK(ev.Code); ok {
@@ -295,6 +308,31 @@ func sendKeyInput(vk uint16, extended bool, keyUp bool) {
 		},
 	}
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+func sendUnicodeText(text string) {
+	u16 := utf16.Encode([]rune(text))
+	if len(u16) == 0 {
+		return
+	}
+	inputs := make([]inputUnionKeybd, 0, len(u16)*2)
+	for _, code := range u16 {
+		inputs = append(inputs,
+			inputUnionKeybd{
+				Type: inputKeyboard,
+				Ki:   keybdInput{WVk: 0, WScan: code, DwFlags: keyEventFUnicode},
+			},
+			inputUnionKeybd{
+				Type: inputKeyboard,
+				Ki:   keybdInput{WVk: 0, WScan: code, DwFlags: keyEventFUnicode | keyEventFKeyUp},
+			},
+		)
+	}
+	_, _, _ = procSendInput.Call(
+		uintptr(len(inputs)),
+		uintptr(unsafe.Pointer(&inputs[0])),
+		unsafe.Sizeof(inputs[0]),
+	)
 }
 
 func isExtendedVK(vk uint16) bool {

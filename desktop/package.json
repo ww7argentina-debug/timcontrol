@@ -1,7 +1,7 @@
 {
   "name": "timcontrol-desktop",
   "productName": "TimControl",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "TimControl - Private full-privilege cross-platform remote desktop controller for macOS, Windows & Ubuntu",
   "author": "TimControl",
   "main": "dist-electron/main.cjs",
@@ -46,7 +46,7 @@
     "mac": {
       "category": "public.app-category.utilities",
       "icon": "build/icon.png",
-      "target": ["dmg", "zip"],
+      "target": ["dmg"],
       "artifactName": "TimControl-${version}-mac-${arch}.${ext}",
       "darkModeSupport": true
     },

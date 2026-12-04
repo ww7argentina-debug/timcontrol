@@ -13,6 +13,7 @@ const (
 	MsgSessionConfig byte = 0x04 // Client -> Agent: JSON stream settings (quality, fps, display, scale)
 	MsgHostInfo      byte = 0x05 // Agent -> Client: JSON host metadata & monitor list
 	MsgClipboard     byte = 0x06 // Bidirectional: JSON clipboard text sync
+	MsgH264Frame     byte = 0x07 // Agent -> Client: binary H.264 Annex-B video frame (WebCodecs GPU decode!)
 
 	MsgTermOpen   byte = 0x10 // Client -> Agent: open admin PTY terminal
 	MsgTermData   byte = 0x11 // Bidirectional: base64 terminal I/O
@@ -58,6 +59,7 @@ type DeviceInfo struct {
 	Arch           string        `json:"arch"`
 	Version        string        `json:"version"`
 	LANIPs         []string      `json:"lan_ips"`
+	IPv6s          []string      `json:"ipv6s,omitempty"`
 	LANPort        int           `json:"lan_port"`
 	Privileged     bool          `json:"privileged"`
 	PrivilegeLabel string        `json:"privilege_label"`
@@ -77,6 +79,7 @@ type RelayEnvelope struct {
 	Devices     []DeviceInfo `json:"devices,omitempty"`
 	DeviceID    string       `json:"device_id,omitempty"`
 	SessionID   string       `json:"session_id,omitempty"`
+	SDP         string       `json:"sdp,omitempty"`
 	Error       string       `json:"error,omitempty"`
 	Timestamp   int64        `json:"timestamp,omitempty"`
 }
@@ -110,6 +113,8 @@ type HostInfo struct {
 	Displays       []DisplayInfo `json:"displays"`
 	AgentVersion   string        `json:"agent_version"`
 	DesktopStatus  string        `json:"desktop_status,omitempty"`
+	H264Available  bool          `json:"h264_available"`
+	H264Encoder    string        `json:"h264_encoder,omitempty"`
 }
 
 // SessionConfig lets the client adjust streaming parameters dynamically.
@@ -120,11 +125,13 @@ type SessionConfig struct {
 	Scale           float64 `json:"scale"`   // 0.25..1.0
 	PauseVideo      bool    `json:"pause_video"`
 	RequestKeyframe bool    `json:"request_keyframe"`
+	PreferH264      bool    `json:"prefer_h264"`
+	BitrateKbps     int     `json:"bitrate_kbps,omitempty"`
 }
 
-// InputEvent represents mouse, keyboard, or privileged OS action.
+// InputEvent represents mouse, keyboard, local IME text commit, or privileged OS action.
 type InputEvent struct {
-	Kind      string        `json:"kind"` // mouse_move, mouse_down, mouse_up, mouse_wheel, key_down, key_up, action
+	Kind      string        `json:"kind"` // mouse_move, mouse_down, mouse_up, mouse_wheel, key_down, key_up, text_commit, action
 	X         float64       `json:"x,omitempty"`
 	Y         float64       `json:"y,omitempty"`
 	Button    int           `json:"button,omitempty"` // 0=left, 1=middle, 2=right
@@ -132,6 +139,7 @@ type InputEvent struct {
 	DY        float64       `json:"dy,omitempty"`
 	Code      string        `json:"code,omitempty"` // DOM KeyboardEvent.code (e.g. "KeyA", "ControlLeft")
 	Key       string        `json:"key,omitempty"`
+	Text      string        `json:"text,omitempty"` // UTF-8 composed text from Mac local IME
 	Modifiers InputModState `json:"modifiers,omitempty"`
 	Action    string        `json:"action,omitempty"` // ctrl_alt_del, lock_screen, task_manager, release_all
 }
@@ -326,4 +334,21 @@ func DecodeFrame(payload []byte) (*FramePacket, error) {
 		f.Rects = append(f.Rects, r)
 	}
 	return f, nil
+}
+
+// EncodeH264Frame builds a binary MsgH264Frame packet:
+// [1B MsgH264Frame][4B seq][2B width][2B height][1B displayIdx][1B flags (bit0=keyframe)][4B dataLen][Annex-B NAL bytes...]
+func EncodeH264Frame(seq uint32, width, height uint16, displayIdx uint8, keyframe bool, nalData []byte) []byte {
+	buf := make([]byte, 1+4+2+2+1+1+4+len(nalData))
+	buf[0] = MsgH264Frame
+	binary.BigEndian.PutUint32(buf[1:5], seq)
+	binary.BigEndian.PutUint16(buf[5:7], width)
+	binary.BigEndian.PutUint16(buf[7:9], height)
+	buf[9] = displayIdx
+	if keyframe {
+		buf[10] = FrameFlagKeyframe
+	}
+	binary.BigEndian.PutUint32(buf[11:15], uint32(len(nalData)))
+	copy(buf[15:], nalData)
+	return buf
 }

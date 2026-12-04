@@ -133,6 +133,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {dev.lan_ips && dev.lan_ips[0] && (
                       <span>· {dev.lan_ips[0]}</span>
                     )}
+                    {dev.ipv6s && dev.ipv6s.length > 0 && (
+                      <span className="badge badge-green">IPv6</span>
+                    )}
                     {dev.source === 'manual' && (
                       <span className="badge badge-muted">手动</span>
                     )}
