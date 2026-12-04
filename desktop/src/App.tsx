@@ -5,7 +5,7 @@ import { RelaySubscriber } from './lib/relayClient';
 import { AppSettings, ManualDevice, OpenTab, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
-import { AddManualModal, SettingsModal } from './components/Modals';
+import { AddManualModal, PasswordPromptModal, SettingsModal } from './components/Modals';
 
 const SETTINGS_KEY = 'timcontrol_settings_v1';
 const MANUAL_KEY = 'timcontrol_manual_devices_v1';
@@ -60,6 +60,7 @@ export const App: React.FC = () => {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showAddManual, setShowAddManual] = useState(false);
+  const [pendingConnect, setPendingConnect] = useState<{ device: DeviceInfo; routeMode: RouteMode } | null>(null);
 
   const saveSettings = (next: AppSettings) => {
     setSettings(next);
@@ -160,18 +161,7 @@ export const App: React.FC = () => {
     return Array.from(byId.values());
   }, [relayDevices, lanDevices, manualDevices]);
 
-  const handleConnect = (device: DeviceInfo, routeMode: RouteMode) => {
-    let secret = device.access_secret || settings.defaultAccessSecret;
-    if (!secret) {
-      const entered = window.prompt(`请输入「${device.name}」的端到端访问密钥 (access_secret):`);
-      if (!entered) return;
-      secret = entered.trim();
-      // Save as default if user hadn't configured one yet
-      if (!settings.defaultAccessSecret) {
-        saveSettings({ ...settings, defaultAccessSecret: secret });
-      }
-    }
-
+  const openDeviceTab = (device: DeviceInfo, routeMode: RouteMode, secret: string) => {
     const existing = tabs.find((t) => t.device.id === device.id && t.routeMode === routeMode);
     if (existing) {
       setActiveTabId(existing.tabId);
@@ -187,6 +177,31 @@ export const App: React.FC = () => {
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.tabId);
+  };
+
+  const handleConnect = (device: DeviceInfo, routeMode: RouteMode) => {
+    const secret = device.access_secret || settings.defaultAccessSecret;
+    if (!secret) {
+      // Electron does not support window.prompt(); use native React modal!
+      setPendingConnect({ device, routeMode });
+      return;
+    }
+    openDeviceTab(device, routeMode, secret);
+  };
+
+  const handleOpenRDP = async (device: DeviceInfo) => {
+    const ip = device.lan_ips?.[0];
+    if (!ip) return;
+    if (!window.timcontrol?.openRDP) {
+      setScanHint(`请用系统 RDP 客户端连接 ${ip}:3389`);
+      return;
+    }
+    const res = await window.timcontrol.openRDP(ip);
+    if (!res.ok && res.error) {
+      setScanHint(res.error);
+    } else {
+      setScanHint(`已唤起系统 RDP 连接 ${ip}:3389`);
+    }
   };
 
   const closeTab = (tabId: string) => {
@@ -216,6 +231,7 @@ export const App: React.FC = () => {
         onOpenSettings={() => setShowSettings(true)}
         onOpenAddManual={() => setShowAddManual(true)}
         onConnect={handleConnect}
+        onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
       />
 
@@ -313,6 +329,20 @@ export const App: React.FC = () => {
         <AddManualModal
           onAdd={addManualDevice}
           onClose={() => setShowAddManual(false)}
+        />
+      )}
+
+      {pendingConnect && (
+        <PasswordPromptModal
+          deviceName={pendingConnect.device.name}
+          onClose={() => setPendingConnect(null)}
+          onConfirm={(sec, saveDefault) => {
+            if (saveDefault) {
+              saveSettings({ ...settings, defaultAccessSecret: sec });
+            }
+            openDeviceTab(pendingConnect.device, pendingConnect.routeMode, sec);
+            setPendingConnect(null);
+          }}
         />
       )}
     </div>

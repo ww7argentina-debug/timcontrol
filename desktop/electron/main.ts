@@ -280,6 +280,30 @@ app.whenReady().then(() => {
   }
 
   ipcMain.handle('timcontrol:discover-lan', async () => discoverLANDevices());
+  ipcMain.handle('timcontrol:open-rdp', async (_ev, host: string) => {
+    const cleanHost = (host || '').trim();
+    if (!cleanHost) return { ok: false, error: '无效主机地址' };
+    const rdpPath = path.join(os.tmpdir(), `timcontrol-${cleanHost.replace(/[^a-zA-Z0-9.-]/g, '_')}.rdp`);
+    const content = [
+      `full address:s:${cleanHost}:3389`,
+      'prompt for credentials:i:1',
+      'administrative session:i:1',
+      'screen mode id:i:1',
+      'desktopwidth:i:1920',
+      'desktopheight:i:1080',
+      'smart sizing:i:1',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(rdpPath, content, 'utf8');
+    const errStr = await shell.openPath(rdpPath);
+    if (errStr) {
+      return {
+        ok: false,
+        error: `无法唤起系统 RDP 客户端（macOS 请先在 App Store 免费安装官方 Windows App）: ${errStr}`,
+      };
+    }
+    return { ok: true };
+  });
   ipcMain.handle('timcontrol:clipboard-read', () => clipboard.readText());
   ipcMain.handle('timcontrol:clipboard-write', (_ev, text: string) => {
     clipboard.writeText(text || '');

@@ -50,6 +50,7 @@ declare global {
       platform: string;
       getVersion: () => Promise<string>;
       discoverLAN: () => Promise<{ devices: DeviceInfo[]; subnets: string[] } | DeviceInfo[]>;
+      openRDP: (host: string) => Promise<{ ok: boolean; error?: string }>;
       readClipboard: () => Promise<string>;
       writeClipboard: (text: string) => Promise<void>;
       checkUpdate: (opts: { repo?: string; token?: string }) => Promise<UpdateCheckResult>;

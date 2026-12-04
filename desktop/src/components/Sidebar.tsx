@@ -25,6 +25,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onOpenAddManual: () => void;
   onConnect: (device: DeviceInfo, mode: RouteMode) => void;
+  onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
 }
 
@@ -39,6 +40,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   onOpenAddManual,
   onConnect,
+  onOpenRDP,
   onRemoveManual,
 }) => {
   const grouped = useMemo(() => {
@@ -176,6 +178,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       >
                         <Wifi size={12} />
                         LAN
+                      </button>
+                    )}
+                    {dev.lan_ips?.length > 0 && dev.os === 'windows' && (
+                      <button
+                        className="btn btn-sm"
+                        title="应急使用微软原生 RDP (3389) 连接未安装被控端的局域网 Windows"
+                        onClick={() => onOpenRDP(dev)}
+                      >
+                        RDP
                       </button>
                     )}
                     {dev.source === 'relay' && (

@@ -64,7 +64,10 @@ sudo timcontrol-ctl uninstall         # 一键卸载（加 --purge 连同 /etc/t
 
 ### 3. Windows 物理机 / Unraid Windows 虚拟机（LocalSystem 全权限服务）
 
-以**管理员身份**打开 PowerShell，复制粘贴运行（替换里面的中继地址、密钥与密码）：
+提供 **双击图形安装器 `.exe`** 与 **PowerShell 一键脚本** 两种方式（效果完全一致）：
+
+- **方式 A（推荐，免敲命令）**：从 [Releases](https://github.com/ww7argentina-debug/timcontrol/releases/latest) 下载并双击 **`TimControl-Agent-Setup-windows-amd64.exe`**，填入连接密码后点击 **「一键安装 / 保存并启动」** 即可（内置一键升级与卸载）。
+- **方式 B（PowerShell 一键安装，适合批量/命令行）**：以**管理员身份**打开 PowerShell 运行：
 
 ```powershell
 irm https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-win.ps1 -OutFile $env:TEMP\timcontrol-win.ps1

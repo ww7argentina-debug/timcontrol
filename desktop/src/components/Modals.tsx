@@ -253,3 +253,69 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
     </div>
   );
 };
+
+interface PasswordPromptModalProps {
+  deviceName: string;
+  onConfirm: (secret: string, saveAsDefault: boolean) => void;
+  onClose: () => void;
+}
+
+export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
+  deviceName,
+  onConfirm,
+  onClose,
+}) => {
+  const [secret, setSecret] = useState('');
+  const [saveDefault, setSaveDefault] = useState(true);
+
+  const submit = () => {
+    if (!secret.trim()) return;
+    onConfirm(secret.trim(), saveDefault);
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-title">
+          <span>输入连接密码 — {deviceName}</span>
+          <button className="btn btn-icon" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="field">
+          <label>端到端访问密码（与被控机上设置的 Access Secret 一致）</label>
+          <input
+            type="password"
+            autoFocus
+            placeholder="请输入连接密码"
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submit();
+            }}
+          />
+          <div className="field-hint">
+            提示：请先确认目标 Windows / Ubuntu 电脑上已安装并运行 TimControl 被控端。
+          </div>
+        </div>
+
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer', marginTop: 8 }}>
+          <input
+            type="checkbox"
+            checked={saveDefault}
+            onChange={(e) => setSaveDefault(e.target.checked)}
+          />
+          同时保存为默认访问密码（下次免输入）
+        </label>
+
+        <div className="modal-footer">
+          <button className="btn" onClick={onClose}>取消</button>
+          <button className="btn btn-primary" disabled={!secret.trim()} onClick={submit}>
+            立即连接
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

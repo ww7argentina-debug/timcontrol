@@ -42,6 +42,8 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [creatingDir, setCreatingDir] = useState(false);
+  const [newDirName, setNewDirName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const downloadsRef = useRef<Map<string, { name: string; chunks: Uint8Array[] }>>(new Map());
@@ -197,10 +199,18 @@ export const FileManager: React.FC<FileManagerProps> = ({
   };
 
   const handleMkdir = () => {
-    if (!session) return;
-    const name = window.prompt('输入新建文件夹名称:');
-    if (!name || !name.trim()) return;
-    session.sendFileReq({ req_id: nextReqId(), op: 'mkdir', path: joinPath(currentPath, name.trim()) });
+    setNewDirName('');
+    setCreatingDir(true);
+  };
+
+  const confirmMkdir = () => {
+    if (!session || !newDirName.trim()) {
+      setCreatingDir(false);
+      return;
+    }
+    session.sendFileReq({ req_id: nextReqId(), op: 'mkdir', path: joinPath(currentPath, newDirName.trim()) });
+    setCreatingDir(false);
+    setNewDirName('');
   };
 
   const handleDelete = (entry: FileEntry) => {
@@ -258,6 +268,24 @@ export const FileManager: React.FC<FileManagerProps> = ({
           }}
         />
       </div>
+
+      {creatingDir && (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '6px 8px', background: 'var(--bg-panel)', border: '1px solid var(--border-strong)', borderRadius: 8 }}>
+          <input
+            className="file-path-input"
+            autoFocus
+            placeholder="输入新建文件夹名称后按回车"
+            value={newDirName}
+            onChange={(e) => setNewDirName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') confirmMkdir();
+              if (e.key === 'Escape') setCreatingDir(false);
+            }}
+          />
+          <button className="btn btn-sm btn-primary" onClick={confirmMkdir}>创建</button>
+          <button className="btn btn-sm" onClick={() => setCreatingDir(false)}>取消</button>
+        </div>
+      )}
 
       {statusMsg && (
         <div style={{ fontSize: 12, color: '#60a5fa', padding: '4px 8px', background: 'var(--accent-soft)', borderRadius: 6 }}>
