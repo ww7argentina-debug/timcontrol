@@ -66,23 +66,33 @@ var (
 	procTrackMouseEvent      = user32.NewProc("TrackMouseEvent")
 	procGetFocus             = user32.NewProc("GetFocus")
 	procDestroyWindow        = user32.NewProc("DestroyWindow")
+	procSetForegroundWindow  = user32.NewProc("SetForegroundWindow")
+	procCreateIconIndirect   = user32.NewProc("CreateIconIndirect")
+	procDestroyIcon          = user32.NewProc("DestroyIcon")
+	procCreatePopupMenu      = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW          = user32.NewProc("AppendMenuW")
+	procTrackPopupMenu       = user32.NewProc("TrackPopupMenu")
+	procDestroyMenu          = user32.NewProc("DestroyMenu")
+	procGetCursorPos         = user32.NewProc("GetCursorPos")
 	procOpenClipboard        = user32.NewProc("OpenClipboard")
 	procCloseClipboard       = user32.NewProc("CloseClipboard")
 	procEmptyClipboard       = user32.NewProc("EmptyClipboard")
 	procSetClipboardData     = user32.NewProc("SetClipboardData")
 
-	procCreateFontW             = gdi32.NewProc("CreateFontW")
-	procGetDeviceCaps           = gdi32.NewProc("GetDeviceCaps")
-	procSetBkMode               = gdi32.NewProc("SetBkMode")
-	procSetBkColor              = gdi32.NewProc("SetBkColor")
-	procSetTextColor            = gdi32.NewProc("SetTextColor")
-	procCreateSolidBrush        = gdi32.NewProc("CreateSolidBrush")
-	procCreateCompatibleDC      = gdi32.NewProc("CreateCompatibleDC")
-	procCreateCompatibleBitmap  = gdi32.NewProc("CreateCompatibleBitmap")
-	procSelectObject            = gdi32.NewProc("SelectObject")
-	procDeleteObject            = gdi32.NewProc("DeleteObject")
-	procDeleteDC                = gdi32.NewProc("DeleteDC")
-	procBitBlt                  = gdi32.NewProc("BitBlt")
+	procCreateFontW            = gdi32.NewProc("CreateFontW")
+	procGetDeviceCaps          = gdi32.NewProc("GetDeviceCaps")
+	procSetBkMode              = gdi32.NewProc("SetBkMode")
+	procSetBkColor             = gdi32.NewProc("SetBkColor")
+	procSetTextColor           = gdi32.NewProc("SetTextColor")
+	procCreateSolidBrush       = gdi32.NewProc("CreateSolidBrush")
+	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
+	procCreateDIBSection       = gdi32.NewProc("CreateDIBSection")
+	procCreateBitmap           = gdi32.NewProc("CreateBitmap")
+	procSelectObject           = gdi32.NewProc("SelectObject")
+	procDeleteObject           = gdi32.NewProc("DeleteObject")
+	procDeleteDC               = gdi32.NewProc("DeleteDC")
+	procBitBlt                 = gdi32.NewProc("BitBlt")
 
 	procGdiplusStartup      = gdiplus.NewProc("GdiplusStartup")
 	procGdiplusShutdown     = gdiplus.NewProc("GdiplusShutdown")
@@ -103,6 +113,7 @@ var (
 	procGlobalLock       = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
 	procShellExecuteW    = shell32.NewProc("ShellExecuteW")
+	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 )
 
 const (
@@ -124,20 +135,49 @@ const (
 	wmSetFont       = 0x0030
 	wmNCLButtonDown = 0x00A1
 	wmCommand       = 0x0111
+	wmSysCommand    = 0x0112
 	wmCtlColorEdit  = 0x0133
 	wmMouseMove     = 0x0200
 	wmLButtonDown   = 0x0201
 	wmLButtonUp     = 0x0202
+	wmLButtonDblClk = 0x0203
+	wmRButtonUp     = 0x0205
 	wmMouseLeave    = 0x02A3
 	wmUserRefresh   = 0x0400 + 101
+	wmTrayCallback  = 0x0400 + 102
+
+	scMinimize = 0xF020
 
 	enSetFocus  = 0x0100
 	enKillFocus = 0x0200
 
 	htCaption = 2
 
+	swHide     = 0
 	swShow     = 5
 	swMinimize = 6
+	swRestore  = 9
+
+	nimAdd    = 0x00000000
+	nimModify = 0x00000001
+	nimDelete = 0x00000002
+
+	nifMessage = 0x00000001
+	nifIcon    = 0x00000002
+	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+	niifInfo   = 0x00000001
+
+	mfString      = 0x00000000
+	mfSeparator   = 0x00000800
+	tpmBottomAlign = 0x0020
+	tpmRightButton = 0x0002
+	tpmReturnCmd   = 0x0100
+
+	trayMenuShow   = 2001
+	trayMenuCopyIP = 2002
+	trayMenuCopyPW = 2003
+	trayMenuExit   = 2004
 	idcArrow   = 32512
 	idcHand    = 32649
 	transparent = 1
@@ -284,6 +324,51 @@ type gdiplusStartupInput struct {
 	SuppressExternalCodecs   int32
 }
 
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	BmiHeader bitmapInfoHeader
+	BmiColors [1]uint32
+}
+
+type iconInfo struct {
+	FIcon    int32
+	XHotspot uint32
+	YHotspot uint32
+	HbmMask  uintptr
+	HbmColor uintptr
+}
+
+type notifyIconDataW struct {
+	CbSize           uint32
+	Hwnd             uintptr
+	UID              uint32
+	UFlags           uint32
+	UCallbackMessage uint32
+	HIcon            uintptr
+	SzTip            [128]uint16
+	DwState          uint32
+	DwStateMask      uint32
+	SzInfo           [256]uint16
+	UVersion         uint32
+	SzInfoTitle      [64]uint16
+	DwInfoFlags      uint32
+	GuidItem         windows.GUID
+	HBalloonIcon     uintptr
+}
+
 type uiBox struct {
 	x, y, w, h int // logical DIP coordinates
 }
@@ -331,10 +416,14 @@ var (
 	dpiScale       = 1.0
 	gdipToken      uintptr
 	hMainWnd       uintptr
+	hAppIcon       uintptr
 	hCursorArrow   uintptr
 	hCursorHand    uintptr
 	hBrushBg       uintptr
 	hBrushInput    uintptr
+
+	trayAdded      bool
+	trayHintShown  bool
 
 	hFontTitlebar  uintptr
 	hFontBrand     uintptr
@@ -962,23 +1051,182 @@ func gdipDrawCloseGlyph(g uintptr, argb uint32, cx, cy, half int) {
 
 func drawBrandIcon(g uintptr, x, y, size int) {
 	// Flat matte dark slate squircle matching approved TIM control icon
-	gdipFillRoundRectBorder(g, colBrandSquircle, colBrandEdge, x, y, size, size, size/4, maxInt(1, dip(1)))
+	bdr := maxInt(1, size/36)
+	gdipFillRoundRectBorder(g, colBrandSquircle, colBrandEdge, x, y, size, size, size/4, bdr)
 
 	// Minimalist white monitor outline inside squircle
-	mw := size * 56 / 100
-	mh := size * 38 / 100
+	mw := size * 58 / 100
+	mh := size * 40 / 100
 	mx := x + (size-mw)/2
-	my := y + size*22/100
-	stroke := maxInt(2, dip(2))
-	gdipFillRoundRectBorder(g, colBrandSquircle, 0xFFF8FAFC, mx, my, mw, mh, maxInt(3, dip(4)), stroke)
+	my := y + size*21/100
+	stroke := maxInt(2, size/18)
+	gdipFillRoundRectBorder(g, colBrandSquircle, 0xFFF8FAFC, mx, my, mw, mh, maxInt(2, size/12), stroke)
 
 	// Monitor neck + base line
 	neckW := maxInt(2, stroke)
-	neckH := maxInt(3, size*10/100)
+	neckH := maxInt(2, size*10/100)
 	gdipFillRect(g, 0xFFF8FAFC, x+(size-neckW)/2, my+mh, neckW, neckH)
-	baseW := size * 28 / 100
+	baseW := size * 30 / 100
 	baseH := maxInt(2, stroke)
 	gdipFillRoundRect(g, 0xFFF8FAFC, x+(size-baseW)/2, my+mh+neckH-1, baseW, baseH, baseH/2)
+}
+
+func createBrandHIcon(size int) uintptr {
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		return 0
+	}
+	defer procReleaseDC.Call(0, screenDC)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+	if memDC == 0 {
+		return 0
+	}
+	defer procDeleteDC.Call(memDC)
+
+	bmi := bitmapInfo{
+		BmiHeader: bitmapInfoHeader{
+			BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+			BiWidth:       int32(size),
+			BiHeight:      int32(-size), // top-down 32-bit BGRA
+			BiPlanes:      1,
+			BiBitCount:    32,
+			BiCompression: 0, // BI_RGB
+		},
+	}
+	var bits uintptr
+	hColor, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if hColor == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hColor)
+
+	oldBmp, _, _ := procSelectObject.Call(memDC, hColor)
+	var g uintptr
+	procGdipCreateFromHDC.Call(memDC, uintptr(unsafe.Pointer(&g)))
+	if g != 0 {
+		procGdipSetSmoothing.Call(g, 4)
+		drawBrandIcon(g, 0, 0, size)
+		procGdipDeleteGraphics.Call(g)
+	}
+	procSelectObject.Call(memDC, oldBmp)
+
+	hMask, _, _ := procCreateBitmap.Call(uintptr(size), uintptr(size), 1, 1, 0)
+	if hMask == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hMask)
+
+	ii := iconInfo{
+		FIcon:    1,
+		HbmMask:  hMask,
+		HbmColor: hColor,
+	}
+	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	return hIcon
+}
+
+func copyUTF16Fixed(dst []uint16, s string) {
+	u16, err := windows.UTF16FromString(s)
+	if err != nil {
+		return
+	}
+	n := len(u16)
+	if n > len(dst) {
+		n = len(dst) - 1
+	}
+	copy(dst, u16[:n])
+	if n < len(dst) {
+		dst[n] = 0
+	} else if len(dst) > 0 {
+		dst[len(dst)-1] = 0
+	}
+}
+
+func hideToTray() {
+	if hMainWnd == 0 {
+		return
+	}
+	var nid notifyIconDataW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.Hwnd = hMainWnd
+	nid.UID = 1
+	nid.UCallbackMessage = wmTrayCallback
+	nid.HIcon = hAppIcon
+	nid.UFlags = nifMessage | nifIcon | nifTip
+	copyUTF16Fixed(nid.SzTip[:], fmt.Sprintf("TIM control (%s) — 点击恢复窗口", lanIPText))
+
+	if !trayHintShown {
+		trayHintShown = true
+		nid.UFlags |= nifInfo
+		nid.DwInfoFlags = niifInfo
+		copyUTF16Fixed(nid.SzInfoTitle[:], "TIM control 已最小化到托盘")
+		copyUTF16Fixed(nid.SzInfo[:], "后台全权限被控服务持续运行中，点击右下角托盘图标可随时恢复管理窗口。")
+	}
+
+	if !trayAdded {
+		procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
+		trayAdded = true
+	} else {
+		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	}
+	procShowWindow.Call(hMainWnd, swHide)
+}
+
+func removeTrayIcon() {
+	if !trayAdded || hMainWnd == 0 {
+		return
+	}
+	var nid notifyIconDataW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.Hwnd = hMainWnd
+	nid.UID = 1
+	procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
+	trayAdded = false
+}
+
+func restoreFromTray() {
+	if hMainWnd == 0 {
+		return
+	}
+	removeTrayIcon()
+	procShowWindow.Call(hMainWnd, swRestore)
+	procShowWindow.Call(hMainWnd, swShow)
+	procSetForegroundWindow.Call(hMainWnd)
+	refreshStatusState()
+}
+
+func showTrayMenu() {
+	hMenu, _, _ := procCreatePopupMenu.Call()
+	if hMenu == 0 {
+		return
+	}
+	defer procDestroyMenu.Call(hMenu)
+
+	procAppendMenuW.Call(hMenu, mfString, trayMenuShow, uintptr(unsafe.Pointer(utf16Ptr("显示 TIM control 窗口"))))
+	procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	procAppendMenuW.Call(hMenu, mfString, trayMenuCopyIP, uintptr(unsafe.Pointer(utf16Ptr("复制本机 IP ("+strings.Split(lanIPText, ":")[0]+")"))))
+	procAppendMenuW.Call(hMenu, mfString, trayMenuCopyPW, uintptr(unsafe.Pointer(utf16Ptr("复制连接密码"))))
+	procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
+	procAppendMenuW.Call(hMenu, mfString, trayMenuExit, uintptr(unsafe.Pointer(utf16Ptr("退出管理窗口（后台服务继续运行）"))))
+
+	var pt point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	procSetForegroundWindow.Call(hMainWnd)
+	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmBottomAlign|tpmRightButton|tpmReturnCmd, uintptr(pt.X), uintptr(pt.Y), 0, hMainWnd, 0)
+	switch cmd {
+	case trayMenuShow:
+		restoreFromTray()
+	case trayMenuCopyIP:
+		copyToClipboard(strings.Split(lanIPText, ":")[0])
+	case trayMenuCopyPW:
+		if sec := getControlText(hEditSecret); sec != "" {
+			copyToClipboard(sec)
+		}
+	case trayMenuExit:
+		removeTrayIcon()
+		procDestroyWindow.Call(hMainWnd)
+	}
 }
 
 func drawText(hdc, font uintptr, argb uint32, text string, x, y, w, h int, flags uint32) {
@@ -1250,6 +1498,22 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		repaint()
 		return 0
 
+	case wmTrayCallback:
+		ev := lParam & 0xFFFF
+		switch ev {
+		case wmLButtonUp, wmLButtonDblClk:
+			restoreFromTray()
+		case wmRButtonUp:
+			showTrayMenu()
+		}
+		return 0
+
+	case wmSysCommand:
+		if (wParam & 0xFFF0) == scMinimize {
+			hideToTray()
+			return 0
+		}
+
 	case wmCtlColorEdit:
 		procSetTextColor.Call(wParam, colorRef(0xFFF1F5F9))
 		procSetBkColor.Call(wParam, colorRef(colInputBg))
@@ -1333,7 +1597,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			case hitTrafficClose:
 				procDestroyWindow.Call(hwnd)
 			case hitTrafficMin:
-				procShowWindow.Call(hwnd, swMinimize)
+				hideToTray()
 			case hitCopySecret:
 				if sec := getControlText(hEditSecret); sec != "" {
 					copyToClipboard(sec)
@@ -1370,6 +1634,11 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 
 	case wmDestroy:
+		removeTrayIcon()
+		if hAppIcon != 0 {
+			procDestroyIcon.Call(hAppIcon)
+			hAppIcon = 0
+		}
 		procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -1437,6 +1706,7 @@ func main() {
 
 	dpiScale = detectDPIScale()
 	hInst, _, _ := procGetModuleHandleW.Call(0)
+	hAppIcon = createBrandHIcon(32)
 	hCursorArrow, _, _ = procLoadCursorW.Call(0, idcArrow)
 	hCursorHand, _, _ = procLoadCursorW.Call(0, idcHand)
 	hBrushBg, _, _ = procCreateSolidBrush.Call(colorRef(colBg))
@@ -1458,6 +1728,8 @@ func main() {
 		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		LpfnWndProc:   syscall.NewCallback(wndProc),
 		HInstance:     hInst,
+		HIcon:         hAppIcon,
+		HIconSm:       hAppIcon,
 		HCursor:       hCursorArrow,
 		HbrBackground: hBrushBg,
 		LpszClassName: className,
