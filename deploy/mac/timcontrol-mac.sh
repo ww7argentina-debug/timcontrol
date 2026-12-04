@@ -148,10 +148,12 @@ do_install_or_upgrade() {
   fi
 
   save_env
-  local tmp_dmg mnt_dir
-  tmp_dmg="$(mktemp /tmp/timcontrol-XXXXXX.dmg)"
-  mnt_dir="$(mktemp -d /tmp/timcontrol-mnt-XXXXXX)"
-  trap 'hdiutil detach "$mnt_dir" -force >/dev/null 2>&1 || true; rm -rf "$tmp_dmg" "$mnt_dir"' EXIT
+  local tmp_dir tmp_dmg mnt_dir
+  tmp_dir="$(mktemp -d /tmp/timcontrol-XXXXXX)"
+  tmp_dmg="${tmp_dir}/TimControl.dmg"
+  mnt_dir="${tmp_dir}/mnt"
+  mkdir -p "$mnt_dir"
+  trap 'hdiutil detach "$mnt_dir" -force >/dev/null 2>&1 || true; rm -rf "$tmp_dir"' EXIT
 
   echo "[1/4] 正在下载 TimControl v${latest} (macOS ${arch})..."
   download_latest_dmg "$arch" "$tmp_dmg"
