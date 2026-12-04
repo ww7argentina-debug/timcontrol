@@ -190,13 +190,16 @@ type FileEntry struct {
 }
 
 type FileReq struct {
-	ReqID      string `json:"req_id"`
-	Op         string `json:"op"` // roots, list, mkdir, delete, rename, download, upload_start, upload_chunk, upload_end
-	Path       string `json:"path,omitempty"`
-	NewPath    string `json:"new_path,omitempty"`
-	TransferID string `json:"transfer_id,omitempty"`
-	Data       string `json:"data,omitempty"` // base64 chunk
-	Offset     int64  `json:"offset,omitempty"`
+	ReqID        string  `json:"req_id"`
+	Op           string  `json:"op"` // desktop_dir, drop_target, roots, list, mkdir, delete, rename, download, upload_start, upload_chunk, upload_end
+	Path         string  `json:"path,omitempty"`
+	NewPath      string  `json:"new_path,omitempty"`
+	TransferID   string  `json:"transfer_id,omitempty"`
+	Data         string  `json:"data,omitempty"` // base64 chunk
+	Offset       int64   `json:"offset,omitempty"`
+	X            float64 `json:"x,omitempty"`             // normalized 0..1 drop X for drop_target
+	Y            float64 `json:"y,omitempty"`             // normalized 0..1 drop Y for drop_target
+	DisplayIndex int     `json:"display_index,omitempty"` // target display index for drop_target
 }
 
 type FileResp struct {
@@ -205,6 +208,7 @@ type FileResp struct {
 	OK         bool        `json:"ok"`
 	Error      string      `json:"error,omitempty"`
 	Path       string      `json:"path,omitempty"`
+	TargetKind string      `json:"target_kind,omitempty"` // "folder" or "desktop" for drop_target
 	Entries    []FileEntry `json:"entries,omitempty"`
 	TransferID string      `json:"transfer_id,omitempty"`
 	Data       string      `json:"data,omitempty"` // base64 chunk

@@ -55,6 +55,26 @@ interface RemoteWorkspaceProps {
 
 type QualityPreset = 'lan-fast' | 'lan-4k' | 'smooth' | 'travel';
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '计算中...';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function folderBaseName(dirPath: string): string {
+  const trimmed = dirPath.replace(/[\\/]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
+}
+
 const PRESETS: Record<
   QualityPreset,
   { label: string; quality: number; max_fps: number; maxWidth: number; bitrate_kbps: number }
@@ -82,6 +102,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [statusDetail, setStatusDetail] = useState('正在初始化连接...');
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
   const [latency, setLatency] = useState<number | null>(null);
+  const [rawLatency, setRawLatency] = useState<number | null>(null);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [displayIdx, setDisplayIdx] = useState(0);
   const [preset, setPreset] = useState<QualityPreset>('lan-fast');
@@ -97,6 +118,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [dropToast, setDropToast] = useState<{
     kind: 'uploading' | 'done' | 'error';
     title: string;
+    meta?: string;
     detail?: string;
     pct?: number;
   } | null>(null);
@@ -349,7 +371,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             }
           }
         },
-        onLatency: (ms) => setLatency(ms),
+        onLatency: (ms, rawMs) => {
+          setLatency(ms);
+          if (rawMs !== undefined) setRawLatency(rawMs);
+        },
       }
     );
     sessionRef.current = sess;
@@ -672,7 +697,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const showTimedDropToast = (
-    toast: { kind: 'uploading' | 'done' | 'error'; title: string; detail?: string; pct?: number },
+    toast: { kind: 'uploading' | 'done' | 'error'; title: string; meta?: string; detail?: string; pct?: number },
     autoHideMs = 0
   ) => {
     if (dropToastTimerRef.current) {
@@ -748,12 +773,49 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
+  const resolveDropTarget = async (
+    dropX: number,
+    dropY: number,
+    onCanvas: boolean
+  ): Promise<{ path: string; kind: 'folder' | 'desktop' }> => {
+    if (onCanvas) {
+      const resp = await sendDropFileReq({
+        op: 'drop_target',
+        x: dropX,
+        y: dropY,
+        display_index: displayIdx,
+      });
+      if (resp.ok && resp.path) {
+        return {
+          path: resp.path,
+          kind: resp.target_kind === 'folder' ? 'folder' : 'desktop',
+        };
+      }
+    }
+    const desktopDir = await resolveRemoteDesktopDir();
+    return { path: desktopDir, kind: 'desktop' };
+  };
+
   const handleDesktopDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = 0;
     setDragOverDesktop(false);
     if (status !== 'connected' || !sessionRef.current) return;
+
+    // Capture exact normalized drop coordinates on the remote screen BEFORE any async work!
+    let dropX = 0.5;
+    let dropY = 0.5;
+    let onCanvas = false;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        dropX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        dropY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+        onCanvas = true;
+      }
+    }
 
     const files: File[] = [];
     let skippedDirs = 0;
@@ -780,7 +842,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           {
             kind: 'error',
             title: '暂不支持直接拖拽文件夹到桌面',
-            detail: '请拖入单个或多个文件，或切换到顶部「全盘文件」管理目录',
+            detail: '请拖入单个或多个文件，或切换到顶部「文件」管理目录',
           },
           4500
         );
@@ -789,23 +851,40 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
 
     try {
-      showTimedDropToast({ kind: 'uploading', title: '正在定位远程桌面目录...', pct: 0 });
-      const desktopDir = await resolveRemoteDesktopDir();
-      const isWin = (hostInfo?.os || tab.device.os) === 'windows' || desktopDir.includes('\\');
+      const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+      showTimedDropToast({
+        kind: 'uploading',
+        title: '正在识别落点文件夹...',
+        meta: `共 ${files.length} 个文件 · ${formatBytes(totalBytes)}`,
+        pct: 0,
+      });
+
+      const target = await resolveDropTarget(dropX, dropY, onCanvas);
+      const targetDir = target.path;
+      const targetLabel =
+        target.kind === 'folder' ? `文件夹「${folderBaseName(targetDir)}」` : '远程桌面';
+      const isWin = (hostInfo?.os || tab.device.os) === 'windows' || targetDir.includes('\\');
       const sep = isWin ? '\\' : '/';
       const chunkSize = 256 * 1024;
+      const startedAt = performance.now();
+      let completedBytes = 0;
       let uploaded = 0;
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        const destPath = desktopDir.endsWith(sep) ? desktopDir + file.name : desktopDir + sep + file.name;
+        const destPath = targetDir.endsWith(sep) ? targetDir + file.name : targetDir + sep + file.name;
         const tid = `drop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
+        const startPct =
+          totalBytes > 0
+            ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
+            : Math.round((i / files.length) * 100);
         showTimedDropToast({
           kind: 'uploading',
-          title: `正在发送到远程桌面 (${i + 1}/${files.length})`,
+          title: `正在复制到${targetLabel}`,
+          meta: `${formatBytes(completedBytes)} / ${formatBytes(totalBytes)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
           detail: file.name,
-          pct: 0,
+          pct: startPct,
         });
 
         const startResp = await sendDropFileReq({ op: 'upload_start', path: destPath, transfer_id: tid });
@@ -813,7 +892,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           throw new Error(startResp.error || `无法创建远程文件 ${file.name}`);
         }
 
-        const totalBytes = Math.max(1, file.size);
         for (let off = 0; off < file.size; off += chunkSize) {
           const slice = file.slice(off, Math.min(file.size, off + chunkSize));
           const buf = new Uint8Array(await slice.arrayBuffer());
@@ -825,12 +903,22 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (!chunkResp.ok) {
             throw new Error(chunkResp.error || `上传分块失败: ${file.name}`);
           }
-          const pct = Math.min(100, Math.round((Math.min(file.size, off + buf.byteLength) / totalBytes) * 100));
+          const fileDone = Math.min(file.size, off + buf.byteLength);
+          const overallDone = completedBytes + fileDone;
+          const totalPct =
+            totalBytes > 0
+              ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
+              : Math.round(((i + 1) / files.length) * 100);
+          const filePct = file.size > 0 ? Math.min(100, Math.round((fileDone / file.size) * 100)) : 100;
+          const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+          const speedStr = formatSpeed(overallDone / elapsedSec);
+
           showTimedDropToast({
             kind: 'uploading',
-            title: `正在发送到远程桌面 (${i + 1}/${files.length}) · ${pct}%`,
-            detail: file.name,
-            pct,
+            title: `正在复制到${targetLabel}`,
+            meta: `${formatBytes(overallDone)} / ${formatBytes(totalBytes)} · ${speedStr}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
+            detail: files.length > 1 ? `当前：${file.name} (${filePct}%)` : file.name,
+            pct: totalPct,
           });
         }
 
@@ -838,22 +926,26 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         if (!endResp.ok) {
           throw new Error(endResp.error || `完成写入失败: ${file.name}`);
         }
+        completedBytes += file.size;
         uploaded += 1;
       }
 
+      const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+      const avgSpeed = totalBytes > 0 ? ` · 均速 ${formatSpeed(totalBytes / elapsedSec)}` : '';
       const summary =
         uploaded === 1
-          ? `已发送「${files[0].name}」到远程桌面`
-          : `已发送 ${uploaded} 个文件到远程桌面`;
-      const extra = skippedDirs > 0 ? `（已跳过 ${skippedDirs} 个文件夹）` : '';
+          ? `已复制「${files[0].name}」到${targetLabel}`
+          : `已复制 ${uploaded} 个文件到${targetLabel}`;
+      const extra = skippedDirs > 0 ? `（跳过 ${skippedDirs} 个文件夹）` : '';
       showTimedDropToast(
         {
           kind: 'done',
           title: summary + extra,
-          detail: desktopDir,
+          meta: `${formatBytes(totalBytes)}${avgSpeed}`,
+          detail: targetDir,
           pct: 100,
         },
-        4800
+        5200
       );
     } catch (err) {
       showTimedDropToast(
@@ -961,7 +1053,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           {transport && (
             <span
               className={`badge ${transport === 'Relay' ? 'badge-blue' : 'badge-green'}`}
-              title={`${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : '海外 VPS 加密中继'}${latency !== null ? ` · 往返延迟 ${latency}ms` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+              title={`${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : '海外 VPS 加密中继'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
             >
               {transport === 'LAN' ? <Wifi size={11} /> : <Globe size={11} />}
               {transportShort}
@@ -1237,9 +1329,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               <div className="desktop-drop-icon">
                 <Upload size={26} />
               </div>
-              <div className="desktop-drop-title">松手即可加密发送到远程桌面</div>
+              <div className="desktop-drop-title">松手即可加密复制到远程电脑</div>
               <div className="desktop-drop-sub">
-                文件将通过 E2EE 加密通道直传至「{tab.device.name}」的桌面目录
+                拖到已打开的文件夹窗口将直传进该文件夹，拖到空白处则保存到桌面
               </div>
             </div>
           </div>
@@ -1282,20 +1374,31 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         <div className={`drop-toast ${dropToast.kind}`}>
           <div className="drop-toast-row">
             {dropToast.kind === 'uploading' ? (
-              <RefreshCw size={14} className="spin" color="#60a5fa" />
+              <RefreshCw size={15} className="spin" color="#60a5fa" style={{ flexShrink: 0 }} />
             ) : dropToast.kind === 'done' ? (
-              <CheckCircle2 size={14} color="#34d399" />
+              <CheckCircle2 size={15} color="#34d399" style={{ flexShrink: 0 }} />
             ) : (
-              <ShieldAlert size={14} color="#f87171" />
+              <ShieldAlert size={15} color="#f87171" style={{ flexShrink: 0 }} />
             )}
             <div className="drop-toast-text">
-              <div className="drop-toast-title">{dropToast.title}</div>
+              <div className="drop-toast-head">
+                <span className="drop-toast-title">{dropToast.title}</span>
+                {typeof dropToast.pct === 'number' && (
+                  <span className={`badge ${dropToast.kind === 'done' ? 'badge-green' : 'badge-blue'}`}>
+                    总进度 {dropToast.pct}%
+                  </span>
+                )}
+              </div>
+              {dropToast.meta && <div className="drop-toast-meta">{dropToast.meta}</div>}
               {dropToast.detail && <div className="drop-toast-detail">{dropToast.detail}</div>}
             </div>
           </div>
-          {dropToast.kind === 'uploading' && typeof dropToast.pct === 'number' && (
+          {typeof dropToast.pct === 'number' && dropToast.kind !== 'error' && (
             <div className="drop-toast-bar">
-              <div className="drop-toast-bar-fill" style={{ width: `${dropToast.pct}%` }} />
+              <div
+                className={`drop-toast-bar-fill ${dropToast.kind === 'done' ? 'done' : ''}`}
+                style={{ width: `${dropToast.pct}%` }}
+              />
             </div>
           )}
         </div>

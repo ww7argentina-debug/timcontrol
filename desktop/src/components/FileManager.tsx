@@ -28,6 +28,21 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '计算中...';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+interface TransferProgressState {
+  kind: 'uploading' | 'downloading' | 'done';
+  title: string;
+  meta: string;
+  detail: string;
+  pct: number;
+}
+
 export const FileManager: React.FC<FileManagerProps> = ({
   session,
   connected,
@@ -41,12 +56,15 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [transfer, setTransfer] = useState<TransferProgressState | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [creatingDir, setCreatingDir] = useState(false);
   const [newDirName, setNewDirName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const downloadsRef = useRef<Map<string, { name: string; chunks: Uint8Array[] }>>(new Map());
+  const downloadsRef = useRef<
+    Map<string, { name: string; chunks: Uint8Array[]; bytes: number; startedAt: number }>
+  >(new Map());
   const pendingUploadAckRef = useRef<Map<string, () => void>>(new Map());
   const reqCounterRef = useRef(0);
 
@@ -102,12 +120,20 @@ export const FileManager: React.FC<FileManagerProps> = ({
           const dl = downloadsRef.current.get(tid);
           if (!dl) return;
           if (resp.data) {
-            dl.chunks.push(base64ToBytes(resp.data));
+            const bytes = base64ToBytes(resp.data);
+            dl.chunks.push(bytes);
+            dl.bytes += bytes.byteLength;
           }
-          if (resp.total_size && resp.offset !== undefined) {
-            const pct = Math.min(100, Math.round(((resp.offset + (resp.data ? 262144 : 0)) / Math.max(1, resp.total_size)) * 100));
-            setStatusMsg(`正在下载 ${dl.name} (${pct}%)...`);
-          }
+          const total = Math.max(1, resp.total_size || dl.bytes);
+          const pct = resp.eof ? 100 : Math.min(99, Math.round((dl.bytes / total) * 100));
+          const elapsed = Math.max(0.05, (performance.now() - dl.startedAt) / 1000);
+          setTransfer({
+            kind: resp.eof ? 'done' : 'downloading',
+            title: resp.eof ? `下载完成：${dl.name}` : `正在下载文件`,
+            meta: `${formatSize(dl.bytes)} / ${formatSize(resp.total_size || dl.bytes)} · ${formatSpeed(dl.bytes / elapsed)}`,
+            detail: dl.name,
+            pct,
+          });
           if (resp.eof) {
             downloadsRef.current.delete(tid);
             const blob = new Blob(dl.chunks as BlobPart[]);
@@ -117,7 +143,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
             a.download = dl.name;
             a.click();
             URL.revokeObjectURL(url);
-            setStatusMsg(`下载完成: ${dl.name}`);
+            window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 3500);
           }
           break;
         }
@@ -155,8 +181,15 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const handleDownload = (entry: FileEntry) => {
     if (!session) return;
     const tid = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    downloadsRef.current.set(tid, { name: entry.name, chunks: [] });
-    setStatusMsg(`开始下载 ${entry.name}...`);
+    downloadsRef.current.set(tid, { name: entry.name, chunks: [], bytes: 0, startedAt: performance.now() });
+    setStatusMsg('');
+    setTransfer({
+      kind: 'downloading',
+      title: '正在下载文件',
+      meta: `0 B / ${formatSize(entry.size)}`,
+      detail: entry.name,
+      pct: 0,
+    });
     session.sendFileReq({ req_id: nextReqId(), op: 'download', path: entry.path, transfer_id: tid });
   };
 
@@ -171,10 +204,28 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const uploadFiles = async (fileList: FileList | File[]) => {
     if (!session || !currentPath) return;
     const files = Array.from(fileList);
-    for (const file of files) {
+    if (files.length === 0) return;
+
+    const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+    const startedAt = performance.now();
+    let completedBytes = 0;
+    setStatusMsg('');
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
       const tid = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const remotePath = joinPath(currentPath, file.name);
-      setStatusMsg(`正在上传 ${file.name} (0%)...`);
+      const startPct =
+        totalBytes > 0
+          ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
+          : Math.round((i / files.length) * 100);
+      setTransfer({
+        kind: 'uploading',
+        title: `正在上传到 ${currentPath}`,
+        meta: `${formatSize(completedBytes)} / ${formatSize(totalBytes)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
+        detail: file.name,
+        pct: startPct,
+      });
       await sendUploadReqAndWait({ op: 'upload_start', path: remotePath, transfer_id: tid });
 
       const chunkSize = 256 * 1024;
@@ -189,12 +240,34 @@ export const FileManager: React.FC<FileManagerProps> = ({
           data: bytesToBase64(buf),
         });
         offset += buf.length;
-        const pct = Math.round((offset / Math.max(1, file.size)) * 100);
-        setStatusMsg(`正在上传 ${file.name} (${pct}%)...`);
+        const overallDone = completedBytes + offset;
+        const totalPct =
+          totalBytes > 0
+            ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
+            : Math.round(((i + 1) / files.length) * 100);
+        const filePct = file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
+        const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        setTransfer({
+          kind: 'uploading',
+          title: `正在上传到 ${currentPath}`,
+          meta: `${formatSize(overallDone)} / ${formatSize(totalBytes)} · ${formatSpeed(overallDone / elapsed)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
+          detail: files.length > 1 ? `当前：${file.name} (${filePct}%)` : file.name,
+          pct: totalPct,
+        });
       }
       await sendUploadReqAndWait({ op: 'upload_end', transfer_id: tid });
-      setStatusMsg(`上传完成: ${file.name}`);
+      completedBytes += file.size;
     }
+
+    const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+    setTransfer({
+      kind: 'done',
+      title: files.length === 1 ? `上传完成：${files[0].name}` : `全部 ${files.length} 个文件上传完成`,
+      meta: `${formatSize(totalBytes)} · 均速 ${formatSpeed(totalBytes / elapsed)}`,
+      detail: currentPath,
+      pct: 100,
+    });
+    window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 4000);
     listDir(currentPath);
   };
 
@@ -284,6 +357,27 @@ export const FileManager: React.FC<FileManagerProps> = ({
           />
           <button className="btn btn-sm btn-primary" onClick={confirmMkdir}>创建</button>
           <button className="btn btn-sm" onClick={() => setCreatingDir(false)}>取消</button>
+        </div>
+      )}
+
+      {transfer && (
+        <div className={`file-progress-card ${transfer.kind === 'done' ? 'done' : ''}`}>
+          <div className="drop-toast-head">
+            <span className="drop-toast-title">{transfer.title}</span>
+            <span className={`badge ${transfer.kind === 'done' ? 'badge-green' : 'badge-blue'}`}>
+              总进度 {transfer.pct}%
+            </span>
+          </div>
+          <div className="drop-toast-meta">
+            {transfer.meta}
+            {transfer.detail ? ` · ${transfer.detail}` : ''}
+          </div>
+          <div className="drop-toast-bar">
+            <div
+              className={`drop-toast-bar-fill ${transfer.kind === 'done' ? 'done' : ''}`}
+              style={{ width: `${transfer.pct}%` }}
+            />
+          </div>
         </div>
       )}
 

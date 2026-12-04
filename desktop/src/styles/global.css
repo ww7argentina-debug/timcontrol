@@ -651,15 +651,15 @@ select.select-sm {
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
-  min-width: 280px;
-  max-width: 480px;
-  padding: 11px 15px;
+  min-width: 340px;
+  max-width: 520px;
+  padding: 12px 16px;
   border-radius: 14px;
-  background: rgba(15, 23, 42, 0.9);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   z-index: 65;
   display: flex;
   flex-direction: column;
@@ -677,7 +677,7 @@ select.select-sm {
 
 .drop-toast-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
 }
 
@@ -686,10 +686,27 @@ select.select-sm {
   flex: 1;
 }
 
+.drop-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .drop-toast-title {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drop-toast-meta {
+  font-size: 11px;
+  color: #93c5fd;
+  margin-top: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .drop-toast-detail {
@@ -702,7 +719,7 @@ select.select-sm {
 }
 
 .drop-toast-bar {
-  height: 4px;
+  height: 5px;
   border-radius: 99px;
   background: rgba(148, 163, 184, 0.18);
   overflow: hidden;
@@ -713,6 +730,24 @@ select.select-sm {
   border-radius: 99px;
   background: linear-gradient(90deg, #3b82f6, #60a5fa);
   transition: width 0.14s ease;
+}
+
+.drop-toast-bar-fill.done {
+  background: linear-gradient(90deg, #10b981, #34d399);
+}
+
+.file-progress-card {
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: rgba(19, 27, 44, 0.92);
+  border: 1px solid rgba(59, 130, 246, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.file-progress-card.done {
+  border-color: rgba(16, 185, 129, 0.4);
 }
 
 .status-overlay {

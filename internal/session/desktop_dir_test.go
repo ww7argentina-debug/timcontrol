@@ -15,6 +15,17 @@ func TestActiveDesktopDir(t *testing.T) {
 	t.Logf("Resolved activeDesktopDir: %s", dir)
 }
 
+func TestResolveDropTargetFallback(t *testing.T) {
+	dir, kind := resolveDropTarget(0, 0)
+	if dir == "" {
+		t.Fatal("resolveDropTarget returned empty path")
+	}
+	if kind != "folder" && kind != "desktop" {
+		t.Fatalf("unexpected kind %q", kind)
+	}
+	t.Logf("resolveDropTarget(0,0) -> kind=%s path=%s", kind, dir)
+}
+
 func TestAgentConfigRotateAndSave(t *testing.T) {
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "agent.json")

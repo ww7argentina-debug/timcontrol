@@ -31,7 +31,7 @@ export interface SessionCallbacks {
   onTermClose?: (id: string, reason: string) => void;
   onFileResp?: (resp: FileResp) => void;
   onControlResp?: (resp: ControlResp) => void;
-  onLatency?: (ms: number) => void;
+  onLatency?: (ms: number, rawMs?: number) => void;
 }
 
 export interface ConnectParams {
@@ -508,6 +508,8 @@ export class TimControlSession {
   private closedByUser = false;
   private transportKind: TransportKind = 'LAN';
   private reconnectAttempts = 0;
+  private latencySamples: number[] = [];
+  private pendingPings = new Map<number, number>();
 
   constructor(
     private readonly params: ConnectParams,
@@ -605,6 +607,8 @@ export class TimControlSession {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.latencySamples = [];
+    this.pendingPings.clear();
   }
 
   // Happy-Eyeballs 4-Stage Smart Multi-Path Racing (OpenUU-inspired!):
@@ -849,7 +853,19 @@ export class TimControlSession {
       case MsgType.Pong: {
         const msg = decodeJSONPayload<{ ts: number }>(payload);
         if (msg.ts) {
-          this.cb.onLatency?.(Math.max(1, Date.now() - msg.ts));
+          const sentAt = this.pendingPings.get(msg.ts);
+          this.pendingPings.delete(msg.ts);
+          const rawRtt =
+            sentAt !== undefined
+              ? Math.max(1, Math.round(performance.now() - sentAt))
+              : Math.max(1, Date.now() - msg.ts);
+          this.latencySamples.push(rawRtt);
+          if (this.latencySamples.length > 3) {
+            this.latencySamples.shift();
+          }
+          const sorted = [...this.latencySamples].sort((a, b) => a - b);
+          const medianRtt = sorted[Math.floor(sorted.length / 2)];
+          this.cb.onLatency?.(medianRtt, rawRtt);
         }
         break;
       }
@@ -868,10 +884,17 @@ export class TimControlSession {
   }
 
   private startPingLoop(): void {
-    this.sendJSON(MsgType.Ping, { ts: Date.now() });
-    this.pingTimer = window.setInterval(() => {
-      this.sendJSON(MsgType.Ping, { ts: Date.now() });
-    }, 3000);
+    const sendPing = () => {
+      const id = Date.now();
+      this.pendingPings.set(id, performance.now());
+      if (this.pendingPings.size > 10) {
+        const oldest = this.pendingPings.keys().next().value;
+        if (oldest !== undefined) this.pendingPings.delete(oldest);
+      }
+      this.sendJSON(MsgType.Ping, { ts: id });
+    };
+    sendPing();
+    this.pingTimer = window.setInterval(sendPing, 2000);
   }
 
   public sendJSON(msgType: number, payload: unknown): void {

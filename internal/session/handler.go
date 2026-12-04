@@ -526,7 +526,11 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 	case protocol.MsgFileReq:
 		var req protocol.FileReq
 		if json.Unmarshal(payload, &req) == nil {
-			h.files.handle(req, func(resp protocol.FileResp) {
+			var disps []protocol.DisplayInfo
+			if req.Op == "drop_target" {
+				disps = h.backend.Displays()
+			}
+			h.files.handle(req, disps, func(resp protocol.FileResp) {
 				_ = h.sendJSON(protocol.MsgFileResp, resp)
 			})
 		}
@@ -534,7 +538,9 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 	case protocol.MsgPing:
 		var p protocol.PingPongMsg
 		if json.Unmarshal(payload, &p) == nil {
-			_ = h.sendJSON(protocol.MsgPong, p)
+			go func(msg protocol.PingPongMsg) {
+				_ = h.sendJSON(protocol.MsgPong, msg)
+			}(p)
 		}
 
 	case protocol.MsgControlReq:

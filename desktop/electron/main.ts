@@ -370,6 +370,14 @@ app.whenReady().then(() => {
         settled = true;
         clearTimeout(timer);
 
+        // Disable Nagle's algorithm so mouse moves, keystrokes, and ping packets flush immediately on LAN
+        const rawSock = (ws as unknown as { _socket?: { setNoDelay?: (v: boolean) => void } })._socket;
+        try {
+          rawSock?.setNoDelay?.(true);
+        } catch {
+          // ignore
+        }
+
         const id = nextSocketId++;
         mainSockets.set(id, { ws, sender });
 

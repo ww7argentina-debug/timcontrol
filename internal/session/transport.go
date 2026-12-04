@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/binary"
 	"errors"
+	"net"
 	"sync"
 	"time"
 
@@ -25,6 +26,9 @@ type WSTransport struct {
 
 func NewWSTransport(ws *websocket.Conn) *WSTransport {
 	ws.SetReadLimit(32 * 1024 * 1024)
+	if tc, ok := ws.UnderlyingConn().(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
 	return &WSTransport{ws: ws}
 }
 

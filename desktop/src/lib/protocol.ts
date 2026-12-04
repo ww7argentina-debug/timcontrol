@@ -120,6 +120,7 @@ export interface FileResp {
   ok: boolean;
   error?: string;
   path?: string;
+  target_kind?: 'folder' | 'desktop';
   entries?: FileEntry[];
   transfer_id?: string;
   data?: string;

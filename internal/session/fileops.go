@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,7 +36,7 @@ func (fm *fileManager) closeAll() {
 	}
 }
 
-func (fm *fileManager) handle(req protocol.FileReq, send func(protocol.FileResp)) {
+func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayInfo, send func(protocol.FileResp)) {
 	replyErr := func(err error) {
 		send(protocol.FileResp{
 			ReqID: req.ReqID,
@@ -47,7 +48,34 @@ func (fm *fileManager) handle(req protocol.FileReq, send func(protocol.FileResp)
 
 	switch req.Op {
 	case "desktop_dir":
-		send(protocol.FileResp{ReqID: req.ReqID, Op: "desktop_dir", OK: true, Path: activeDesktopDir()})
+		send(protocol.FileResp{ReqID: req.ReqID, Op: "desktop_dir", OK: true, Path: activeDesktopDir(), TargetKind: "desktop"})
+
+	case "drop_target":
+		go func(r protocol.FileReq, disps []protocol.DisplayInfo) {
+			nx := math.Max(0, math.Min(1, r.X))
+			ny := math.Max(0, math.Min(1, r.Y))
+			px, py := -1, -1
+			if len(disps) > 0 {
+				idx := r.DisplayIndex
+				if idx < 0 || idx >= len(disps) {
+					idx = 0
+				}
+				d := disps[idx]
+				px = d.X + int(math.Round(nx*float64(d.Width)))
+				py = d.Y + int(math.Round(ny*float64(d.Height)))
+			}
+			dir, kind := activeDesktopDir(), "desktop"
+			if px >= 0 && py >= 0 {
+				dir, kind = resolveDropTarget(px, py)
+			}
+			send(protocol.FileResp{
+				ReqID:      r.ReqID,
+				Op:         "drop_target",
+				OK:         true,
+				Path:       dir,
+				TargetKind: kind,
+			})
+		}(req, displays)
 
 	case "roots":
 		var entries []protocol.FileEntry
