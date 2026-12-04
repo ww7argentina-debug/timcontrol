@@ -65,7 +65,9 @@ var (
 	procReleaseCapture       = user32.NewProc("ReleaseCapture")
 	procTrackMouseEvent      = user32.NewProc("TrackMouseEvent")
 	procGetFocus             = user32.NewProc("GetFocus")
+	procFindWindowW          = user32.NewProc("FindWindowW")
 	procDestroyWindow        = user32.NewProc("DestroyWindow")
+	procChangeWindowMsgFilter = user32.NewProc("ChangeWindowMessageFilterEx")
 	procSetForegroundWindow  = user32.NewProc("SetForegroundWindow")
 	procCreateIconIndirect   = user32.NewProc("CreateIconIndirect")
 	procDestroyIcon          = user32.NewProc("DestroyIcon")
@@ -145,6 +147,7 @@ const (
 	wmMouseLeave    = 0x02A3
 	wmUserRefresh   = 0x0400 + 101
 	wmTrayCallback  = 0x0400 + 102
+	wmUserRestore   = 0x0400 + 103
 
 	scMinimize = 0xF020
 
@@ -208,7 +211,7 @@ const (
 	idYes             = 6
 
 	winLogicalW = 680
-	winLogicalH = 588
+	winLogicalH = 640
 )
 
 // macOS Dark Palette matching TIM control Mac Client
@@ -387,9 +390,10 @@ const (
 	hitBtnInstall
 	hitBtnUpgrade
 	hitBtnUninstall
+	hitToggleAutoStart
 )
 
-// Logical layout boxes (680 x 588 DIP)
+// Logical layout boxes (680 x 640 DIP)
 var (
 	boxTrafficArea  = uiBox{14, 10, 74, 24}
 	boxTrafficClose = uiBox{18, 15, 13, 13}
@@ -399,17 +403,19 @@ var (
 	boxStatusCard = uiBox{24, 118, 632, 62}
 	boxCopyIP     = uiBox{458, 135, 184, 28}
 
-	boxFormCard   = uiBox{24, 194, 632, 310}
-	boxInputName  = uiBox{42, 232, 286, 36}
-	boxInputGroup = uiBox{352, 232, 286, 36}
-	boxInputSec   = uiBox{42, 304, 498, 36}
-	boxCopySecret = uiBox{548, 304, 90, 36}
-	boxInputRelay = uiBox{42, 386, 596, 36}
-	boxInputRSec  = uiBox{42, 454, 596, 36}
+	boxFormCard    = uiBox{24, 194, 632, 362}
+	boxInputName   = uiBox{42, 232, 286, 36}
+	boxInputGroup  = uiBox{352, 232, 286, 36}
+	boxInputSec    = uiBox{42, 304, 498, 36}
+	boxCopySecret  = uiBox{548, 304, 90, 36}
+	boxInputRelay  = uiBox{42, 386, 596, 36}
+	boxInputRSec   = uiBox{42, 454, 596, 36}
+	boxToggleHit   = uiBox{530, 510, 108, 32}
+	boxToggleTrack = uiBox{592, 514, 46, 24}
 
-	boxBtnInstall   = uiBox{24, 520, 294, 44}
-	boxBtnUpgrade   = uiBox{332, 520, 160, 44}
-	boxBtnUninstall = uiBox{506, 520, 150, 44}
+	boxBtnInstall   = uiBox{24, 572, 294, 44}
+	boxBtnUpgrade   = uiBox{332, 572, 160, 44}
+	boxBtnUninstall = uiBox{506, 572, 150, 44}
 )
 
 var (
@@ -441,11 +447,12 @@ var (
 	hEditRelayURL uintptr
 	hEditRelaySec uintptr
 
-	svcRunning   bool
-	svcStatusMsg = "正在检测服务状态..."
-	lanIPText    = "127.0.0.1:17890"
-	busy         bool
-	busyMsg      = ""
+	svcRunning     bool
+	svcStatusMsg   = "正在检测服务状态..."
+	lanIPText      = "127.0.0.1:17890"
+	autoStartOn    bool
+	busy           bool
+	busyMsg        = ""
 
 	hoverTarget  = hitNone
 	hoverTraffic = false
@@ -732,6 +739,7 @@ func doInstall() {
 			}
 		}
 		createStartMenuShortcut(installedSetup)
+		_ = setAutoStart(autoStartOn)
 
 		ips := sysinfo.LocalIPv4s()
 		ipHint := "本机局域网 IP"
@@ -763,6 +771,33 @@ func createStartMenuShortcut(targetExe string) {
 	lnk := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`
 	ps := fmt.Sprintf(`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='TIM control Windows 被控端管理';$s.Save()`, lnk, targetExe, filepath.Dir(targetExe))
 	_ = runHidden("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps)
+}
+
+const trayTaskName = "TimControlTray"
+
+func isAutoStartEnabled() bool {
+	return runHidden("schtasks", "/Query", "/TN", trayTaskName) == nil
+}
+
+func setAutoStart(enable bool) error {
+	if !enable {
+		_ = runHidden("schtasks", "/Delete", "/TN", trayTaskName, "/F")
+		return nil
+	}
+	installDir := `C:\Program Files\TimControl`
+	installedSetup := filepath.Join(installDir, "TimControl-Setup.exe")
+	_ = os.MkdirAll(installDir, 0755)
+	if selfExe, err := os.Executable(); err == nil {
+		if !strings.EqualFold(filepath.Clean(selfExe), filepath.Clean(installedSetup)) {
+			if raw, err := os.ReadFile(selfExe); err == nil && len(raw) > 0 {
+				_ = os.WriteFile(installedSetup, raw, 0755)
+			}
+		}
+	}
+	createStartMenuShortcut(installedSetup)
+	// Use Task Scheduler with /RL HIGHEST so tray starts silently on logon with ZERO UAC prompt!
+	tr := fmt.Sprintf(`"%s" --minimized`, installedSetup)
+	return runHidden("schtasks", "/Create", "/TN", trayTaskName, "/TR", tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F")
 }
 
 func upgradeSetupSelf(repo, token string) (bool, string, error) {
@@ -914,7 +949,7 @@ func doUpgrade() {
 			relaunchSelf = true
 			showMsg("升级完成", fmt.Sprintf("【后台服务】%s\n\n【向导界面】已更新到 v%s，点击确定后将自动重启新版界面！", svcMsg, latestVer), mbOK|mbIconInformation)
 			if selfExe, err := os.Executable(); err == nil {
-				c := exec.Command(selfExe)
+				c := exec.Command(selfExe, "--relaunch")
 				_ = c.Start()
 			}
 			procPostMessageW.Call(hMainWnd, wmClose, 0, 0)
@@ -946,6 +981,8 @@ func doUninstall() {
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent LAN")
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent Discovery")
 		time.Sleep(1 * time.Second)
+		_ = setAutoStart(false)
+		autoStartOn = false
 		_ = os.Remove(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`)
 		_ = os.RemoveAll(`C:\Program Files\TimControl`)
 		showMsg("卸载完成", "TIM control 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\TimControl\\agent.json。", mbOK|mbIconInformation)
@@ -1144,7 +1181,7 @@ func copyUTF16Fixed(dst []uint16, s string) {
 	}
 }
 
-func hideToTray() {
+func hideToTray(showBalloon bool) {
 	if hMainWnd == 0 {
 		return
 	}
@@ -1157,7 +1194,7 @@ func hideToTray() {
 	nid.UFlags = nifMessage | nifIcon | nifTip
 	copyUTF16Fixed(nid.SzTip[:], fmt.Sprintf("TIM control (%s) — 点击恢复窗口", lanIPText))
 
-	if !trayHintShown {
+	if showBalloon && !trayHintShown {
 		trayHintShown = true
 		nid.UFlags |= nifInfo
 		nid.DwInfoFlags = niifInfo
@@ -1268,6 +1305,9 @@ func hitTestPoint(px, py int) int {
 		return hitCopySecret
 	}
 	if !busy {
+		if boxToggleHit.contains(px, py) {
+			return hitToggleAutoStart
+		}
 		if boxBtnInstall.contains(px, py) {
 			return hitBtnInstall
 		}
@@ -1392,6 +1432,26 @@ func paintWindow(hwnd uintptr) {
 		}
 		gdipFillRoundRectBorder(g, cBg, cEdge, dip(boxCopySecret.x), dip(boxCopySecret.y), dip(boxCopySecret.w), dip(boxCopySecret.h), dip(8), bdr)
 
+		// Divider + macOS Auto-Start Toggle Switch row inside Form Card
+		gdipFillRect(g, colDivider, dip(42), dip(502), dip(596), bdr)
+		trackBg := uint32(0xFF2B3648)
+		trackEdge := uint32(0xFF3A4961)
+		if autoStartOn {
+			trackBg = 0xFF22C55E
+			trackEdge = 0xFF16A34A
+		} else if hoverTarget == hitToggleAutoStart {
+			trackBg = 0xFF36445B
+		}
+		tx, ty, tw, th := dip(boxToggleTrack.x), dip(boxToggleTrack.y), dip(boxToggleTrack.w), dip(boxToggleTrack.h)
+		gdipFillRoundRectBorder(g, trackBg, trackEdge, tx, ty, tw, th, th/2, bdr)
+		knobPad := maxInt(2, dip(3))
+		knobD := th - 2*knobPad
+		knobX := tx + knobPad
+		if autoStartOn {
+			knobX = tx + tw - knobPad - knobD
+		}
+		gdipFillCircle(g, 0xFFF8FAFC, knobX, ty+knobPad, knobD)
+
 		// 7. Bottom macOS Action Buttons
 		drawBtn := func(box uiBox, hitID int, baseBg, hoverBg, downBg, edge uint32) {
 			bg := baseBg
@@ -1466,6 +1526,16 @@ func paintWindow(hwnd uintptr) {
 	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "海外 VPS 中继地址（可选，仅在家局域网直连可留空）", dip(42), dip(363), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
 	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "VPS 中继密钥 / Relay Secret（可选）", dip(42), dip(431), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
 
+	// macOS Auto-Start Toggle Row Text
+	drawText(hdcMem, hFontLabel, 0xFFE2E8F0, "开机自动启动并静默隐藏到托盘（后台服务已默认随系统自启）", dip(42), dip(515), dip(470), dip(22), dtLeft|dtVCenter|dtSingleLine)
+	toggleStateTxt := "已关闭"
+	toggleStateCol := uint32(0xFF64748B)
+	if autoStartOn {
+		toggleStateTxt = "已开启"
+		toggleStateCol = 0xFF4ADE80
+	}
+	drawText(hdcMem, hFontBadge, toggleStateCol, toggleStateTxt, dip(532), dip(515), dip(54), dip(22), dtRight|dtVCenter|dtSingleLine)
+
 	// Bottom Buttons Text
 	btnPrimaryCol := uint32(0xFFFFFFFF)
 	btnSecCol := uint32(0xFFE2E8F0)
@@ -1499,6 +1569,10 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		repaint()
 		return 0
 
+	case wmUserRestore:
+		restoreFromTray()
+		return 0
+
 	case wmTrayCallback:
 		ev := lParam & 0xFFFF
 		switch ev {
@@ -1511,7 +1585,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 	case wmSysCommand:
 		if (wParam & 0xFFF0) == scMinimize {
-			hideToTray()
+			hideToTray(true)
 			return 0
 		}
 
@@ -1598,7 +1672,22 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			case hitTrafficClose:
 				procDestroyWindow.Call(hwnd)
 			case hitTrafficMin:
-				hideToTray()
+				hideToTray(true)
+			case hitToggleAutoStart:
+				if !busy {
+					want := !autoStartOn
+					autoStartOn = want
+					repaint()
+					go func(enable bool) {
+						if err := setAutoStart(enable); err != nil {
+							autoStartOn = isAutoStartEnabled()
+							procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
+							showMsg("设置开机自启失败", err.Error(), mbOK|mbIconError)
+							return
+						}
+						procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
+					}(want)
+				}
 			case hitCopySecret:
 				if sec := getControlText(hEditSecret); sec != "" {
 					copyToClipboard(sec)
@@ -1678,11 +1767,28 @@ func main() {
 	runtime.LockOSThread()
 	_, _, _ = procSetProcessDPIAware.Call()
 
-	// Allow headless UI preview check without UAC prompt via --preview
+	// Parse launch flags
 	previewMode := false
+	startMinimized := false
+	relaunchMode := false
 	for _, a := range os.Args[1:] {
-		if a == "--preview" {
+		switch a {
+		case "--preview":
 			previewMode = true
+		case "--minimized":
+			startMinimized = true
+		case "--relaunch":
+			relaunchMode = true
+		}
+	}
+
+	// Single-instance check: if already running (e.g. hidden in tray), restore existing window instead of opening a duplicate!
+	if !previewMode && !relaunchMode {
+		if existing, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(utf16Ptr("TimControlMacSetupWnd"))), 0); existing != 0 {
+			if !startMinimized {
+				procPostMessageW.Call(existing, wmUserRestore, 0, 0)
+			}
+			return
 		}
 	}
 
@@ -1745,14 +1851,23 @@ func main() {
 	posY := (int(screenH) - winH) / 2
 
 	title := fmt.Sprintf("TIM control Windows 被控端向导 v%s", config.Version)
+	winStyle := uint32(wsPopup | wsSysMenu | wsMinimizeBox | wsClipChildren)
+	if !startMinimized {
+		winStyle |= wsVisible
+	}
 	hMainWnd, _, _ = procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16Ptr(title))),
-		uintptr(wsPopup|wsSysMenu|wsMinimizeBox|wsClipChildren|wsVisible),
+		uintptr(winStyle),
 		uintptr(posX), uintptr(posY), uintptr(winW), uintptr(winH),
 		0, 0, hInst, 0,
 	)
+
+	// Allow non-elevated Start Menu / double-click launches to wake this elevated tray window without UAC prompt (UIPI)
+	if procChangeWindowMsgFilter.Find() == nil {
+		procChangeWindowMsgFilter.Call(hMainWnd, wmUserRestore, 1, 0) // MSGFLT_ALLOW = 1
+	}
 
 	// Enable native Windows 11 rounded corners & DWM drop shadow
 	cornerPref := uint32(dwmwcpRound)
@@ -1776,8 +1891,19 @@ func main() {
 	hEditRelaySec = createEditInside(hInst, boxInputRSec, cfg.RelaySecret)
 
 	refreshStatusState()
-	procShowWindow.Call(hMainWnd, swShow)
-	procUpdateWindow.Call(hMainWnd)
+	if svcRunning {
+		autoStartOn = isAutoStartEnabled()
+	} else {
+		// Default ON for fresh installs so clicking Install enables silent tray auto-start automatically
+		autoStartOn = true
+	}
+
+	if startMinimized {
+		hideToTray(false)
+	} else {
+		procShowWindow.Call(hMainWnd, swShow)
+		procUpdateWindow.Call(hMainWnd)
+	}
 
 	var m msgStruct
 	for {
