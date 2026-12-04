@@ -62,8 +62,17 @@ func TestRelayRegisterAndTunnelBridge(t *testing.T) {
 		t.Fatalf("open_tunnel write: %v", err)
 	}
 	var readyMsg protocol.RelayEnvelope
-	if err := clWS.ReadJSON(&readyMsg); err != nil || readyMsg.Type != "tunnel_ready" || readyMsg.SessionID == "" {
-		t.Fatalf("expected tunnel_ready, got %+v, err=%v", readyMsg, err)
+	for i := 0; i < 5; i++ {
+		if err := clWS.ReadJSON(&readyMsg); err != nil {
+			t.Fatalf("read tunnel_ready failed: %v", err)
+		}
+		if readyMsg.Type == "device_list" {
+			continue // ignore concurrent broadcast from agent registration
+		}
+		break
+	}
+	if readyMsg.Type != "tunnel_ready" || readyMsg.SessionID == "" {
+		t.Fatalf("expected tunnel_ready, got %+v", readyMsg)
 	}
 
 	// Agent should receive open_tunnel command
