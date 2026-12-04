@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,27 +26,34 @@ var (
 	shell32  = windows.NewLazySystemDLL("shell32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
-	procRegisterClassExW      = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW       = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW        = user32.NewProc("DefWindowProcW")
-	procGetMessageW           = user32.NewProc("GetMessageW")
-	procTranslateMessage      = user32.NewProc("TranslateMessage")
-	procDispatchMessageW      = user32.NewProc("DispatchMessageW")
-	procPostQuitMessage       = user32.NewProc("PostQuitMessage")
-	procShowWindow            = user32.NewProc("ShowWindow")
-	procUpdateWindow          = user32.NewProc("UpdateWindow")
-	procSendMessageW          = user32.NewProc("SendMessageW")
-	procGetWindowTextLengthW  = user32.NewProc("GetWindowTextLengthW")
-	procGetWindowTextW        = user32.NewProc("GetWindowTextW")
-	procSetWindowTextW        = user32.NewProc("SetWindowTextW")
-	procEnableWindow          = user32.NewProc("EnableWindow")
-	procMessageBoxW           = user32.NewProc("MessageBoxW")
-	procLoadCursorW           = user32.NewProc("LoadCursorW")
-	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
-	procSetProcessDPIAware    = user32.NewProc("SetProcessDPIAware")
-	procCreateFontW           = gdi32.NewProc("CreateFontW")
-	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
-	procShellExecuteW         = shell32.NewProc("ShellExecuteW")
+	procRegisterClassExW     = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW      = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW       = user32.NewProc("DefWindowProcW")
+	procGetMessageW          = user32.NewProc("GetMessageW")
+	procTranslateMessage     = user32.NewProc("TranslateMessage")
+	procDispatchMessageW     = user32.NewProc("DispatchMessageW")
+	procPostQuitMessage      = user32.NewProc("PostQuitMessage")
+	procShowWindow           = user32.NewProc("ShowWindow")
+	procUpdateWindow         = user32.NewProc("UpdateWindow")
+	procSendMessageW         = user32.NewProc("SendMessageW")
+	procGetWindowTextLengthW = user32.NewProc("GetWindowTextLengthW")
+	procGetWindowTextW       = user32.NewProc("GetWindowTextW")
+	procSetWindowTextW       = user32.NewProc("SetWindowTextW")
+	procEnableWindow         = user32.NewProc("EnableWindow")
+	procMessageBoxW          = user32.NewProc("MessageBoxW")
+	procLoadCursorW          = user32.NewProc("LoadCursorW")
+	procGetSystemMetrics     = user32.NewProc("GetSystemMetrics")
+	procSetProcessDPIAware   = user32.NewProc("SetProcessDPIAware")
+	procGetDpiForSystem      = user32.NewProc("GetDpiForSystem")
+	procGetDC                = user32.NewProc("GetDC")
+	procReleaseDC            = user32.NewProc("ReleaseDC")
+	procAdjustWindowRectEx   = user32.NewProc("AdjustWindowRectEx")
+	procCreateFontW          = gdi32.NewProc("CreateFontW")
+	procGetDeviceCaps        = gdi32.NewProc("GetDeviceCaps")
+	procSetBkMode            = gdi32.NewProc("SetBkMode")
+	procGetStockObject       = gdi32.NewProc("GetStockObject")
+	procGetModuleHandleW     = kernel32.NewProc("GetModuleHandleW")
+	procShellExecuteW        = shell32.NewProc("ShellExecuteW")
 )
 
 const (
@@ -63,14 +71,18 @@ const (
 	bsPushButton  = 0x00000000
 	bsDefPushBtn  = 0x00000001
 
-	wmCreate  = 0x0001
-	wmDestroy = 0x0002
-	wmCommand = 0x0111
-	wmSetFont = 0x0030
+	wmCreate        = 0x0001
+	wmDestroy       = 0x0002
+	wmCommand       = 0x0111
+	wmSetFont       = 0x0030
+	wmCtlColorStatic = 0x0138
 
-	swShow     = 5
+	swShow      = 5
 	colorWindow = 5
-	idcArrow   = 32512
+	idcArrow    = 32512
+	transparent = 1
+	whiteBrush  = 0
+	logPixelsX  = 88
 
 	mbOK              = 0x00000000
 	mbIconInformation = 0x00000040
@@ -101,6 +113,8 @@ type wndClassExW struct {
 
 type point struct{ X, Y int32 }
 
+type winRect struct{ Left, Top, Right, Bottom int32 }
+
 type msgStruct struct {
 	Hwnd    uintptr
 	Message uint32
@@ -111,20 +125,42 @@ type msgStruct struct {
 }
 
 var (
-	hMainWnd       uintptr
-	hFontNormal    uintptr
-	hFontBold      uintptr
-	hStatusLbl     uintptr
-	hEditName      uintptr
-	hEditGroup     uintptr
-	hEditSecret    uintptr
-	hEditRelayURL  uintptr
-	hEditRelaySec  uintptr
-	hBtnInstall    uintptr
-	hBtnUpgrade    uintptr
-	hBtnUninstall  uintptr
-	busy           bool
+	dpiScale      = 1.0
+	hWhiteBrush   uintptr
+	hMainWnd      uintptr
+	hFontNormal   uintptr
+	hFontBold     uintptr
+	hStatusLbl    uintptr
+	hEditName     uintptr
+	hEditGroup    uintptr
+	hEditSecret   uintptr
+	hEditRelayURL uintptr
+	hEditRelaySec uintptr
+	hBtnInstall   uintptr
+	hBtnUpgrade   uintptr
+	hBtnUninstall uintptr
+	busy          bool
 )
+
+func dip(px int) int {
+	return int(math.Round(float64(px) * dpiScale))
+}
+
+func detectDPIScale() float64 {
+	if procGetDpiForSystem.Find() == nil {
+		if d, _, _ := procGetDpiForSystem.Call(); d >= 96 {
+			return float64(d) / 96.0
+		}
+	}
+	dc, _, _ := procGetDC.Call(0)
+	if dc != 0 {
+		defer procReleaseDC.Call(0, dc)
+		if d, _, _ := procGetDeviceCaps.Call(dc, logPixelsX); d >= 96 {
+			return float64(d) / 96.0
+		}
+	}
+	return 1.0
+}
 
 func utf16Ptr(s string) *uint16 {
 	p, _ := windows.UTF16PtrFromString(s)
@@ -225,7 +261,7 @@ func createCtrl(hInst uintptr, cls, text string, style, exStyle uint32, x, y, w,
 		uintptr(unsafe.Pointer(utf16Ptr(cls))),
 		uintptr(unsafe.Pointer(utf16Ptr(text))),
 		uintptr(wsChild|wsVisible|style),
-		uintptr(x), uintptr(y), uintptr(w), uintptr(h),
+		uintptr(dip(x)), uintptr(dip(y)), uintptr(dip(w)), uintptr(dip(h)),
 		hMainWnd, id, hInst, 0,
 	)
 	if font != 0 {
@@ -414,6 +450,9 @@ func doUninstall() {
 
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
+	case wmCtlColorStatic:
+		procSetBkMode.Call(wParam, transparent)
+		return hWhiteBrush
 	case wmCommand:
 		id := wParam & 0xFFFF
 		if !busy {
@@ -448,11 +487,13 @@ func main() {
 		return
 	}
 
+	dpiScale = detectDPIScale()
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	hCursor, _, _ := procLoadCursorW.Call(0, idcArrow)
+	hWhiteBrush, _, _ = procGetStockObject.Call(whiteBrush)
 
-	fontNormalH := int32(-15)
-	fontBoldH := int32(-20)
+	fontNormalH := int32(-dip(16))
+	fontBoldH := int32(-dip(22))
 	hFontNormal, _, _ = procCreateFontW.Call(
 		uintptr(uint32(fontNormalH)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
 		uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
@@ -468,12 +509,18 @@ func main() {
 		LpfnWndProc:   syscall.NewCallback(wndProc),
 		HInstance:     hInst,
 		HCursor:       hCursor,
-		HbrBackground: colorWindow + 1,
+		HbrBackground: hWhiteBrush,
 		LpszClassName: className,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	winW, winH := 560, 470
+	// Compute exact outer window frame from scaled client area so 4K titlebar never clips controls!
+	winStyle := uint32(wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox | wsVisible)
+	rc := winRect{Right: int32(dip(640)), Bottom: int32(dip(470))}
+	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), uintptr(winStyle), 0, 0)
+	winW := int(rc.Right - rc.Left)
+	winH := int(rc.Bottom - rc.Top)
+
 	screenW, _, _ := procGetSystemMetrics.Call(0)
 	screenH, _, _ := procGetSystemMetrics.Call(1)
 	posX := (int(screenW) - winW) / 2
@@ -484,7 +531,7 @@ func main() {
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16Ptr(title))),
-		wsOverlapped|wsCaption|wsSysMenu|wsMinimizeBox|wsVisible,
+		uintptr(winStyle),
 		uintptr(posX), uintptr(posY), uintptr(winW), uintptr(winH),
 		0, 0, hInst, 0,
 	)
@@ -499,27 +546,27 @@ func main() {
 		}
 	}
 
-	createCtrl(hInst, "STATIC", "TIM control — Windows 全权限被控端", 0, 0, 24, 18, 500, 28, 0, hFontBold)
-	hStatusLbl = createCtrl(hInst, "STATIC", "正在检测服务状态...", 0, 0, 24, 52, 500, 22, 0, hFontNormal)
+	createCtrl(hInst, "STATIC", "TIM control — Windows 全权限被控端", 0, 0, 28, 20, 584, 30, 0, hFontBold)
+	hStatusLbl = createCtrl(hInst, "STATIC", "正在检测服务状态...", 0, 0, 28, 56, 584, 24, 0, hFontNormal)
 
-	createCtrl(hInst, "STATIC", "设备名称（在 Mac 列表显示）：", 0, 0, 24, 90, 220, 22, 0, hFontNormal)
-	hEditName = createCtrl(hInst, "EDIT", cfg.DeviceName, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 24, 114, 240, 28, 0, hFontNormal)
+	createCtrl(hInst, "STATIC", "设备名称（在 Mac 列表显示）：", 0, 0, 28, 96, 280, 22, 0, hFontNormal)
+	hEditName = createCtrl(hInst, "EDIT", cfg.DeviceName, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 122, 280, 32, 0, hFontNormal)
 
-	createCtrl(hInst, "STATIC", "设备分组（如 Home LAN / Unraid VM）：", 0, 0, 284, 90, 240, 22, 0, hFontNormal)
-	hEditGroup = createCtrl(hInst, "EDIT", cfg.Group, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 284, 114, 240, 28, 0, hFontNormal)
+	createCtrl(hInst, "STATIC", "设备分组（如 Home LAN / Unraid VM）：", 0, 0, 332, 96, 280, 22, 0, hFontNormal)
+	hEditGroup = createCtrl(hInst, "EDIT", cfg.Group, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 332, 122, 280, 32, 0, hFontNormal)
 
-	createCtrl(hInst, "STATIC", "连接密码 / Access Secret（必填，Mac 连接本机时输入此密码）：", 0, 0, 24, 158, 500, 22, 0, hFontNormal)
-	hEditSecret = createCtrl(hInst, "EDIT", cfg.AccessSecret, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 24, 182, 500, 28, 0, hFontNormal)
+	createCtrl(hInst, "STATIC", "连接密码 / Access Secret（必填，Mac 连接本机时输入此密码）：", 0, 0, 28, 170, 584, 22, 0, hFontNormal)
+	hEditSecret = createCtrl(hInst, "EDIT", cfg.AccessSecret, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 196, 584, 32, 0, hFontNormal)
 
-	createCtrl(hInst, "STATIC", "海外 VPS 中继地址（可选，仅在家局域网使用可留空）：", 0, 0, 24, 226, 500, 22, 0, hFontNormal)
-	hEditRelayURL = createCtrl(hInst, "EDIT", cfg.RelayURL, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 24, 250, 500, 28, 0, hFontNormal)
+	createCtrl(hInst, "STATIC", "海外 VPS 中继地址（可选，仅在家局域网使用可留空）：", 0, 0, 28, 244, 584, 22, 0, hFontNormal)
+	hEditRelayURL = createCtrl(hInst, "EDIT", cfg.RelayURL, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 270, 584, 32, 0, hFontNormal)
 
-	createCtrl(hInst, "STATIC", "VPS 中继密钥 / Relay Secret（可选）：", 0, 0, 24, 294, 500, 22, 0, hFontNormal)
-	hEditRelaySec = createCtrl(hInst, "EDIT", cfg.RelaySecret, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 24, 318, 500, 28, 0, hFontNormal)
+	createCtrl(hInst, "STATIC", "VPS 中继密钥 / Relay Secret（可选）：", 0, 0, 28, 318, 584, 22, 0, hFontNormal)
+	hEditRelaySec = createCtrl(hInst, "EDIT", cfg.RelaySecret, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 344, 584, 32, 0, hFontNormal)
 
-	hBtnInstall = createCtrl(hInst, "BUTTON", "一键安装 / 保存并启动", bsDefPushBtn|wsTabStop, 0, 24, 370, 210, 40, idBtnInstall, hFontNormal)
-	hBtnUpgrade = createCtrl(hInst, "BUTTON", "在线一键升级", bsPushButton|wsTabStop, 0, 250, 370, 130, 40, idBtnUpgrade, hFontNormal)
-	hBtnUninstall = createCtrl(hInst, "BUTTON", "一键卸载", bsPushButton|wsTabStop, 0, 396, 370, 128, 40, idBtnUninstall, hFontNormal)
+	hBtnInstall = createCtrl(hInst, "BUTTON", "一键安装 / 保存并启动", bsDefPushBtn|wsTabStop, 0, 28, 400, 240, 44, idBtnInstall, hFontNormal)
+	hBtnUpgrade = createCtrl(hInst, "BUTTON", "在线一键升级", bsPushButton|wsTabStop, 0, 288, 400, 152, 44, idBtnUpgrade, hFontNormal)
+	hBtnUninstall = createCtrl(hInst, "BUTTON", "一键卸载", bsPushButton|wsTabStop, 0, 460, 400, 152, 44, idBtnUninstall, hFontNormal)
 
 	refreshStatusLabel()
 	procShowWindow.Call(hMainWnd, swShow)
