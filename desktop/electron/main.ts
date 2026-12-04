@@ -5,11 +5,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import WebSocket from 'ws';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_GITHUB_REPO = 'ww7argentina-debug/timcontrol';
 
 let mainWindow: BrowserWindow | null = null;
+const mainSockets = new Map<number, { ws: WebSocket; sender: Electron.WebContents }>();
+let nextSocketId = 1;
+
+function closeSocketsForSender(sender: Electron.WebContents) {
+  for (const [id, entry] of mainSockets.entries()) {
+    if (entry.sender === sender) {
+      mainSockets.delete(id);
+      try {
+        entry.ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
 
 function createWindow() {
   const isMac = process.platform === 'darwin';
@@ -43,7 +59,21 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('did-start-navigation', (_ev, _url, isInPlace) => {
+    if (!isInPlace && mainWindow) {
+      closeSocketsForSender(mainWindow.webContents);
+    }
+  });
+
   mainWindow.on('closed', () => {
+    for (const [id, entry] of mainSockets.entries()) {
+      mainSockets.delete(id);
+      try {
+        entry.ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
     mainWindow = null;
   });
 }
@@ -280,6 +310,131 @@ app.whenReady().then(() => {
   }
 
   ipcMain.handle('timcontrol:discover-lan', async () => discoverLANDevices());
+
+  // Direct Node.js WebSocket bridge in Main Process:
+  // Bypasses macOS System Proxy (Clash/Surge/Mihomo) and Chromium Helper Local-Network restrictions
+  // so LAN IPv4 & Public IPv6 direct connections work with 100% reliability!
+  ipcMain.handle('timcontrol:ws-open', (ev, url: string, timeoutMs = 4000) => {
+    const sender = ev.sender;
+    return new Promise<{ id: number }>((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(url, {
+        handshakeTimeout: timeoutMs,
+        perMessageDeflate: false,
+      });
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+          reject(new Error(`连接超时 (${url})`));
+        }
+      }, timeoutMs);
+
+      ws.once('open', () => {
+        if (settled) {
+          ws.terminate();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+
+        const id = nextSocketId++;
+        mainSockets.set(id, { ws, sender });
+
+        ws.on('message', (data: WebSocket.RawData, isBinary: boolean) => {
+          if (sender.isDestroyed()) {
+            mainSockets.delete(id);
+            ws.terminate();
+            return;
+          }
+          if (isBinary) {
+            const buf = Buffer.isBuffer(data)
+              ? data
+              : Array.isArray(data)
+                ? Buffer.concat(data)
+                : Buffer.from(data);
+            const copy = new Uint8Array(buf.byteLength);
+            copy.set(buf);
+            sender.send('timcontrol:ws-event', { id, type: 'binary', binary: copy });
+          } else {
+            sender.send('timcontrol:ws-event', { id, type: 'text', text: data.toString() });
+          }
+        });
+
+        ws.on('close', (code, reasonBuf) => {
+          mainSockets.delete(id);
+          if (!sender.isDestroyed()) {
+            sender.send('timcontrol:ws-event', {
+              id,
+              type: 'close',
+              reason: reasonBuf?.toString() || String(code),
+            });
+          }
+        });
+
+        ws.on('error', () => {
+          // close event follows immediately
+        });
+
+        resolve({ id });
+      });
+
+      ws.once('error', (err: Error) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`无法连接 ${url}: ${err.message}`));
+        }
+      });
+
+      ws.once('close', (code: number) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`连接被关闭 ${url} (code ${code})`));
+        }
+      });
+    });
+  });
+
+  ipcMain.on('timcontrol:ws-send-text', (_ev, id: number, text: string) => {
+    const entry = mainSockets.get(id);
+    if (entry && entry.ws.readyState === WebSocket.OPEN) {
+      try {
+        entry.ws.send(text);
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  ipcMain.on('timcontrol:ws-send-bin', (_ev, id: number, data: Uint8Array) => {
+    const entry = mainSockets.get(id);
+    if (entry && entry.ws.readyState === WebSocket.OPEN && data) {
+      try {
+        entry.ws.send(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { binary: true });
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  ipcMain.on('timcontrol:ws-close', (_ev, id: number) => {
+    const entry = mainSockets.get(id);
+    if (entry) {
+      mainSockets.delete(id);
+      try {
+        entry.ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  });
   ipcMain.handle('timcontrol:open-rdp', async (_ev, host: string) => {
     const cleanHost = (host || '').trim();
     if (!cleanHost) return { ok: false, error: '无效主机地址' };

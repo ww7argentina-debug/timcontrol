@@ -44,6 +44,14 @@ export interface OpenTab {
   activeView: 'desktop' | 'terminal' | 'files';
 }
 
+export interface MainWSEvent {
+  id: number;
+  type: 'text' | 'binary' | 'close';
+  text?: string;
+  binary?: Uint8Array;
+  reason?: string;
+}
+
 declare global {
   interface Window {
     timcontrol?: {
@@ -60,6 +68,11 @@ declare global {
         assetName: string;
         token?: string;
       }) => Promise<{ ok: boolean; message: string }>;
+      wsOpen?: (url: string, timeoutMs?: number) => Promise<{ id: number }>;
+      wsSendText?: (id: number, text: string) => void;
+      wsSendBinary?: (id: number, data: Uint8Array) => void;
+      wsClose?: (id: number) => void;
+      onWSEvent?: (listener: (ev: MainWSEvent) => void) => () => void;
     };
   }
 }

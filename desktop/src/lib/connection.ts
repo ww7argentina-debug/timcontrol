@@ -15,7 +15,7 @@ import {
   SessionConfig,
   DeviceInfo,
 } from './protocol';
-import { RouteMode } from '../types';
+import { MainWSEvent, RouteMode } from '../types';
 
 export type SessionStatus = 'connecting' | 'authenticating' | 'connected' | 'reconnecting' | 'error' | 'closed';
 export type TransportKind = 'LAN' | 'IPv6' | 'P2P' | 'Relay';
@@ -96,6 +96,78 @@ class WSClientTransport implements ClientTransport {
       this.ws.close();
     } catch {
       // ignore
+    }
+  }
+}
+
+const ipcSocketMap = new Map<number, IPCWSClientTransport>();
+let ipcEventWired = false;
+
+function ensureIPCWSEventWiring(): void {
+  if (ipcEventWired || !window.timcontrol?.onWSEvent) return;
+  ipcEventWired = true;
+  window.timcontrol.onWSEvent((ev: MainWSEvent) => {
+    const tr = ipcSocketMap.get(ev.id);
+    if (tr) tr.handleMainEvent(ev);
+  });
+}
+
+class IPCWSClientTransport implements ClientTransport {
+  private open = true;
+  private msgHandler: ((data: string | Uint8Array) => void) | null = null;
+  private closeHandler: (() => void) | null = null;
+  private pendingMsgs: Array<string | Uint8Array> = [];
+
+  constructor(private readonly id: number) {
+    ensureIPCWSEventWiring();
+    ipcSocketMap.set(id, this);
+  }
+
+  public handleMainEvent(ev: MainWSEvent): void {
+    if (ev.type === 'close') {
+      this.open = false;
+      ipcSocketMap.delete(this.id);
+      this.closeHandler?.();
+      return;
+    }
+    const payload = ev.type === 'binary' ? ev.binary : ev.text;
+    if (payload === undefined) return;
+    if (this.msgHandler) {
+      this.msgHandler(payload);
+    } else {
+      this.pendingMsgs.push(payload);
+    }
+  }
+
+  isOpen(): boolean {
+    return this.open;
+  }
+  sendText(text: string): void {
+    if (this.open) window.timcontrol?.wsSendText?.(this.id, text);
+  }
+  sendBinary(bytes: Uint8Array): void {
+    if (this.open) window.timcontrol?.wsSendBinary?.(this.id, bytes);
+  }
+  onMessage(handler: (data: string | Uint8Array) => void): void {
+    this.msgHandler = handler;
+    if (this.pendingMsgs.length > 0) {
+      const queued = this.pendingMsgs;
+      this.pendingMsgs = [];
+      for (const m of queued) handler(m);
+    }
+  }
+  onClose(handler: () => void): void {
+    this.closeHandler = handler;
+    if (!this.open) handler();
+  }
+  close(): void {
+    this.msgHandler = null;
+    this.closeHandler = null;
+    this.pendingMsgs = [];
+    if (this.open) {
+      this.open = false;
+      ipcSocketMap.delete(this.id);
+      window.timcontrol?.wsClose?.(this.id);
     }
   }
 }
@@ -377,6 +449,55 @@ async function dialWebRTCP2P(
   }
 }
 
+async function openDirectWS(url: string, timeoutMs: number): Promise<ClientTransport> {
+  // Prefer Electron Main-Process native Node WebSocket for direct LAN/IPv6 connections:
+  // bypasses macOS System Proxy (Clash/Surge/Mihomo) and Chromium Helper Local Network restrictions.
+  if (window.timcontrol?.wsOpen && window.timcontrol?.onWSEvent) {
+    ensureIPCWSEventWiring();
+    try {
+      const { id } = await window.timcontrol.wsOpen(url, timeoutMs);
+      return new IPCWSClientTransport(id);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      const cleaned = raw.replace(/^Error invoking remote method [^:]+:\s*(Error:\s*)?/i, '');
+      throw new Error(cleaned);
+    }
+  }
+  const ws = await openWSWithTimeout(url, timeoutMs);
+  return new WSClientTransport(ws);
+}
+
+function raceDirectWS(urls: string[], timeoutMs: number): Promise<ClientTransport> {
+  return new Promise<ClientTransport>((resolve, reject) => {
+    let won = false;
+    let remaining = urls.length;
+    const errors: string[] = [];
+    if (remaining === 0) {
+      reject(new Error('无可用直连地址'));
+      return;
+    }
+    for (const url of urls) {
+      openDirectWS(url, timeoutMs).then(
+        (tr) => {
+          if (!won) {
+            won = true;
+            resolve(tr);
+          } else {
+            tr.close();
+          }
+        },
+        (err) => {
+          errors.push(err instanceof Error ? err.message : String(err));
+          remaining -= 1;
+          if (remaining === 0 && !won) {
+            reject(new Error(errors[0] || `无法连接 (${urls.join(', ')})`));
+          }
+        }
+      );
+    }
+  });
+}
+
 export class TimControlSession {
   private transportObj: ClientTransport | null = null;
   private cipher: E2EECipher | null = null;
@@ -486,7 +607,7 @@ export class TimControlSession {
   }
 
   // Happy-Eyeballs 4-Stage Smart Multi-Path Racing (OpenUU-inspired!):
-  //   1. Home LAN IPv4 Direct (< 5ms)
+  //   1. Home LAN IPv4 Direct (< 5ms, via Main-Process native WS bypassing System Proxy)
   //   2. Public IPv6 Direct (10~30ms, skips overseas VPS when traveling!)
   //   3. WebRTC P2P NAT Traversal Direct (15~40ms across IPv4 NAT!)
   //   4. Overseas VPS Encrypted Relay Fallback (100% reliable anywhere!)
@@ -495,19 +616,22 @@ export class TimControlSession {
     const port = device.lan_port || 17890;
     const lanIPs = (device.lan_ips || []).filter(Boolean);
     const ipv6s = (device.ipv6s || []).filter(Boolean);
+    let lastDirectErr = '';
 
     // Stage 1: Home LAN IPv4 Direct
     if ((routeMode === 'auto' || routeMode === 'lan') && lanIPs.length > 0) {
       this.cb.onStatus?.('connecting', `[1/4] 尝试局域网直连 (${lanIPs[0]}:${port})...`);
-      const lanTimeout = routeMode === 'lan' ? 4000 : 850;
+      const lanTimeout = routeMode === 'lan' || !relayUrl ? 4000 : 1800;
       try {
-        const ws = await Promise.any(
-          lanIPs.map((ip) => openWSWithTimeout(`ws://${ip}:${port}/ws/direct`, lanTimeout))
+        const transport = await raceDirectWS(
+          lanIPs.map((ip) => `ws://${ip}:${port}/ws/direct`),
+          lanTimeout
         );
-        return { transport: new WSClientTransport(ws), kind: 'LAN' };
-      } catch {
+        return { transport, kind: 'LAN' };
+      } catch (e) {
+        lastDirectErr = e instanceof Error ? e.message : String(e);
         if (routeMode === 'lan') {
-          throw new Error(`局域网直连失败 (${lanIPs.join(', ')}:${port})`);
+          throw new Error(`局域网直连失败 (${lastDirectErr})`);
         }
       }
     }
@@ -516,17 +640,21 @@ export class TimControlSession {
     if ((routeMode === 'auto' || routeMode === 'p2p') && ipv6s.length > 0) {
       this.cb.onStatus?.('connecting', `[2/4] 尝试公网 IPv6 直连 ([${ipv6s[0]}]:${port})...`);
       try {
-        const ws = await Promise.any(
-          ipv6s.map((ip6) => openWSWithTimeout(`ws://[${ip6}]:${port}/ws/direct`, 1800))
+        const transport = await raceDirectWS(
+          ipv6s.map((ip6) => `ws://[${ip6}]:${port}/ws/direct`),
+          2500
         );
-        return { transport: new WSClientTransport(ws), kind: 'IPv6' };
-      } catch {
-        // continue to P2P
+        return { transport, kind: 'IPv6' };
+      } catch (e) {
+        if (!lastDirectErr) {
+          lastDirectErr = e instanceof Error ? e.message : String(e);
+        }
       }
     }
 
     if (!relayUrl) {
-      throw new Error('直连失败，且尚未配置海外 VPS 中继/信令服务器地址');
+      const detail = lastDirectErr ? `（${lastDirectErr}）` : '';
+      throw new Error(`直连失败${detail}，且尚未配置海外 VPS 中继/信令服务器地址`);
     }
 
     // Stage 3: WebRTC P2P NAT Traversal Direct

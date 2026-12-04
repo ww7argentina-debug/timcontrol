@@ -10,4 +10,22 @@ contextBridge.exposeInMainWorld('timcontrol', {
   checkUpdate: (opts: { repo?: string; token?: string }) => ipcRenderer.invoke('timcontrol:check-update', opts),
   installUpdate: (opts: { assetUrl: string; browserUrl: string; assetName: string; token?: string }) =>
     ipcRenderer.invoke('timcontrol:install-update', opts),
+  wsOpen: (url: string, timeoutMs = 4000): Promise<{ id: number }> =>
+    ipcRenderer.invoke('timcontrol:ws-open', url, timeoutMs),
+  wsSendText: (id: number, text: string): void => {
+    ipcRenderer.send('timcontrol:ws-send-text', id, text);
+  },
+  wsSendBinary: (id: number, data: Uint8Array): void => {
+    ipcRenderer.send('timcontrol:ws-send-bin', id, data);
+  },
+  wsClose: (id: number): void => {
+    ipcRenderer.send('timcontrol:ws-close', id);
+  },
+  onWSEvent: (listener: (ev: unknown) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => listener(payload);
+    ipcRenderer.on('timcontrol:ws-event', handler);
+    return () => {
+      ipcRenderer.removeListener('timcontrol:ws-event', handler);
+    };
+  },
 });
