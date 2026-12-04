@@ -509,7 +509,8 @@ export class TimControlSession {
   private transportKind: TransportKind = 'LAN';
   private reconnectAttempts = 0;
   private latencySamples: number[] = [];
-  private pendingPings = new Map<number, number>();
+  private pendingPings = new Map<number, { sentAt: number; resolve?: (rtt: number) => void }>();
+  private pingSeq = 0;
 
   constructor(
     private readonly params: ConnectParams,
@@ -853,12 +854,13 @@ export class TimControlSession {
       case MsgType.Pong: {
         const msg = decodeJSONPayload<{ ts: number }>(payload);
         if (msg.ts) {
-          const sentAt = this.pendingPings.get(msg.ts);
+          const entry = this.pendingPings.get(msg.ts);
           this.pendingPings.delete(msg.ts);
           const rawRtt =
-            sentAt !== undefined
-              ? Math.max(1, Math.round(performance.now() - sentAt))
+            entry !== undefined
+              ? Math.max(1, Math.round(performance.now() - entry.sentAt))
               : Math.max(1, Date.now() - msg.ts);
+          entry?.resolve?.(rawRtt);
           this.latencySamples.push(rawRtt);
           if (this.latencySamples.length > 3) {
             this.latencySamples.shift();
@@ -883,18 +885,65 @@ export class TimControlSession {
     });
   }
 
-  private startPingLoop(): void {
-    const sendPing = () => {
-      const id = Date.now();
-      this.pendingPings.set(id, performance.now());
-      if (this.pendingPings.size > 10) {
+  private sendSinglePing(timeoutMs = 2500): Promise<number | null> {
+    if (!this.transportObj || !this.cipher || !this.transportObj.isOpen()) {
+      return Promise.resolve(null);
+    }
+    const id = Date.now() * 100 + (++this.pingSeq % 100);
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        this.pendingPings.delete(id);
+        resolve(null);
+      }, timeoutMs);
+      this.pendingPings.set(id, {
+        sentAt: performance.now(),
+        resolve: (rtt) => {
+          clearTimeout(timer);
+          resolve(rtt);
+        },
+      });
+      if (this.pendingPings.size > 16) {
         const oldest = this.pendingPings.keys().next().value;
         if (oldest !== undefined) this.pendingPings.delete(oldest);
       }
       this.sendJSON(MsgType.Ping, { ts: id });
+    });
+  }
+
+  private startPingLoop(): void {
+    const sendPing = () => {
+      void this.sendSinglePing(2500);
     };
     sendPing();
     this.pingTimer = window.setInterval(sendPing, 2000);
+  }
+
+  public async measureLatencyBurst(count = 3): Promise<{
+    min: number;
+    avg: number;
+    median: number;
+    max: number;
+    samples: number[];
+  } | null> {
+    const samples: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const rtt = await this.sendSinglePing(2000);
+      if (rtt !== null) {
+        samples.push(rtt);
+      }
+      if (i < count - 1) {
+        await new Promise((r) => window.setTimeout(r, 90));
+      }
+    }
+    if (samples.length === 0) return null;
+    this.latencySamples = samples.slice(-3);
+    const sorted = [...samples].sort((a, b) => a - b);
+    const min = sorted[0];
+    const max = sorted[sorted.length - 1];
+    const median = sorted[Math.floor(sorted.length / 2)];
+    const avg = Math.max(1, Math.round(samples.reduce((a, b) => a + b, 0) / samples.length));
+    this.cb.onLatency?.(median, samples[samples.length - 1]);
+    return { min, avg, median, max, samples };
   }
 
   public sendJSON(msgType: number, payload: unknown): void {

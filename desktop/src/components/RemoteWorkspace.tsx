@@ -110,6 +110,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const [domFullscreen, setDomFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
+  const [probingPing, setProbingPing] = useState(false);
   const [upgradingAgent, setUpgradingAgent] = useState(false);
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [fsHover, setFsHover] = useState(false);
@@ -648,6 +649,38 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
+  const handlePingNow = async () => {
+    const sess = sessionRef.current;
+    if (!sess || status !== 'connected' || probingPing) return;
+    setProbingPing(true);
+    refocusDesktop();
+    try {
+      const res = await sess.measureLatencyBurst(3);
+      if (!res) {
+        showTimedDropToast({ kind: 'error', title: '测速超时，请检查网络连接' }, 2600);
+        return;
+      }
+      const modeName =
+        transport === 'LAN'
+          ? '局域网直连'
+          : transport === 'IPv6'
+          ? '公网 IPv6 直连'
+          : transport === 'P2P'
+          ? 'P2P 直连'
+          : 'VPS 加密中继';
+      showTimedDropToast(
+        {
+          kind: 'done',
+          title: `${modeName}即时测速：${res.median}ms`,
+          meta: `最低 ${res.min}ms · 平均 ${res.avg}ms · 峰值 ${res.max}ms${tab.activeView === 'desktop' ? ` · ${fpsCount} FPS` : ''}`,
+        },
+        3200
+      );
+    } finally {
+      setProbingPing(false);
+    }
+  };
+
   const handleConfirmUpgrade = () => {
     setShowUpgradeConfirm(false);
     if (!sessionRef.current) return;
@@ -1051,15 +1084,24 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           </div>
 
           {transport && (
-            <span
-              className={`badge ${transport === 'Relay' ? 'badge-blue' : 'badge-green'}`}
-              title={`${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : '海外 VPS 加密中继'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+            <button
+              type="button"
+              className={`badge badge-btn ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
+              disabled={status !== 'connected' || probingPing}
+              onClick={() => void handlePingNow()}
+              title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : '海外 VPS 加密中继'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
             >
-              {transport === 'LAN' ? <Wifi size={11} /> : <Globe size={11} />}
+              {probingPing ? (
+                <RefreshCw size={11} className="spin" />
+              ) : transport === 'LAN' ? (
+                <Wifi size={11} />
+              ) : (
+                <Globe size={11} />
+              )}
               {transportShort}
-              {latency !== null ? ` ${latency}ms` : ''}
-              {tab.activeView === 'desktop' && status === 'connected' ? ` · ${fpsCount}fps` : ''}
-            </span>
+              {probingPing ? ' 测速中' : latency !== null ? ` ${latency}ms` : ''}
+              {!probingPing && tab.activeView === 'desktop' && status === 'connected' ? ` · ${fpsCount}fps` : ''}
+            </button>
           )}
 
           {hostInfo && (
