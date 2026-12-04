@@ -256,63 +256,98 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
 
 interface PasswordPromptModalProps {
   deviceName: string;
-  onConfirm: (secret: string, saveAsDefault: boolean) => void;
+  initialSecret?: string;
+  editOnly?: boolean;
+  onConfirm: (secret: string, rememberDevice: boolean) => void;
   onClose: () => void;
 }
 
 export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
   deviceName,
+  initialSecret = '',
+  editOnly = false,
   onConfirm,
   onClose,
 }) => {
-  const [secret, setSecret] = useState('');
-  const [saveDefault, setSaveDefault] = useState(true);
+  const [secret, setSecret] = useState(initialSecret);
+  const [remember, setRemember] = useState(true);
+  const [showPlain, setShowPlain] = useState(false);
 
   const submit = () => {
-    if (!secret.trim()) return;
-    onConfirm(secret.trim(), saveDefault);
+    const trimmed = secret.trim();
+    if (!editOnly && !trimmed) return;
+    onConfirm(trimmed, remember);
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-title">
-          <span>输入连接密码 — {deviceName}</span>
+          <span>{editOnly ? `修改设备密钥 — ${deviceName}` : `密钥连接 — ${deviceName}`}</span>
           <button className="btn btn-icon" onClick={onClose}>
             <X size={14} />
           </button>
         </div>
 
         <div className="field">
-          <label>端到端访问密码（与被控机上设置的 Access Secret 一致）</label>
-          <input
-            type="password"
-            autoFocus
-            placeholder="请输入连接密码"
-            value={secret}
-            onChange={(e) => setSecret(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submit();
-            }}
-          />
+          <label>端到端访问密钥（与被控机上设置的 Access Secret 一致）</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              style={{ flex: 1 }}
+              type={showPlain ? 'text' : 'password'}
+              autoFocus
+              placeholder={editOnly ? '留空保存则清除已记住的密钥' : '请输入连接密钥'}
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') submit();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setShowPlain((v) => !v)}
+              title="显示/隐藏密钥"
+            >
+              {showPlain ? '隐藏' : '显示'}
+            </button>
+          </div>
           <div className="field-hint">
-            提示：请先确认目标 Windows / Ubuntu 电脑上已安装并运行 TimControl 被控端。
+            {editOnly
+              ? '此密钥仅保存在本机 Mac 上，用于为该设备单独验证连接。'
+              : '此密钥将与被控机做端到端加密校验；以后想改密码可点设备卡片右侧「⋯」→ 修改密钥。'}
           </div>
         </div>
 
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer', marginTop: 8 }}>
-          <input
-            type="checkbox"
-            checked={saveDefault}
-            onChange={(e) => setSaveDefault(e.target.checked)}
-          />
-          同时保存为默认访问密码（下次免输入）
-        </label>
+        {!editOnly && (
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 12,
+              color: 'var(--text-secondary)',
+              cursor: 'pointer',
+              marginTop: 8,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+            />
+            记住此设备的连接密钥（下次点击直接连接）
+          </label>
+        )}
 
         <div className="modal-footer">
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={!secret.trim()} onClick={submit}>
-            立即连接
+          <button
+            className="btn btn-primary"
+            disabled={!editOnly && !secret.trim()}
+            onClick={submit}
+          >
+            {editOnly ? '保存密钥' : '立即连接'}
           </button>
         </div>
       </div>

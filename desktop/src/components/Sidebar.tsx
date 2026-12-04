@@ -1,7 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Globe,
+  KeyRound,
   Laptop,
   Monitor,
+  MoreHorizontal,
   Plus,
   Radio,
   RefreshCw,
@@ -9,7 +12,6 @@ import {
   Settings,
   Trash2,
   Wifi,
-  Globe,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { RouteMode } from '../types';
@@ -17,6 +19,8 @@ import { RouteMode } from '../types';
 interface SidebarProps {
   isMac: boolean;
   devices: DeviceInfo[];
+  savedSecretIds: Record<string, string>;
+  hasRelay: boolean;
   relayConnected: boolean;
   relayStatusText: string;
   scanningLan: boolean;
@@ -25,6 +29,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onOpenAddManual: () => void;
   onConnect: (device: DeviceInfo, mode: RouteMode) => void;
+  onEditSecret: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
 }
@@ -32,6 +37,8 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   isMac,
   devices,
+  savedSecretIds,
+  hasRelay,
   relayConnected,
   relayStatusText,
   scanningLan,
@@ -40,9 +47,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   onOpenAddManual,
   onConnect,
+  onEditSecret,
   onOpenRDP,
   onRemoveManual,
 }) => {
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const close = () => setOpenMenuId(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [openMenuId]);
+
   const grouped = useMemo(() => {
     const map = new Map<string, DeviceInfo[]>();
     for (const d of devices) {
@@ -130,87 +147,148 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>{groupName}</span>
                 <span>{items.length}</span>
               </div>
-              {items.map((dev) => (
-                <div
-                  key={dev.id}
-                  className="device-card"
-                  onClick={() => onConnect(dev, 'auto')}
-                >
-                  <div className="device-card-top">
-                    <div className="device-name-wrap">
-                      <span className={`dot ${dev.online ? 'online' : 'offline'}`} />
-                      {renderOsIcon(dev.os)}
-                      <span className="device-name">{dev.name}</span>
+              {items.map((dev) => {
+                const hasSavedKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
+                const menuOpen = openMenuId === dev.id;
+                return (
+                  <div
+                    key={dev.id}
+                    className="device-card"
+                    style={{ position: 'relative' }}
+                    onClick={() => onConnect(dev, 'auto')}
+                  >
+                    <div className="device-card-top">
+                      <div className="device-name-wrap">
+                        <span className={`dot ${dev.online ? 'online' : 'offline'}`} />
+                        {renderOsIcon(dev.os)}
+                        <span className="device-name">{dev.name}</span>
+                      </div>
+                      {dev.privilege_label && (
+                        <span className={`badge ${dev.privileged ? 'badge-purple' : 'badge-muted'}`}>
+                          {dev.privilege_label}
+                        </span>
+                      )}
                     </div>
-                    {dev.privilege_label && (
-                      <span className={`badge ${dev.privileged ? 'badge-purple' : 'badge-muted'}`}>
-                        {dev.privilege_label}
-                      </span>
-                    )}
-                  </div>
 
-                  <div className="device-meta">
-                    <span>{dev.os}/{dev.arch}</span>
-                    {dev.lan_ips && dev.lan_ips[0] && (
-                      <span>· {dev.lan_ips[0]}</span>
-                    )}
-                    {dev.ipv6s && dev.ipv6s.length > 0 && (
-                      <span className="badge badge-green">IPv6</span>
-                    )}
-                    {dev.source === 'manual' && (
-                      <span className="badge badge-muted">手动</span>
-                    )}
-                  </div>
+                    <div className="device-meta">
+                      <span>{dev.os}/{dev.arch}</span>
+                      {dev.lan_ips && dev.lan_ips[0] && (
+                        <span>· {dev.lan_ips[0]}</span>
+                      )}
+                      {dev.ipv6s && dev.ipv6s.length > 0 && (
+                        <span className="badge badge-green">IPv6</span>
+                      )}
+                      {dev.source === 'manual' && (
+                        <span className="badge badge-muted">手动</span>
+                      )}
+                    </div>
 
-                  <div className="device-route-btns" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      className="btn btn-sm btn-primary"
-                      style={{ flex: 1 }}
-                      onClick={() => onConnect(dev, 'auto')}
-                    >
-                      智能连接
-                    </button>
-                    {dev.lan_ips?.length > 0 && (
+                    <div className="device-route-btns" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className="btn btn-sm btn-primary"
+                        style={{ flex: 1 }}
+                        title={
+                          hasSavedKey
+                            ? '已记住本机密钥，点击自动按最优线路连接（在家直连局域网，外出自动切 VPS）'
+                            : '输入访问密钥并按最优线路连接'
+                        }
+                        onClick={() => onConnect(dev, 'auto')}
+                      >
+                        <KeyRound size={12} />
+                        密钥连接
+                      </button>
+
                       <button
                         className="btn btn-sm"
-                        title="强制局域网直连"
-                        onClick={() => onConnect(dev, 'lan')}
+                        style={{ padding: '4px 8px' }}
+                        title="修改密钥与高级连接选项"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenMenuId(menuOpen ? null : dev.id);
+                        }}
                       >
-                        <Wifi size={12} />
-                        LAN
+                        <MoreHorizontal size={14} />
                       </button>
-                    )}
-                    {dev.lan_ips?.length > 0 && dev.os === 'windows' && (
-                      <button
-                        className="btn btn-sm"
-                        title="应急使用微软原生 RDP (3389) 连接未安装被控端的局域网 Windows"
-                        onClick={() => onOpenRDP(dev)}
+                    </div>
+
+                    {menuOpen && (
+                      <div
+                        className="card-menu-popover"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        RDP
-                      </button>
-                    )}
-                    {dev.source === 'relay' && (
-                      <button
-                        className="btn btn-sm"
-                        title="强制走 VPS 加密中继"
-                        onClick={() => onConnect(dev, 'relay')}
-                      >
-                        <Globe size={12} />
-                        中继
-                      </button>
-                    )}
-                    {dev.source === 'manual' && (
-                      <button
-                        className="btn btn-sm btn-danger"
-                        title="删除手动主机"
-                        onClick={() => onRemoveManual(dev.id)}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                        <button
+                          className="card-menu-item"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            onEditSecret(dev);
+                          }}
+                        >
+                          <KeyRound size={13} />
+                          <span>{hasSavedKey ? '修改此设备密钥' : '设置此设备密钥'}</span>
+                        </button>
+
+                        {dev.lan_ips && dev.lan_ips.length > 0 && (
+                          <button
+                            className="card-menu-item"
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              onConnect(dev, 'lan');
+                            }}
+                          >
+                            <Wifi size={13} />
+                            <span>强制仅局域网直连 (LAN)</span>
+                          </button>
+                        )}
+
+                        {(hasRelay || dev.source === 'relay') && (
+                          <button
+                            className="card-menu-item"
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              onConnect(dev, 'relay');
+                            }}
+                          >
+                            <Globe size={13} />
+                            <span>强制走海外 VPS 中继</span>
+                          </button>
+                        )}
+
+                        {dev.lan_ips && dev.lan_ips.length > 0 && dev.os === 'windows' && (
+                          <>
+                            <div className="card-menu-divider" />
+                            <button
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onOpenRDP(dev);
+                              }}
+                            >
+                              <Monitor size={13} />
+                              <span>应急微软 RDP (3389)</span>
+                            </button>
+                          </>
+                        )}
+
+                        {dev.source === 'manual' && (
+                          <>
+                            <div className="card-menu-divider" />
+                            <button
+                              className="card-menu-item danger"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onRemoveManual(dev.id);
+                              }}
+                            >
+                              <Trash2 size={13} />
+                              <span>删除此手动主机</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ))
         )}

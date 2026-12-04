@@ -9,6 +9,7 @@ import { AddManualModal, PasswordPromptModal, SettingsModal } from './components
 
 const SETTINGS_KEY = 'timcontrol_settings_v1';
 const MANUAL_KEY = 'timcontrol_manual_devices_v1';
+const DEVICE_SECRETS_KEY = 'timcontrol_device_secrets_v1';
 
 const DEFAULT_SETTINGS: AppSettings = {
   relayUrl: '',
@@ -43,12 +44,23 @@ function loadManualDevices(): ManualDevice[] {
   return [];
 }
 
+function loadDeviceSecrets(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DEVICE_SECRETS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 export const App: React.FC = () => {
   const plat = (window.timcontrol?.platform || navigator.platform || '').toLowerCase();
   const isMac = plat === 'darwin' || plat.includes('mac');
 
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [manualDevices, setManualDevices] = useState<ManualDevice[]>(loadManualDevices);
+  const [deviceSecrets, setDeviceSecrets] = useState<Record<string, string>>(loadDeviceSecrets);
   const [relayDevices, setRelayDevices] = useState<DeviceInfo[]>([]);
   const [lanDevices, setLanDevices] = useState<DeviceInfo[]>([]);
   const [relayConnected, setRelayConnected] = useState(false);
@@ -60,7 +72,11 @@ export const App: React.FC = () => {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showAddManual, setShowAddManual] = useState(false);
-  const [pendingConnect, setPendingConnect] = useState<{ device: DeviceInfo; routeMode: RouteMode } | null>(null);
+  const [pendingConnect, setPendingConnect] = useState<{
+    device: DeviceInfo;
+    routeMode: RouteMode;
+    editOnly?: boolean;
+  } | null>(null);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
 
@@ -80,6 +96,23 @@ export const App: React.FC = () => {
   const saveSettings = (next: AppSettings) => {
     setSettings(next);
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  };
+
+  const saveDeviceSecret = (deviceId: string, secret: string) => {
+    setDeviceSecrets((prev) => {
+      const next = { ...prev };
+      if (secret) {
+        next[deviceId] = secret;
+      } else {
+        delete next[deviceId];
+      }
+      localStorage.setItem(DEVICE_SECRETS_KEY, JSON.stringify(next));
+      return next;
+    });
+    // Also update any currently open tabs for this device so reconnect picks up the new secret immediately
+    if (secret) {
+      setTabs((prev) => prev.map((t) => (t.device.id === deviceId ? { ...t, accessSecret: secret } : t)));
+    }
   };
 
   const addManualDevice = (dev: ManualDevice) => {
@@ -195,13 +228,17 @@ export const App: React.FC = () => {
   };
 
   const handleConnect = (device: DeviceInfo, routeMode: RouteMode) => {
-    const secret = device.access_secret || settings.defaultAccessSecret;
+    const secret = deviceSecrets[device.id] || device.access_secret || settings.defaultAccessSecret;
     if (!secret) {
       // Electron does not support window.prompt(); use native React modal!
       setPendingConnect({ device, routeMode });
       return;
     }
     openDeviceTab(device, routeMode, secret);
+  };
+
+  const handleEditDeviceSecret = (device: DeviceInfo) => {
+    setPendingConnect({ device, routeMode: 'auto', editOnly: true });
   };
 
   const handleOpenRDP = async (device: DeviceInfo) => {
@@ -239,6 +276,8 @@ export const App: React.FC = () => {
         <Sidebar
           isMac={isMac && !windowFullscreen}
           devices={allDevices}
+          savedSecretIds={deviceSecrets}
+          hasRelay={Boolean(settings.relayUrl.trim())}
           relayConnected={relayConnected}
           relayStatusText={relayStatusText}
           scanningLan={scanningLan}
@@ -247,6 +286,7 @@ export const App: React.FC = () => {
           onOpenSettings={() => setShowSettings(true)}
           onOpenAddManual={() => setShowAddManual(true)}
           onConnect={handleConnect}
+          onEditSecret={handleEditDeviceSecret}
           onOpenRDP={(dev) => void handleOpenRDP(dev)}
           onRemoveManual={removeManualDevice}
         />
@@ -355,12 +395,20 @@ export const App: React.FC = () => {
       {pendingConnect && (
         <PasswordPromptModal
           deviceName={pendingConnect.device.name}
+          initialSecret={
+            pendingConnect.editOnly
+              ? deviceSecrets[pendingConnect.device.id] || pendingConnect.device.access_secret || ''
+              : ''
+          }
+          editOnly={Boolean(pendingConnect.editOnly)}
           onClose={() => setPendingConnect(null)}
-          onConfirm={(sec, saveDefault) => {
-            if (saveDefault) {
-              saveSettings({ ...settings, defaultAccessSecret: sec });
+          onConfirm={(sec, rememberDevice) => {
+            if (rememberDevice || pendingConnect.editOnly) {
+              saveDeviceSecret(pendingConnect.device.id, sec);
             }
-            openDeviceTab(pendingConnect.device, pendingConnect.routeMode, sec);
+            if (!pendingConnect.editOnly && sec) {
+              openDeviceTab(pendingConnect.device, pendingConnect.routeMode, sec);
+            }
             setPendingConnect(null);
           }}
         />

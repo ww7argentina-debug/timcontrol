@@ -226,9 +226,59 @@ html, body, #root {
 
 .device-route-btns {
   display: flex;
-  gap: 5px;
+  gap: 6px;
   margin-top: 8px;
-  opacity: 0.85;
+  opacity: 0.95;
+}
+
+.card-menu-popover {
+  position: absolute;
+  right: 10px;
+  top: calc(100% - 4px);
+  min-width: 186px;
+  background: #151e30;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.card-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.card-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.card-menu-item.danger {
+  color: #fca5a5;
+}
+
+.card-menu-item.danger:hover {
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.card-menu-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 4px;
 }
 
 /* Badges & Buttons */
