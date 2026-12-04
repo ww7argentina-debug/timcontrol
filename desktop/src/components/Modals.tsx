@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
-import { ArrowUpCircle, X } from 'lucide-react';
+import { ArrowUpCircle, Check, Copy, Eye, EyeOff, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { AppSettings, ManualDevice, UpdateCheckResult } from '../types';
+
+function generateRandomSecret(bytesLen = 8): string {
+  const bytes = new Uint8Array(bytesLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -257,7 +263,10 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
 interface PasswordPromptModalProps {
   deviceName: string;
   initialSecret?: string;
+  secretSource?: 'device' | 'default' | 'none';
   editOnly?: boolean;
+  canRotateRemote?: boolean;
+  onRotateRemoteSecret?: (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onConfirm: (secret: string, rememberDevice: boolean) => void;
   onClose: () => void;
 }
@@ -265,59 +274,222 @@ interface PasswordPromptModalProps {
 export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
   deviceName,
   initialSecret = '',
+  secretSource = 'none',
   editOnly = false,
+  canRotateRemote = false,
+  onRotateRemoteSecret,
   onConfirm,
   onClose,
 }) => {
   const [secret, setSecret] = useState(initialSecret);
   const [remember, setRemember] = useState(true);
   const [showPlain, setShowPlain] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [syncToRemote, setSyncToRemote] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(null);
 
-  const submit = () => {
+  const handleGenerate = () => {
+    const fresh = generateRandomSecret(8);
+    setSecret(fresh);
+    setShowPlain(true);
+    setFeedback(null);
+    if (canRotateRemote) {
+      setSyncToRemote(true);
+    }
+  };
+
+  const handleCopy = async () => {
+    const val = secret.trim();
+    if (!val) return;
+    try {
+      if (window.timcontrol?.writeClipboard) {
+        await window.timcontrol.writeClipboard(val);
+      } else {
+        await navigator.clipboard.writeText(val);
+      }
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const submit = async () => {
+    if (rotating) return;
     const trimmed = secret.trim();
     if (!editOnly && !trimmed) return;
+
+    if (editOnly && syncToRemote && canRotateRemote && onRotateRemoteSecret) {
+      if (trimmed.length < 6) {
+        setFeedback({ kind: 'err', text: '同步修改远程密钥时，新密钥长度不能少于 6 位' });
+        return;
+      }
+      setRotating(true);
+      setFeedback({ kind: 'info', text: '正在通过 E2EE 加密通道同步更新远程主机密钥...' });
+      try {
+        const res = await onRotateRemoteSecret(trimmed);
+        if (!res.ok) {
+          const rawErr = res.error || '远程主机拒绝更新';
+          const friendly = rawErr.includes('unsupported control op')
+            ? '远程被控端版本较旧，不支持在线改密。请先点工具栏「升级被控端」升级到 v0.4.0，或取消下方勾选仅保存本机密钥。'
+            : rawErr;
+          setFeedback({ kind: 'err', text: friendly });
+          setRotating(false);
+          return;
+        }
+        setFeedback({ kind: 'ok', text: res.message || '远程主机与本机 Mac 密钥均已同步更新 ✓' });
+        setRotating(false);
+        window.setTimeout(() => {
+          onConfirm(trimmed, true);
+        }, 700);
+      } catch (e) {
+        setFeedback({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+        setRotating(false);
+      }
+      return;
+    }
+
     onConfirm(trimmed, remember);
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" onClick={() => !rotating && onClose()}>
+      <div className="modal-card" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-title">
-          <span>{editOnly ? `修改设备密钥 — ${deviceName}` : `密钥连接 — ${deviceName}`}</span>
-          <button className="btn btn-icon" onClick={onClose}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {editOnly ? `设备密钥管理 — ${deviceName}` : `密钥连接 — ${deviceName}`}
+            </span>
+          </div>
+          <button className="btn btn-icon" onClick={onClose} disabled={rotating}>
             <X size={14} />
           </button>
         </div>
 
+        {editOnly && (
+          <div className="secret-status-row">
+            {secretSource === 'device' ? (
+              <span className="badge badge-green">
+                <ShieldCheck size={11} />
+                当前使用：设备独立密钥
+              </span>
+            ) : secretSource === 'default' ? (
+              <span className="badge badge-blue">
+                <ShieldCheck size={11} />
+                当前使用：全局默认密钥
+              </span>
+            ) : (
+              <span className="badge badge-muted">尚未设置密钥</span>
+            )}
+            {canRotateRemote && (
+              <span className="badge badge-purple">已在线 · 支持远程同步改密</span>
+            )}
+          </div>
+        )}
+
         <div className="field">
-          <label>端到端访问密钥（与被控机上设置的 Access Secret 一致）</label>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <label>端到端访问密钥（与被控机上的 Access Secret 一致）</label>
+          <div className="secret-input-row">
             <input
-              style={{ flex: 1 }}
+              style={{ flex: 1, fontFamily: showPlain ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined }}
               type={showPlain ? 'text' : 'password'}
               autoFocus
-              placeholder={editOnly ? '留空保存则清除已记住的密钥' : '请输入连接密钥'}
+              disabled={rotating}
+              placeholder={editOnly ? '留空保存则清除此设备的独立密钥' : '请输入连接密钥'}
               value={secret}
-              onChange={(e) => setSecret(e.target.value)}
+              onChange={(e) => {
+                setSecret(e.target.value);
+                setFeedback(null);
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') submit();
+                if (e.key === 'Enter') void submit();
               }}
             />
             <button
               type="button"
               className="btn btn-sm"
               onClick={() => setShowPlain((v) => !v)}
-              title="显示/隐藏密钥"
+              title={showPlain ? '隐藏密钥' : '明文显示密钥'}
+              disabled={rotating}
             >
+              {showPlain ? <EyeOff size={13} /> : <Eye size={13} />}
               {showPlain ? '隐藏' : '显示'}
             </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleCopy()}
+              title="复制当前密钥"
+              disabled={!secret.trim() || rotating}
+            >
+              {copied ? <Check size={13} color="#34d399" /> : <Copy size={13} />}
+              {copied ? '已复制' : '复制'}
+            </button>
           </div>
-          <div className="field-hint">
-            {editOnly
-              ? '此密钥仅保存在本机 Mac 上，用于为该设备单独验证连接。'
-              : '此密钥将与被控机做端到端加密校验；以后想改密码可点设备卡片右侧「⋯」→ 修改密钥。'}
-          </div>
+
+          {editOnly && (
+            <div className="secret-quick-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleGenerate}
+                disabled={rotating}
+                title="生成 16 位随机高强度加密密钥"
+              >
+                <Sparkles size={12} color="#60a5fa" />
+                随机生成新密钥
+              </button>
+              <span className="field-hint" style={{ margin: 0 }}>
+                {canRotateRemote
+                  ? '生成后可直接一键同步到远程电脑，无需去被控机手动改密'
+                  : '未连接时生成的密钥可点「复制」粘贴到被控机上'}
+              </span>
+            </div>
+          )}
+
+          {!editOnly && (
+            <div className="field-hint">
+              此密钥将与被控机做端到端加密校验；以后想查看或改密可点设备卡片「⋯」或右键卡片。
+            </div>
+          )}
         </div>
+
+        {editOnly && canRotateRemote && (
+          <label className="sync-remote-toggle">
+            <input
+              type="checkbox"
+              checked={syncToRemote}
+              disabled={rotating || !secret.trim()}
+              onChange={(e) => {
+                setSyncToRemote(e.target.checked);
+                setFeedback(null);
+              }}
+            />
+            <div>
+              <div style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
+                同时同步修改远程主机密码
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                通过当前 E2EE 加密连接下发新密钥并写入远程配置，立即生效且不断开当前画面
+              </div>
+            </div>
+          </label>
+        )}
+
+        {editOnly && !canRotateRemote && (
+          <div className="field-hint" style={{ marginTop: 4 }}>
+            提示：当前未连接该设备，保存后仅更新本机 Mac 记住的密钥；如需一键远程同步改密，请先连接设备后再点「修改设备密钥」。
+          </div>
+        )}
+
+        {feedback && (
+          <div
+            className={`modal-feedback ${feedback.kind}`}
+          >
+            {feedback.text}
+          </div>
+        )}
 
         {!editOnly && (
           <label
@@ -341,13 +513,22 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
         )}
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>取消</button>
+          <button className="btn" onClick={onClose} disabled={rotating}>取消</button>
           <button
             className="btn btn-primary"
-            disabled={!editOnly && !secret.trim()}
-            onClick={submit}
+            disabled={rotating || (!editOnly && !secret.trim()) || (editOnly && syncToRemote && !secret.trim())}
+            onClick={() => void submit()}
           >
-            {editOnly ? '保存密钥' : '立即连接'}
+            {rotating ? (
+              <>
+                <RefreshCw size={12} className="spin" />
+                正在同步...
+              </>
+            ) : editOnly ? (
+              syncToRemote && canRotateRemote ? '保存并同步到远程' : '保存本机密钥'
+            ) : (
+              '立即连接'
+            )}
           </button>
         </div>
       </div>

@@ -46,6 +46,9 @@ func (fm *fileManager) handle(req protocol.FileReq, send func(protocol.FileResp)
 	}
 
 	switch req.Op {
+	case "desktop_dir":
+		send(protocol.FileResp{ReqID: req.ReqID, Op: "desktop_dir", OK: true, Path: activeDesktopDir()})
+
 	case "roots":
 		var entries []protocol.FileEntry
 		if runtime.GOOS == "windows" {

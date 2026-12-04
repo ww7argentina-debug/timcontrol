@@ -219,10 +219,11 @@ type PingPongMsg struct {
 
 type ControlReq struct {
 	ReqID       string `json:"req_id"`
-	Op          string `json:"op"` // "upgrade"
+	Op          string `json:"op"` // "upgrade", "rotate_secret"
 	GitHubRepo  string `json:"github_repo,omitempty"`
 	GitHubToken string `json:"github_token,omitempty"`
 	Force       bool   `json:"force,omitempty"`
+	NewSecret   string `json:"new_secret,omitempty"`
 }
 
 type ControlResp struct {

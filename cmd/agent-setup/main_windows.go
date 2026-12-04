@@ -385,6 +385,7 @@ const (
 	hitTrafficClose
 	hitTrafficMin
 	hitTrafficDummy
+	hitGenSecret
 	hitCopySecret
 	hitCopyIP
 	hitBtnInstall
@@ -406,7 +407,8 @@ var (
 	boxFormCard    = uiBox{24, 194, 632, 362}
 	boxInputName   = uiBox{42, 232, 286, 36}
 	boxInputGroup  = uiBox{352, 232, 286, 36}
-	boxInputSec    = uiBox{42, 304, 498, 36}
+	boxInputSec    = uiBox{42, 304, 404, 36}
+	boxGenSecret   = uiBox{454, 304, 86, 36}
 	boxCopySecret  = uiBox{548, 304, 90, 36}
 	boxInputRelay  = uiBox{42, 386, 596, 36}
 	boxInputRSec   = uiBox{42, 454, 596, 36}
@@ -459,8 +461,9 @@ var (
 	pressTarget  = hitNone
 	trackingLeaf = false
 
-	copiedSecretUntil time.Time
-	copiedIPUntil     time.Time
+	generatedSecretUntil time.Time
+	copiedSecretUntil    time.Time
+	copiedIPUntil        time.Time
 )
 
 func dip(px int) int {
@@ -499,6 +502,13 @@ func getControlText(hwnd uintptr) string {
 	buf := make([]uint16, n+1)
 	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), n+1)
 	return strings.TrimSpace(windows.UTF16ToString(buf))
+}
+
+func setControlText(hwnd uintptr, text string) {
+	if hwnd == 0 {
+		return
+	}
+	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(text))))
 }
 
 func setBusy(b bool, msg string) {
@@ -1228,6 +1238,11 @@ func restoreFromTray() {
 		return
 	}
 	removeTrayIcon()
+	if !busy {
+		if cfg, err := config.LoadOrCreateAgentConfig(config.DefaultAgentConfigPath()); err == nil && cfg != nil && cfg.AccessSecret != "" {
+			setControlText(hEditSecret, cfg.AccessSecret)
+		}
+	}
 	procShowWindow.Call(hMainWnd, swRestore)
 	procShowWindow.Call(hMainWnd, swShow)
 	procSetForegroundWindow.Call(hMainWnd)
@@ -1300,6 +1315,9 @@ func hitTestPoint(px, py int) int {
 	}
 	if boxCopyIP.contains(px, py) {
 		return hitCopyIP
+	}
+	if !busy && boxGenSecret.contains(px, py) {
+		return hitGenSecret
 	}
 	if boxCopySecret.contains(px, py) {
 		return hitCopySecret
@@ -1422,11 +1440,25 @@ func paintWindow(hwnd uintptr) {
 		drawInputBox(boxInputRelay, hEditRelayURL)
 		drawInputBox(boxInputRSec, hEditRelaySec)
 
+		// Generate Secret mini button
+		secGen := time.Now().Before(generatedSecretUntil)
+		gBg, gEdge := uint32(colSecondary), uint32(colSecondaryEdge)
+		if secGen {
+			gBg, gEdge = colCopyCopied, colCopyOkEdge
+		} else if pressTarget == hitGenSecret {
+			gBg, gEdge = colSecondaryDown, colFocusRing
+		} else if hoverTarget == hitGenSecret {
+			gBg, gEdge = colSecondaryHover, colFocusRing
+		}
+		gdipFillRoundRectBorder(g, gBg, gEdge, dip(boxGenSecret.x), dip(boxGenSecret.y), dip(boxGenSecret.w), dip(boxGenSecret.h), dip(8), bdr)
+
 		// Copy Password mini button
 		secCopied := time.Now().Before(copiedSecretUntil)
 		cBg, cEdge := uint32(colCopyBg), uint32(colCopyBorder)
 		if secCopied {
 			cBg, cEdge = colCopyCopied, colCopyOkEdge
+		} else if pressTarget == hitCopySecret {
+			cBg, cEdge = colSecondaryDown, colFocusRing
 		} else if hoverTarget == hitCopySecret {
 			cBg, cEdge = colCopyHover, colFocusRing
 		}
@@ -1513,7 +1545,15 @@ func paintWindow(hwnd uintptr) {
 	// Form Labels
 	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "设备名称（在 Mac 列表显示）", dip(42), dip(208), dip(286), dip(20), dtLeft|dtVCenter|dtSingleLine)
 	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "设备分组（如 Home LAN / Unraid VM）", dip(352), dip(208), dip(286), dip(20), dtLeft|dtVCenter|dtSingleLine)
-	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "连接密码 / Access Secret（必填，Mac 连接本机时输入此密码）", dip(42), dip(280), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "连接密码 / Access Secret（修改或随机生成后请点下方保存生效）", dip(42), dip(280), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
+
+	genLabel := "随机生成"
+	genCol := uint32(0xFFE2E8F0)
+	if time.Now().Before(generatedSecretUntil) {
+		genLabel = "已生成 ✓"
+		genCol = 0xFF4ADE80
+	}
+	drawText(hdcMem, hFontBadge, genCol, genLabel, dip(boxGenSecret.x), dip(boxGenSecret.y), dip(boxGenSecret.w), dip(boxGenSecret.h), dtCenter|dtVCenter|dtSingleLine)
 
 	copyLabel := "复制密码"
 	copyCol := uint32(0xFF93C5FD)
@@ -1687,6 +1727,17 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 						}
 						procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
 					}(want)
+				}
+			case hitGenSecret:
+				if !busy {
+					newSec := config.RandomHex(8)
+					setControlText(hEditSecret, newSec)
+					generatedSecretUntil = time.Now().Add(2000 * time.Millisecond)
+					repaint()
+					go func() {
+						time.Sleep(2100 * time.Millisecond)
+						procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
+					}()
 				}
 			case hitCopySecret:
 				if sec := getControlText(hEditSecret); sec != "" {

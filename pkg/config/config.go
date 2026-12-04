@@ -8,10 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 )
 
 const (
-	Version           = "0.3.9"
+	Version           = "0.4.0"
 	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -30,6 +31,8 @@ type RelayConfig struct {
 
 // AgentConfig holds configuration for timcontrol-agent (installed on Windows / Ubuntu targets).
 type AgentConfig struct {
+	mu           sync.RWMutex
+	ConfigPath   string `json:"-"`
 	DeviceID     string `json:"device_id"`
 	DeviceName   string `json:"device_name"`
 	Group        string `json:"group"`
@@ -41,6 +44,41 @@ type AgentConfig struct {
 	EnableBeacon bool   `json:"enable_beacon"`  // broadcast presence on local LAN UDP 17891
 	GitHubRepo   string `json:"github_repo,omitempty"`
 	GitHubToken  string `json:"github_token,omitempty"`
+}
+
+// GetAccessSecret safely reads the live E2EE access secret.
+func (c *AgentConfig) GetAccessSecret() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.AccessSecret
+}
+
+// SetAccessSecret safely updates the live E2EE access secret in memory.
+func (c *AgentConfig) SetAccessSecret(secret string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.AccessSecret = secret
+}
+
+// Save persists the AgentConfig to its ConfigPath (or DefaultAgentConfigPath).
+func (c *AgentConfig) Save() error {
+	c.mu.RLock()
+	path := c.ConfigPath
+	if path == "" {
+		path = DefaultAgentConfigPath()
+	}
+	data, err := json.MarshalIndent(c, "", "  ")
+	c.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(path, data, 0600)
 }
 
 // RandomHex returns n random bytes encoded as lowercase hex.
@@ -77,6 +115,7 @@ func LoadOrCreateAgentConfig(path string) (*AgentConfig, error) {
 		defaultGroup = "Ubuntu / VPS"
 	}
 	cfg := &AgentConfig{
+		ConfigPath:   path,
 		DeviceID:     "tc-" + RandomHex(4),
 		DeviceName:   hostname,
 		Group:        defaultGroup,

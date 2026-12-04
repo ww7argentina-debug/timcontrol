@@ -914,6 +914,18 @@ export class TimControlSession {
     this.sendJSON(MsgType.FileReq, req);
   }
 
+  public updateAccessSecret(secret: string): void {
+    this.params.accessSecret = secret;
+  }
+
+  public requestRotateSecret(reqId: string, newSecret: string): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'rotate_secret',
+      new_secret: newSecret,
+    });
+  }
+
   public requestAgentUpgrade(githubRepo: string, githubToken: string, force = false): void {
     this.sendJSON(MsgType.ControlReq, {
       req_id: `upg-${Date.now()}`,

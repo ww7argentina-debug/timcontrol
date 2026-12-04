@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
+  CheckCircle2,
   ClipboardCopy,
   FolderOpen,
   Globe,
@@ -10,15 +11,26 @@ import {
   Minimize2,
   Monitor,
   PanelLeft,
+  Pin,
+  PinOff,
   RefreshCw,
   ShieldAlert,
   Terminal as TerminalIcon,
+  Upload,
   Wifi,
 } from 'lucide-react';
 import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
-import { ClipboardPayload, FileResp, FramePacket, H264FramePacket, HostInfo } from '../lib/protocol';
+import {
+  bytesToBase64,
+  ClipboardPayload,
+  ControlResp,
+  FileResp,
+  FramePacket,
+  H264FramePacket,
+  HostInfo,
+} from '../lib/protocol';
 import { AppSettings, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
@@ -28,10 +40,17 @@ interface RemoteWorkspaceProps {
   visible: boolean;
   isMac: boolean;
   isWindowFullscreen: boolean;
+  fullscreenBarPinned: boolean;
+  onToggleFullscreenPin: () => void;
   sidebarHidden: boolean;
   onToggleSidebar: () => void;
   settings: AppSettings;
   onChangeView: (view: 'desktop' | 'terminal' | 'files') => void;
+  onConnectionChange?: (
+    deviceId: string,
+    connected: boolean,
+    rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null
+  ) => void;
 }
 
 type QualityPreset = 'lan-fast' | 'lan-4k' | 'smooth' | 'travel';
@@ -51,10 +70,13 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   visible,
   isMac,
   isWindowFullscreen,
+  fullscreenBarPinned,
+  onToggleFullscreenPin,
   sidebarHidden,
   onToggleSidebar,
   settings,
   onChangeView,
+  onConnectionChange,
 }) => {
   const [status, setStatus] = useState<SessionStatus>('connecting');
   const [statusDetail, setStatusDetail] = useState('正在初始化连接...');
@@ -69,13 +91,31 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [fpsCount, setFpsCount] = useState(0);
   const [upgradeBanner, setUpgradeBanner] = useState('');
   const [upgradingAgent, setUpgradingAgent] = useState(false);
+  const [fsHover, setFsHover] = useState(false);
+  const [fsFocusWithin, setFsFocusWithin] = useState(false);
+  const [dragOverDesktop, setDragOverDesktop] = useState(false);
+  const [dropToast, setDropToast] = useState<{
+    kind: 'uploading' | 'done' | 'error';
+    title: string;
+    detail?: string;
+    pct?: number;
+  } | null>(null);
 
   const fullscreen = isWindowFullscreen || domFullscreen;
+  const isFloatingFs = fullscreen && tab.activeView === 'desktop';
   const userPickedPresetRef = useRef(false);
   const deviceRef = useRef(tab.device);
   deviceRef.current = tab.device;
+  const accessSecretRef = useRef(tab.accessSecret);
   const lastClipKeyRef = useRef('');
   const pendingPasteSyncRef = useRef(false);
+  const fsHideTimerRef = useRef<number | null>(null);
+  const dragDepthRef = useRef(0);
+  const remoteDesktopDirRef = useRef('');
+  const dropReqSeqRef = useRef(0);
+  const dropToastTimerRef = useRef<number | null>(null);
+  const pendingControlRef = useRef<Map<string, (resp: ControlResp) => void>>(new Map());
+  const pendingDropFileRef = useRef<Map<string, (resp: FileResp) => void>>(new Map());
 
   const clipPayloadKey = (p: ClipboardPayload): string => {
     if (p.image_base64) {
@@ -224,7 +264,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const sess = new TimControlSession(
       {
         device: deviceRef.current,
-        accessSecret: tab.accessSecret,
+        accessSecret: accessSecretRef.current,
         relayUrl: settings.relayUrl,
         relaySecret: settings.relaySecret,
         routeMode: tab.routeMode,
@@ -233,6 +273,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         onStatus: (st, detail, tr) => {
           setStatus(st);
           if (detail) setStatusDetail(detail);
+          if (st !== 'connected') {
+            remoteDesktopDirRef.current = '';
+          }
           if (tr) {
             setTransport(tr);
             // Respect the user's manual quality choice (e.g. Native 4K) — never overwrite it on reconnect/maximize!
@@ -266,9 +309,23 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           termCloseListenersRef.current.forEach((fn) => fn(id, reason));
         },
         onFileResp: (resp) => {
+          if (resp.req_id && resp.req_id.startsWith('drop-')) {
+            const cb = pendingDropFileRef.current.get(resp.req_id);
+            if (cb) {
+              pendingDropFileRef.current.delete(resp.req_id);
+              cb(resp);
+            }
+            return;
+          }
           fileListenersRef.current.forEach((fn) => fn(resp));
         },
         onControlResp: (resp) => {
+          const pending = pendingControlRef.current.get(resp.req_id);
+          if (pending) {
+            pendingControlRef.current.delete(resp.req_id);
+            pending(resp);
+            return;
+          }
           if (resp.op === 'upgrade') {
             setUpgradingAgent(false);
             if (resp.ok) {
@@ -290,10 +347,73 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     void sess.connect();
 
     return () => {
+      pendingControlRef.current.clear();
+      pendingDropFileRef.current.clear();
+      remoteDesktopDirRef.current = '';
       sess.disconnect();
       sessionRef.current = null;
     };
-  }, [tab.tabId, tab.accessSecret, tab.routeMode, settings.relayUrl, settings.relaySecret, paintFrame]);
+  }, [tab.tabId, tab.routeMode, settings.relayUrl, settings.relaySecret, paintFrame]);
+
+  // Keep session access secret in sync without tearing down an active live session (e.g. after remote rotate_secret!)
+  useEffect(() => {
+    const prev = accessSecretRef.current;
+    accessSecretRef.current = tab.accessSecret;
+    if (prev !== tab.accessSecret && sessionRef.current) {
+      sessionRef.current.updateAccessSecret(tab.accessSecret);
+      if (status !== 'connected') {
+        sessionRef.current.reconnectNow();
+      }
+    }
+  }, [tab.accessSecret, status]);
+
+  const rotateRemoteSecret = useCallback(
+    (newSecret: string): Promise<{ ok: boolean; message?: string; error?: string }> => {
+      const sess = sessionRef.current;
+      if (!sess) {
+        return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+      }
+      const reqId = `rot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return new Promise((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingControlRef.current.delete(reqId);
+          resolve({ ok: false, error: '等待远程主机响应超时，请稍后重试' });
+        }, 10000);
+        pendingControlRef.current.set(reqId, (resp) => {
+          clearTimeout(timer);
+          resolve({ ok: resp.ok, message: resp.message, error: resp.error });
+        });
+        sess.requestRotateSecret(reqId, newSecret);
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    const devId = deviceRef.current.id;
+    if (status === 'connected') {
+      onConnectionChange?.(devId, true, rotateRemoteSecret);
+    } else {
+      onConnectionChange?.(devId, false, null);
+    }
+    return () => {
+      onConnectionChange?.(devId, false, null);
+    };
+  }, [status, onConnectionChange, rotateRemoteSecret]);
+
+  useEffect(() => {
+    if (!isFloatingFs) {
+      setFsHover(false);
+      setFsFocusWithin(false);
+    }
+  }, [isFloatingFs]);
+
+  useEffect(() => {
+    return () => {
+      if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+      if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
+    };
+  }, []);
 
   // Sync streaming config whenever view, visibility, preset, codec, or display changes
   useEffect(() => {
@@ -471,15 +591,260 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
+  const showFsBar = () => {
+    if (fsHideTimerRef.current) {
+      clearTimeout(fsHideTimerRef.current);
+      fsHideTimerRef.current = null;
+    }
+    setFsHover(true);
+  };
+
+  const scheduleHideFsBar = () => {
+    if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
+    fsHideTimerRef.current = window.setTimeout(() => {
+      setFsHover(false);
+      fsHideTimerRef.current = null;
+    }, 360);
+  };
+
+  const showTimedDropToast = (
+    toast: { kind: 'uploading' | 'done' | 'error'; title: string; detail?: string; pct?: number },
+    autoHideMs = 0
+  ) => {
+    if (dropToastTimerRef.current) {
+      clearTimeout(dropToastTimerRef.current);
+      dropToastTimerRef.current = null;
+    }
+    setDropToast(toast);
+    if (autoHideMs > 0) {
+      dropToastTimerRef.current = window.setTimeout(() => {
+        setDropToast(null);
+        dropToastTimerRef.current = null;
+      }, autoHideMs);
+    }
+  };
+
+  const sendDropFileReq = (req: Record<string, unknown>): Promise<FileResp> => {
+    const sess = sessionRef.current;
+    if (!sess) {
+      return Promise.resolve({ req_id: '', op: String(req.op || ''), ok: false, error: '连接已断开' });
+    }
+    const reqId = `drop-${Date.now()}-${++dropReqSeqRef.current}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingDropFileRef.current.delete(reqId);
+        resolve({ req_id: reqId, op: String(req.op || ''), ok: false, error: '文件传输超时' });
+      }, 30000);
+      pendingDropFileRef.current.set(reqId, (resp) => {
+        clearTimeout(timer);
+        resolve(resp);
+      });
+      sess.sendFileReq({ ...req, req_id: reqId });
+    });
+  };
+
+  const resolveRemoteDesktopDir = async (): Promise<string> => {
+    if (remoteDesktopDirRef.current) return remoteDesktopDirRef.current;
+    const resp = await sendDropFileReq({ op: 'desktop_dir' });
+    if (resp.ok && resp.path) {
+      remoteDesktopDirRef.current = resp.path;
+      return resp.path;
+    }
+    const remoteOS = (hostInfo?.os || tab.device.os || '').toLowerCase();
+    return remoteOS === 'windows' ? 'C:\\Users\\Public\\Desktop' : '/tmp';
+  };
+
+  const hasDraggedFiles = (e: React.DragEvent): boolean => {
+    const types = Array.from(e.dataTransfer?.types || []);
+    return types.includes('Files');
+  };
+
+  const handleDesktopDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (status !== 'connected' || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setDragOverDesktop(true);
+  };
+
+  const handleDesktopDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (status !== 'connected' || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDesktopDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDragOverDesktop(false);
+    }
+  };
+
+  const handleDesktopDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragOverDesktop(false);
+    if (status !== 'connected' || !sessionRef.current) return;
+
+    const files: File[] = [];
+    let skippedDirs = 0;
+    const items = e.dataTransfer?.items;
+    if (items && items.length > 0) {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.kind !== 'file') continue;
+        const entry = (it as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.();
+        if (entry?.isDirectory) {
+          skippedDirs += 1;
+          continue;
+        }
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    } else if (e.dataTransfer?.files) {
+      files.push(...Array.from(e.dataTransfer.files));
+    }
+
+    if (files.length === 0) {
+      if (skippedDirs > 0) {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            title: '暂不支持直接拖拽文件夹到桌面',
+            detail: '请拖入单个或多个文件，或切换到顶部「全盘文件」管理目录',
+          },
+          4500
+        );
+      }
+      return;
+    }
+
+    try {
+      showTimedDropToast({ kind: 'uploading', title: '正在定位远程桌面目录...', pct: 0 });
+      const desktopDir = await resolveRemoteDesktopDir();
+      const isWin = (hostInfo?.os || tab.device.os) === 'windows' || desktopDir.includes('\\');
+      const sep = isWin ? '\\' : '/';
+      const chunkSize = 256 * 1024;
+      let uploaded = 0;
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const destPath = desktopDir.endsWith(sep) ? desktopDir + file.name : desktopDir + sep + file.name;
+        const tid = `drop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+        showTimedDropToast({
+          kind: 'uploading',
+          title: `正在发送到远程桌面 (${i + 1}/${files.length})`,
+          detail: file.name,
+          pct: 0,
+        });
+
+        const startResp = await sendDropFileReq({ op: 'upload_start', path: destPath, transfer_id: tid });
+        if (!startResp.ok) {
+          throw new Error(startResp.error || `无法创建远程文件 ${file.name}`);
+        }
+
+        const totalBytes = Math.max(1, file.size);
+        for (let off = 0; off < file.size; off += chunkSize) {
+          const slice = file.slice(off, Math.min(file.size, off + chunkSize));
+          const buf = new Uint8Array(await slice.arrayBuffer());
+          const chunkResp = await sendDropFileReq({
+            op: 'upload_chunk',
+            transfer_id: tid,
+            data: bytesToBase64(buf),
+          });
+          if (!chunkResp.ok) {
+            throw new Error(chunkResp.error || `上传分块失败: ${file.name}`);
+          }
+          const pct = Math.min(100, Math.round((Math.min(file.size, off + buf.byteLength) / totalBytes) * 100));
+          showTimedDropToast({
+            kind: 'uploading',
+            title: `正在发送到远程桌面 (${i + 1}/${files.length}) · ${pct}%`,
+            detail: file.name,
+            pct,
+          });
+        }
+
+        const endResp = await sendDropFileReq({ op: 'upload_end', transfer_id: tid });
+        if (!endResp.ok) {
+          throw new Error(endResp.error || `完成写入失败: ${file.name}`);
+        }
+        uploaded += 1;
+      }
+
+      const summary =
+        uploaded === 1
+          ? `已发送「${files[0].name}」到远程桌面`
+          : `已发送 ${uploaded} 个文件到远程桌面`;
+      const extra = skippedDirs > 0 ? `（已跳过 ${skippedDirs} 个文件夹）` : '';
+      showTimedDropToast(
+        {
+          kind: 'done',
+          title: summary + extra,
+          detail: desktopDir,
+          pct: 100,
+        },
+        4800
+      );
+    } catch (err) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          title: '拖拽发送文件失败',
+          detail: err instanceof Error ? err.message : String(err),
+        },
+        6000
+      );
+    }
+  };
+
   const isWinlogon = hostInfo?.desktop_status?.toLowerCase().includes('winlogon');
+  const fsBarOpen = !isFloatingFs || fullscreenBarPinned || fsHover || fsFocusWithin || Boolean(upgradeBanner);
 
   return (
     <div
       ref={rootRef}
-      className="workspace-root"
+      className={`workspace-root ${isFloatingFs ? 'floating-fs-active' : ''}`}
       style={{ display: visible ? 'flex' : 'none' }}
     >
-      <div className="session-toolbar no-drag">
+      {isFloatingFs && (
+        <>
+          <div
+            className="fs-top-hotspot"
+            onMouseEnter={showFsBar}
+            onMouseMove={showFsBar}
+          />
+          <button
+            type="button"
+            className={`fs-notch-hint ${fsBarOpen ? 'hidden' : ''}`}
+            onMouseEnter={showFsBar}
+            onClick={showFsBar}
+            title="悬停或点击顶部展开控制栏"
+            aria-label="展开全屏控制栏"
+          />
+        </>
+      )}
+
+      <div
+        className={`session-toolbar no-drag ${isFloatingFs ? (fsBarOpen ? 'floating-fs open' : 'floating-fs collapsed') : ''}`}
+        onMouseEnter={isFloatingFs ? showFsBar : undefined}
+        onMouseLeave={isFloatingFs ? scheduleHideFsBar : undefined}
+        onFocus={isFloatingFs ? () => setFsFocusWithin(true) : undefined}
+        onBlur={
+          isFloatingFs
+            ? (e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setFsFocusWithin(false);
+                }
+              }
+            : undefined
+        }
+      >
         <div className="toolbar-group no-drag">
           <button
             className={`btn btn-sm ${sidebarHidden ? 'btn-primary' : ''}`}
@@ -488,6 +853,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           >
             <PanelLeft size={13} />
           </button>
+          {isFloatingFs && (
+            <span className="badge badge-muted" style={{ fontWeight: 600 }}>
+              <Monitor size={11} />
+              {tab.device.name}
+            </span>
+          )}
           <div className="seg-control">
             <button
               className={`seg-btn ${tab.activeView === 'desktop' ? 'active' : ''}`}
@@ -621,7 +992,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 <ClipboardCopy size={12} />
               </button>
 
-              <button className="btn btn-sm" onClick={toggleFullscreen} title="切换全屏">
+              {fullscreen && (
+                <button
+                  className={`btn btn-sm ${fullscreenBarPinned ? 'btn-primary' : ''}`}
+                  onClick={onToggleFullscreenPin}
+                  title={fullscreenBarPinned ? '取消固定顶部工具栏（自动收起享受沉浸全屏）' : '固定顶部工具栏'}
+                >
+                  {fullscreenBarPinned ? <PinOff size={12} /> : <Pin size={12} />}
+                </button>
+              )}
+
+              <button className="btn btn-sm" onClick={toggleFullscreen} title={fullscreen ? '退出全屏' : '切换沉浸全屏'}>
                 {fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
               </button>
             </>
@@ -675,12 +1056,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       {/* Desktop View */}
       <div
         ref={viewportRef}
-        className="desktop-viewport"
+        className={`desktop-viewport ${dragOverDesktop ? 'drag-over-desktop' : ''}`}
         tabIndex={0}
         style={{ display: tab.activeView === 'desktop' ? 'flex' : 'none' }}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
+        onDragEnter={handleDesktopDragEnter}
+        onDragOver={handleDesktopDragOver}
+        onDragLeave={handleDesktopDragLeave}
+        onDrop={(e) => void handleDesktopDrop(e)}
       >
         {/* Invisible Mac Local IME bridge: lets Mac Chinese/Japanese IME commit text directly to Windows/Ubuntu */}
         <input
@@ -725,6 +1110,43 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           onWheel={handleWheel}
           onContextMenu={(e) => e.preventDefault()}
         />
+
+        {dragOverDesktop && status === 'connected' && (
+          <div className="desktop-drop-overlay">
+            <div className="desktop-drop-card">
+              <div className="desktop-drop-icon">
+                <Upload size={26} />
+              </div>
+              <div className="desktop-drop-title">松手即可加密发送到远程桌面</div>
+              <div className="desktop-drop-sub">
+                文件将通过 E2EE 加密通道直传至「{tab.device.name}」的桌面目录
+              </div>
+            </div>
+          </div>
+        )}
+
+        {dropToast && (
+          <div className={`drop-toast ${dropToast.kind}`}>
+            <div className="drop-toast-row">
+              {dropToast.kind === 'uploading' ? (
+                <RefreshCw size={14} className="spin" color="#60a5fa" />
+              ) : dropToast.kind === 'done' ? (
+                <CheckCircle2 size={14} color="#34d399" />
+              ) : (
+                <ShieldAlert size={14} color="#f87171" />
+              )}
+              <div className="drop-toast-text">
+                <div className="drop-toast-title">{dropToast.title}</div>
+                {dropToast.detail && <div className="drop-toast-detail">{dropToast.detail}</div>}
+              </div>
+            </div>
+            {dropToast.kind === 'uploading' && typeof dropToast.pct === 'number' && (
+              <div className="drop-toast-bar">
+                <div className="drop-toast-bar-fill" style={{ width: `${dropToast.pct}%` }} />
+              </div>
+            )}
+          </div>
+        )}
 
         {status !== 'connected' && (
           <div className="status-overlay">

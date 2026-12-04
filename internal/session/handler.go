@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,7 +27,7 @@ import (
 // over Direct LAN WS, Public IPv6 WS, WebRTC P2P DataChannel, or VPS Relay WS.
 type Handler struct {
 	transport    Transport
-	accessSecret string
+	cfg          *config.AgentConfig
 	deviceID     string
 	githubRepo   string
 	githubToken  string
@@ -71,7 +72,7 @@ type queuedInput struct {
 func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBackend, transportTag string) *Handler {
 	return &Handler{
 		transport:    transport,
-		accessSecret: cfg.AccessSecret,
+		cfg:          cfg,
 		deviceID:     cfg.DeviceID,
 		githubRepo:   cfg.GitHubRepo,
 		githubToken:  cfg.GitHubToken,
@@ -105,7 +106,7 @@ func (h *Handler) Run() {
 		log.Printf("[session:%s] handshake JSON error: %v", h.transportTag, err)
 		return
 	}
-	resp, sc, err := crypto.AgentHandshake(h.accessSecret, &initMsg)
+	resp, sc, err := crypto.AgentHandshake(h.cfg.GetAccessSecret(), &initMsg)
 	if err != nil {
 		log.Printf("[session:%s] AUTH REJECTED: %v", h.transportTag, err)
 		errBytes, _ := json.Marshal(protocol.AuthResp{Type: "auth_err", Error: err.Error()})
@@ -578,6 +579,48 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			log.Printf("[session:%s] remote self-upgrade complete (%s), restarting service...", h.transportTag, res.Message)
 			updater.ScheduleServiceRestart("agent")
 		}
+
+	case "rotate_secret":
+		newSec := strings.TrimSpace(req.NewSecret)
+		if len(newSec) < 6 {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "新密钥长度不能少于 6 位",
+			})
+			return
+		}
+		if h.cfg == nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "agent config unavailable",
+			})
+			return
+		}
+		oldSec := h.cfg.GetAccessSecret()
+		h.cfg.SetAccessSecret(newSec)
+		if err := h.cfg.Save(); err != nil {
+			// Roll back in-memory secret if disk save fails
+			h.cfg.SetAccessSecret(oldSec)
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "保存远程配置失败: " + err.Error(),
+			})
+			return
+		}
+		log.Printf("[session:%s] access secret rotated remotely and persisted to disk", h.transportTag)
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:   req.ReqID,
+			Op:      req.Op,
+			OK:      true,
+			Updated: true,
+			Message: "远程主机访问密钥已同步更新并立即生效",
+		})
 	default:
 		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
 			ReqID: req.ReqID,

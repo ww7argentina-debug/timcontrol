@@ -20,6 +20,8 @@ interface SidebarProps {
   isMac: boolean;
   devices: DeviceInfo[];
   savedSecretIds: Record<string, string>;
+  hasDefaultSecret: boolean;
+  connectedDeviceIds: string[];
   hasRelay: boolean;
   relayConnected: boolean;
   relayStatusText: string;
@@ -38,6 +40,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isMac,
   devices,
   savedSecretIds,
+  hasDefaultSecret,
+  connectedDeviceIds,
   hasRelay,
   relayConnected,
   relayStatusText,
@@ -56,8 +60,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     if (!openMenuId) return;
     const close = () => setOpenMenuId(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuId(null);
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [openMenuId]);
 
   const grouped = useMemo(() => {
@@ -148,14 +159,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>{items.length}</span>
               </div>
               {items.map((dev) => {
-                const hasSavedKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
+                const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
+                const hasAnyKey = hasDeviceKey || hasDefaultSecret;
+                const isConnected = connectedDeviceIds.includes(dev.id);
                 const menuOpen = openMenuId === dev.id;
                 return (
                   <div
                     key={dev.id}
-                    className="device-card"
+                    className={`device-card ${isConnected ? 'connected' : ''}`}
                     style={{ position: 'relative' }}
                     onClick={() => onConnect(dev, 'auto')}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setOpenMenuId(dev.id);
+                    }}
                   >
                     <div className="device-card-top">
                       <div className="device-name-wrap">
@@ -163,11 +181,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {renderOsIcon(dev.os)}
                         <span className="device-name">{dev.name}</span>
                       </div>
-                      {dev.privilege_label && (
-                        <span className={`badge ${dev.privileged ? 'badge-purple' : 'badge-muted'}`}>
-                          {dev.privilege_label}
-                        </span>
-                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                        {isConnected && (
+                          <span className="badge badge-green">已连接</span>
+                        )}
+                        {dev.privilege_label && (
+                          <span className={`badge ${dev.privileged ? 'badge-purple' : 'badge-muted'}`}>
+                            {dev.privilege_label}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="device-meta">
@@ -175,6 +198,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {dev.lan_ips && dev.lan_ips[0] && (
                         <span>· {dev.lan_ips[0]}</span>
                       )}
+                      {hasDeviceKey ? (
+                        <span className="badge badge-green" title="已为此设备保存独立访问密钥">
+                          <KeyRound size={10} />
+                          已存密钥
+                        </span>
+                      ) : hasDefaultSecret ? (
+                        <span className="badge badge-blue" title="当前使用全局默认访问密钥">
+                          默认密钥
+                        </span>
+                      ) : null}
                       {dev.ipv6s && dev.ipv6s.length > 0 && (
                         <span className="badge badge-green">IPv6</span>
                       )}
@@ -188,20 +221,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         className="btn btn-sm btn-primary"
                         style={{ flex: 1 }}
                         title={
-                          hasSavedKey
-                            ? '已记住本机密钥，点击自动按最优线路连接（在家直连局域网，外出自动切 VPS）'
+                          hasAnyKey
+                            ? '已配置访问密钥，点击自动按最优线路连接（在家直连局域网，外出自动切 VPS）'
                             : '输入访问密钥并按最优线路连接'
                         }
                         onClick={() => onConnect(dev, 'auto')}
                       >
                         <KeyRound size={12} />
-                        密钥连接
+                        {isConnected ? '切换到桌面' : '密钥连接'}
                       </button>
 
                       <button
                         className="btn btn-sm"
                         style={{ padding: '4px 8px' }}
-                        title="修改密钥与高级连接选项"
+                        title="修改密钥、远程改密与高级连接选项（也支持右键卡片打开）"
                         onClick={(e) => {
                           e.stopPropagation();
                           setOpenMenuId(menuOpen ? null : dev.id);
@@ -224,7 +257,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           }}
                         >
                           <KeyRound size={13} />
-                          <span>{hasSavedKey ? '修改此设备密钥' : '设置此设备密钥'}</span>
+                          <span>
+                            {isConnected
+                              ? '查看 / 远程同步改密'
+                              : hasAnyKey
+                              ? '查看 / 修改设备密钥'
+                              : '设置此设备密钥'}
+                          </span>
                         </button>
 
                         {dev.lan_ips && dev.lan_ips.length > 0 && (

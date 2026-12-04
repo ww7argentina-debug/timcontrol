@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Monitor, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
 import { RelaySubscriber } from './lib/relayClient';
@@ -79,6 +79,27 @@ export const App: React.FC = () => {
   } | null>(null);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [fullscreenBarPinned, setFullscreenBarPinned] = useState(false);
+  const [connectedDeviceIds, setConnectedDeviceIds] = useState<string[]>([]);
+  const remoteRotateMapRef = useRef<
+    Map<string, (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>>
+  >(new Map());
+
+  const handleSessionConnectionChange = useCallback(
+    (
+      deviceId: string,
+      connected: boolean,
+      rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null
+    ) => {
+      if (connected && rotateFn) {
+        remoteRotateMapRef.current.set(deviceId, rotateFn);
+      } else {
+        remoteRotateMapRef.current.delete(deviceId);
+      }
+      setConnectedDeviceIds(Array.from(remoteRotateMapRef.current.keys()));
+    },
+    []
+  );
 
   useEffect(() => {
     void window.timcontrol?.isFullscreen?.().then((fs) => {
@@ -87,6 +108,9 @@ export const App: React.FC = () => {
     const unsub = window.timcontrol?.onFullscreenChanged?.((isFs) => {
       setWindowFullscreen(isFs);
       setSidebarHidden(isFs);
+      if (!isFs) {
+        setFullscreenBarPinned(false);
+      }
     });
     return () => {
       unsub?.();
@@ -270,6 +294,9 @@ export const App: React.FC = () => {
     setTabs((prev) => prev.map((t) => (t.tabId === tabId ? { ...t, activeView: view } : t)));
   };
 
+  const activeTab = tabs.find((t) => t.tabId === activeTabId) || null;
+  const hideTabBarInFs = windowFullscreen && !fullscreenBarPinned && activeTab?.activeView === 'desktop';
+
   return (
     <div className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''}`}>
       {!sidebarHidden && (
@@ -277,6 +304,8 @@ export const App: React.FC = () => {
           isMac={isMac && !windowFullscreen}
           devices={allDevices}
           savedSecretIds={deviceSecrets}
+          hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
+          connectedDeviceIds={connectedDeviceIds}
           hasRelay={Boolean(settings.relayUrl.trim())}
           relayConnected={relayConnected}
           relayStatusText={relayStatusText}
@@ -293,7 +322,7 @@ export const App: React.FC = () => {
       )}
 
       <main className="main-area">
-        {tabs.length > 0 && (
+        {tabs.length > 0 && !hideTabBarInFs && (
           <div className={`tab-bar ${windowFullscreen ? 'no-drag' : ''}`}>
             {tabs.map((t) => (
               <div
@@ -368,10 +397,13 @@ export const App: React.FC = () => {
               visible={t.tabId === activeTabId}
               isMac={isMac}
               isWindowFullscreen={windowFullscreen}
+              fullscreenBarPinned={fullscreenBarPinned}
+              onToggleFullscreenPin={() => setFullscreenBarPinned((v) => !v)}
               sidebarHidden={sidebarHidden}
               onToggleSidebar={() => setSidebarHidden((v) => !v)}
               settings={settings}
               onChangeView={(v) => changeTabView(t.tabId, v)}
+              onConnectionChange={handleSessionConnectionChange}
             />
           ))
         )}
@@ -392,27 +424,38 @@ export const App: React.FC = () => {
         />
       )}
 
-      {pendingConnect && (
-        <PasswordPromptModal
-          deviceName={pendingConnect.device.name}
-          initialSecret={
-            pendingConnect.editOnly
-              ? deviceSecrets[pendingConnect.device.id] || pendingConnect.device.access_secret || ''
-              : ''
-          }
-          editOnly={Boolean(pendingConnect.editOnly)}
-          onClose={() => setPendingConnect(null)}
-          onConfirm={(sec, rememberDevice) => {
-            if (rememberDevice || pendingConnect.editOnly) {
-              saveDeviceSecret(pendingConnect.device.id, sec);
-            }
-            if (!pendingConnect.editOnly && sec) {
-              openDeviceTab(pendingConnect.device, pendingConnect.routeMode, sec);
-            }
-            setPendingConnect(null);
-          }}
-        />
-      )}
+      {pendingConnect && (() => {
+        const devId = pendingConnect.device.id;
+        const perDeviceSec = deviceSecrets[devId] || pendingConnect.device.access_secret || '';
+        const defaultSec = settings.defaultAccessSecret || '';
+        const secretSource: 'device' | 'default' | 'none' = perDeviceSec
+          ? 'device'
+          : defaultSec
+          ? 'default'
+          : 'none';
+        const resolvedSecret = perDeviceSec || defaultSec;
+        const rotateFn = remoteRotateMapRef.current.get(devId);
+        return (
+          <PasswordPromptModal
+            deviceName={pendingConnect.device.name}
+            initialSecret={pendingConnect.editOnly ? resolvedSecret : ''}
+            secretSource={secretSource}
+            editOnly={Boolean(pendingConnect.editOnly)}
+            canRotateRemote={Boolean(rotateFn)}
+            onRotateRemoteSecret={rotateFn}
+            onClose={() => setPendingConnect(null)}
+            onConfirm={(sec, rememberDevice) => {
+              if (rememberDevice || pendingConnect.editOnly) {
+                saveDeviceSecret(devId, sec);
+              }
+              if (!pendingConnect.editOnly && sec) {
+                openDeviceTab(pendingConnect.device, pendingConnect.routeMode, sec);
+              }
+              setPendingConnect(null);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

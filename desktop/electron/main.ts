@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, shell } from 'electron';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -626,7 +626,7 @@ app.whenReady().then(() => {
           const srcApp = path.join(mntDir, 'TimControl.app');
           const dstApp = '/Applications/TimControl.app';
           await execFileAsync('rm', ['-rf', dstApp]);
-          await execFileAsync('cp', ['-R', srcApp, dstApp]);
+          await execFileAsync('ditto', [srcApp, dstApp]);
           await execFileAsync('xattr', ['-cr', dstApp]).catch(() => {});
           // Keep the CI unique-LC_UUID + entitlements signature intact; if user installed a persistent
           // local signing cert ("TimControl Local Sign"), re-sign preserving entitlements so macOS 15
@@ -651,9 +651,19 @@ app.whenReady().then(() => {
           fs.rmSync(tmpDmg, { force: true });
           fs.rmSync(mntDir, { recursive: true, force: true });
         }
-        // Relaunch updated app cleanly
-        execFile('open', ['-n', '/Applications/TimControl.app']);
-        setTimeout(() => app.quit(), 600);
+        // Wait for current process to exit completely, then launch via `open` (WITHOUT `-n`)
+        // so macOS Dock keeps the running indicator dot cleanly attached to the pinned TimControl icon!
+        const pid = process.pid;
+        const relauncher = spawn(
+          '/bin/sh',
+          [
+            '-c',
+            `for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 ${pid} 2>/dev/null || break; sleep 0.2; done; open "/Applications/TimControl.app"`,
+          ],
+          { detached: true, stdio: 'ignore' }
+        );
+        relauncher.unref();
+        setTimeout(() => app.quit(), 250);
         return { ok: true, message: '已安装最新版本，正在重启 TimControl...' };
       }
 
