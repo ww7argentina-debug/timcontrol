@@ -53,6 +53,17 @@ type Handler struct {
 
 	clipMu       sync.Mutex
 	lastClipText string
+
+	// Non-blocking coalesced input pipeline so mouse moves never stall FrameAck/Ping or pile up lag
+	inputMu     sync.Mutex
+	pendingMove *queuedInput
+	inputQueue  chan queuedInput
+	inputWake   chan struct{}
+}
+
+type queuedInput struct {
+	ev      protocol.InputEvent
+	dispIdx int
 }
 
 func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBackend, transportTag string) *Handler {
@@ -71,8 +82,10 @@ func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBac
 			MaxFPS:       30,
 			Scale:        1.0,
 		},
-		terminals: make(map[string]terminal.Session),
-		files:     newFileManager(),
+		terminals:  make(map[string]terminal.Session),
+		files:      newFileManager(),
+		inputQueue: make(chan queuedInput, 128),
+		inputWake:  make(chan struct{}, 1),
 	}
 }
 
@@ -110,8 +123,9 @@ func (h *Handler) Run() {
 	h.backend.ResetDiffer()
 	h.forceKey.Store(true)
 
-	// Step 3: Launch screen capture loop + clipboard sync watcher
+	// Step 3: Launch screen capture loop + non-blocking input worker + clipboard sync watcher
 	go h.screenLoop()
+	go h.inputLoop()
 	go h.clipboardLoop()
 
 	// Step 4: Main encrypted message read loop
@@ -209,6 +223,7 @@ func (h *Handler) sendHostInfo() {
 func (h *Handler) screenLoop() {
 	lastDisplaysCount := -1
 	lastDeskStatus := ""
+	lastStatusPoll := time.Time{}
 
 	for {
 		select {
@@ -232,23 +247,22 @@ func (h *Handler) screenLoop() {
 
 		fps := cfg.MaxFPS
 		if fps <= 0 {
-			fps = 24
+			fps = 30
 		}
 		if fps > 60 {
 			fps = 60
 		}
 		interval := time.Second / time.Duration(fps)
 
-		// Backpressure: allow at most 2 unacknowledged frames in flight so slow links never lag behind.
+		// Backpressure: allow up to 3 unacknowledged frames in flight for smooth 60fps pipelining.
 		sent := h.lastSentSeq.Load()
 		acked := h.lastAckSeq.Load()
-		if sent > acked+2 {
-			// Watchdog: if no ack for 1.5s, allow probing again so we never deadlock.
-			if time.Since(time.UnixMilli(h.lastSentAt.Load())) < 1500*time.Millisecond {
+		if sent > acked+3 {
+			if time.Since(time.UnixMilli(h.lastSentAt.Load())) < 800*time.Millisecond {
 				select {
 				case <-h.done:
 					return
-				case <-time.After(15 * time.Millisecond):
+				case <-time.After(4 * time.Millisecond):
 					continue
 				}
 			}
@@ -263,15 +277,16 @@ func (h *Handler) screenLoop() {
 
 		if useH264 {
 			if err := h.pushH264Frame(rawCap, cfg, force); err != nil {
-				// Graceful fallback to Dirty-Tile JPEG on any H.264 error
 				h.closeH264()
 				useH264 = false
 			}
 		}
+		var capErr error
 		if !useH264 {
 			h.closeH264()
-			pkt, err := h.backend.CaptureFrame(cfg.DisplayIndex, cfg.Quality, cfg.Scale, force)
-			if err == nil && pkt != nil {
+			var pkt *protocol.FramePacket
+			pkt, capErr = h.backend.CaptureFrame(cfg.DisplayIndex, cfg.Quality, cfg.Scale, force)
+			if capErr == nil && pkt != nil {
 				encoded := protocol.EncodeFrame(pkt)
 				if err := h.sendEncryptedRaw(encoded); err != nil {
 					return
@@ -281,24 +296,73 @@ func (h *Handler) screenLoop() {
 			}
 		}
 
-		// Notify client if desktop switched (e.g., Default -> Winlogon UAC) or monitor count changed.
-		curDisps := h.backend.Displays()
-		curStatus := h.backend.DesktopStatus()
-		if len(curDisps) != lastDisplaysCount || curStatus != lastDeskStatus {
-			lastDisplaysCount = len(curDisps)
-			lastDeskStatus = curStatus
-			h.sendHostInfo()
+		// Poll monitor/Winlogon desktop status every 1.5s (not on every frame!) to avoid extra loopback RTT.
+		if capErr != nil || time.Since(lastStatusPoll) >= 1500*time.Millisecond {
+			lastStatusPoll = time.Now()
+			curDisps := h.backend.Displays()
+			curStatus := h.backend.DesktopStatus()
+			if len(curDisps) != lastDisplaysCount || curStatus != lastDeskStatus {
+				lastDisplaysCount = len(curDisps)
+				lastDeskStatus = curStatus
+				h.sendHostInfo()
+			}
 		}
 
 		elapsed := time.Since(t0)
 		sleepDur := interval - elapsed
-		if sleepDur < 5*time.Millisecond {
-			sleepDur = 5 * time.Millisecond
+		if sleepDur < 1*time.Millisecond {
+			sleepDur = 1 * time.Millisecond
 		}
 		select {
 		case <-h.done:
 			return
 		case <-time.After(sleepDur):
+		}
+	}
+}
+
+func (h *Handler) enqueueInput(ev protocol.InputEvent, dispIdx int) {
+	if ev.Kind == "mouse_move" {
+		// Coalesce burst mouse moves so the pointer always jumps straight to the latest position!
+		h.inputMu.Lock()
+		h.pendingMove = &queuedInput{ev: ev, dispIdx: dispIdx}
+		h.inputMu.Unlock()
+		select {
+		case h.inputWake <- struct{}{}:
+		default:
+		}
+		return
+	}
+	select {
+	case h.inputQueue <- queuedInput{ev: ev, dispIdx: dispIdx}:
+	default:
+		// Never block readLoop if input queue saturates
+	}
+}
+
+func (h *Handler) flushPendingMove() {
+	h.inputMu.Lock()
+	mv := h.pendingMove
+	h.pendingMove = nil
+	h.inputMu.Unlock()
+	if mv != nil {
+		_ = h.backend.InjectInput(mv.ev, mv.dispIdx)
+	}
+}
+
+func (h *Handler) inputLoop() {
+	for {
+		select {
+		case <-h.done:
+			return
+		case item := <-h.inputQueue:
+			// Flush latest mouse position before clicks/wheels so clicks land on the exact pixel
+			if item.ev.Kind == "mouse_down" || item.ev.Kind == "mouse_up" || item.ev.Kind == "mouse_wheel" {
+				h.flushPendingMove()
+			}
+			_ = h.backend.InjectInput(item.ev, item.dispIdx)
+		case <-h.inputWake:
+			h.flushPendingMove()
 		}
 	}
 }
@@ -347,7 +411,7 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 			h.cfgMu.RLock()
 			dispIdx := h.streamCfg.DisplayIndex
 			h.cfgMu.RUnlock()
-			_ = h.backend.InjectInput(ev, dispIdx)
+			h.enqueueInput(ev, dispIdx)
 		}
 
 	case protocol.MsgSessionConfig:

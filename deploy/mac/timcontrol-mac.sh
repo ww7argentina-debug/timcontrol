@@ -161,10 +161,11 @@ do_install_or_upgrade() {
   sleep 1
   hdiutil attach -nobrowse -readonly -mountpoint "$mnt_dir" "$tmp_dmg" >/dev/null
 
-  echo "[3/4] 正在安装到 ${APP_PATH} 并移除未公证隔离属性..."
+  echo "[3/4] 正在安装到 ${APP_PATH} 并完成本地签名..."
   rm -rf "$APP_PATH"
   cp -R "${mnt_dir}/TimControl.app" "$APP_PATH"
   xattr -cr "$APP_PATH" || true
+  codesign --force --deep --sign - "$APP_PATH" >/dev/null 2>&1 || true
 
   echo "[4/4] 安装快捷命令 ${CTL_BIN}..."
   install_self_ctl

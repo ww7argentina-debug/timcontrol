@@ -142,9 +142,17 @@ func NewSessionWorkerBackend() (*SessionWorkerBackend, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &SessionWorkerBackend{
-		token:         config.RandomHex(24),
-		addr:          addr,
-		httpClient:    &http.Client{Timeout: 3 * time.Second},
+		token: config.RandomHex(24),
+		addr:  addr,
+		httpClient: &http.Client{
+			Timeout: 3 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        16,
+				MaxIdleConnsPerHost: 16,
+				IdleConnTimeout:     60 * time.Second,
+				DisableCompression:  true,
+			},
+		},
 		displays:      []protocol.DisplayInfo{{Index: 0, Name: "Connecting Session...", Width: 1280, Height: 720, Primary: true}},
 		desktopStatus: "Session 0 (starting worker)",
 		cancel:        cancel,

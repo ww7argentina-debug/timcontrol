@@ -30,12 +30,16 @@ interface RemoteWorkspaceProps {
   onChangeView: (view: 'desktop' | 'terminal' | 'files') => void;
 }
 
-type QualityPreset = 'lan-hd' | 'balanced' | 'travel';
+type QualityPreset = 'lan-fast' | 'lan-4k' | 'smooth' | 'travel';
 
-const PRESETS: Record<QualityPreset, { label: string; quality: number; max_fps: number; scale: number; bitrate_kbps: number }> = {
-  'lan-hd': { label: '超清 (局域网)', quality: 82, max_fps: 30, scale: 1.0, bitrate_kbps: 5000 },
-  balanced: { label: '均衡 (默认)', quality: 65, max_fps: 24, scale: 1.0, bitrate_kbps: 2500 },
-  travel: { label: '流畅 (外出/弱网)', quality: 45, max_fps: 20, scale: 0.75, bitrate_kbps: 1200 },
+const PRESETS: Record<
+  QualityPreset,
+  { label: string; quality: number; max_fps: number; maxWidth: number; bitrate_kbps: number }
+> = {
+  'lan-fast': { label: '极速高清 (局域网推荐)', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
+  'lan-4k': { label: '原生 4K 超清', quality: 82, max_fps: 60, maxWidth: 0, bitrate_kbps: 10000 },
+  smooth: { label: '电竞流畅 (1080p 60帧)', quality: 66, max_fps: 60, maxWidth: 1920, bitrate_kbps: 3500 },
+  travel: { label: '外出省流 (中继)', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
 };
 
 export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
@@ -51,7 +55,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [latency, setLatency] = useState<number | null>(null);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [displayIdx, setDisplayIdx] = useState(0);
-  const [preset, setPreset] = useState<QualityPreset>('balanced');
+  const [preset, setPreset] = useState<QualityPreset>('lan-fast');
   const [preferH264, setPreferH264] = useState(true);
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const [fullscreen, setFullscreen] = useState(false);
@@ -64,6 +68,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const imeInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const paintChainRef = useRef<Promise<void>>(Promise.resolve());
   const h264DecoderRef = useRef<WebCodecsH264Decoder | null>(null);
   const sessionRef = useRef<TimControlSession | null>(null);
   const frameCounterRef = useRef(0);
@@ -94,28 +99,37 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     };
   }, []);
 
-  const paintFrame = useCallback(async (pkt: FramePacket) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (canvas.width !== pkt.width || canvas.height !== pkt.height) {
-      canvas.width = pkt.width;
-      canvas.height = pkt.height;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const bitmaps = await Promise.all(
+  const paintFrame = useCallback((pkt: FramePacket) => {
+    // Decode all dirty strips immediately in parallel off-thread, then draw strictly in arrival order!
+    const decodePromise = Promise.all(
       pkt.rects.map(async (r) => {
         const blob = new Blob([r.data as BlobPart], { type: r.codec === 1 ? 'image/png' : 'image/jpeg' });
         const bmp = await createImageBitmap(blob);
         return { rect: r, bmp };
       })
     );
-    for (const { rect, bmp } of bitmaps) {
-      ctx.drawImage(bmp, rect.x, rect.y, rect.w, rect.h);
-      bmp.close();
-    }
-    frameCounterRef.current += 1;
+    paintChainRef.current = paintChainRef.current.then(async () => {
+      const bitmaps = await decodePromise;
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        for (const { bmp } of bitmaps) bmp.close();
+        return;
+      }
+      if (canvas.width !== pkt.width || canvas.height !== pkt.height) {
+        canvas.width = pkt.width;
+        canvas.height = pkt.height;
+      }
+      const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+      if (ctx) {
+        for (const { rect, bmp } of bitmaps) {
+          ctx.drawImage(bmp, rect.x, rect.y, rect.w, rect.h);
+          bmp.close();
+        }
+      } else {
+        for (const { bmp } of bitmaps) bmp.close();
+      }
+      frameCounterRef.current += 1;
+    }).catch(() => {});
   }, []);
 
   const paintH264Frame = useCallback((pkt: H264FramePacket) => {
@@ -170,7 +184,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (tr) {
             setTransport(tr);
             if (st === 'connected') {
-              setPreset(tr === 'LAN' ? 'lan-hd' : 'balanced');
+              setPreset(tr === 'Relay' ? 'travel' : 'lan-fast');
             }
           }
         },
@@ -230,17 +244,22 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const p = PRESETS[preset];
     const shouldPause = !visible || tab.activeView !== 'desktop';
     const canH264 = Boolean(hostInfo?.h264_available) && WebCodecsH264Decoder.isSupported();
+    const dispW = hostInfo?.displays?.[displayIdx]?.width || 0;
+    let effectiveScale = 1.0;
+    if (p.maxWidth > 0 && dispW > p.maxWidth) {
+      effectiveScale = Math.max(0.45, Math.min(1.0, p.maxWidth / dispW));
+    }
     sessionRef.current.sendConfig({
       display_index: displayIdx,
       quality: p.quality,
       max_fps: p.max_fps,
-      scale: p.scale,
+      scale: effectiveScale,
       pause_video: shouldPause,
       request_keyframe: !shouldPause,
       prefer_h264: preferH264 && canH264,
       bitrate_kbps: p.bitrate_kbps,
     });
-  }, [status, visible, tab.activeView, preset, displayIdx, preferH264, hostInfo?.h264_available]);
+  }, [status, visible, tab.activeView, preset, displayIdx, preferH264, hostInfo?.h264_available, hostInfo?.displays]);
 
   const computeNormalizedCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;

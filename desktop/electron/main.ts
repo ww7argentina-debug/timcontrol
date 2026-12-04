@@ -540,6 +540,7 @@ app.whenReady().then(() => {
           await execFileAsync('rm', ['-rf', dstApp]);
           await execFileAsync('cp', ['-R', srcApp, dstApp]);
           await execFileAsync('xattr', ['-cr', dstApp]).catch(() => {});
+          await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', dstApp]).catch(() => {});
         } finally {
           await execFileAsync('hdiutil', ['detach', mntDir, '-force']).catch(() => {});
           fs.rmSync(tmpDmg, { force: true });

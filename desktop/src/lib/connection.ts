@@ -653,7 +653,10 @@ export class TimControlSession {
     }
 
     if (!relayUrl) {
-      const detail = lastDirectErr ? `（${lastDirectErr}）` : '';
+      let detail = lastDirectErr ? `（${lastDirectErr}）` : '';
+      if (lastDirectErr.includes('EHOSTUNREACH')) {
+        detail += ' — 提示：macOS「本地网络」权限可能拦截了局域网访问，请到 系统设置→隐私与安全性→本地网络 开关一次 TimControl';
+      }
       throw new Error(`直连失败${detail}，且尚未配置海外 VPS 中继/信令服务器地址`);
     }
 

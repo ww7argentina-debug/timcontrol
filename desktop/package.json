@@ -1,7 +1,7 @@
 {
   "name": "timcontrol-desktop",
   "productName": "TimControl",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "TimControl - Private full-privilege cross-platform remote desktop controller for macOS, Windows & Ubuntu",
   "author": "TimControl",
   "main": "dist-electron/main.cjs",
