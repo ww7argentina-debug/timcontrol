@@ -5,7 +5,7 @@ import { RelaySubscriber } from './lib/relayClient';
 import { AppSettings, ManualDevice, OpenTab, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
-import { AddManualModal, PasswordPromptModal, SettingsModal } from './components/Modals';
+import { AddManualModal, PasswordPromptModal, SettingsModal, SettingsTab } from './components/Modals';
 
 const SETTINGS_KEY = 'timcontrol_settings_v1';
 const MANUAL_KEY = 'timcontrol_manual_devices_v1';
@@ -70,7 +70,7 @@ export const App: React.FC = () => {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
   const [showAddManual, setShowAddManual] = useState(false);
   const [pendingConnect, setPendingConnect] = useState<{
     device: DeviceInfo;
@@ -312,7 +312,7 @@ export const App: React.FC = () => {
           scanningLan={scanningLan}
           scanHint={scanHint}
           onScanLan={() => void scanLan()}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={(tab = 'security') => setSettingsModalTab(tab)}
           onOpenAddManual={() => setShowAddManual(true)}
           onConnect={handleConnect}
           onEditSecret={handleEditDeviceSecret}
@@ -381,7 +381,7 @@ export const App: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', gap: 10 }}>
-              <button className="btn btn-primary" onClick={() => setShowSettings(true)}>
+              <button className="btn btn-primary" onClick={() => setSettingsModalTab('security')}>
                 配置 VPS 中继与密钥
               </button>
               <button className="btn" onClick={() => setShowAddManual(true)}>
@@ -409,11 +409,12 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {showSettings && (
+      {settingsModalTab && (
         <SettingsModal
           settings={settings}
+          initialTab={settingsModalTab}
           onSave={saveSettings}
-          onClose={() => setShowSettings(false)}
+          onClose={() => setSettingsModalTab(null)}
         />
       )}
 

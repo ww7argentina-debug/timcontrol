@@ -1,6 +1,25 @@
-import React, { useState } from 'react';
-import { ArrowUpCircle, Check, Copy, Eye, EyeOff, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowUpCircle,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Globe,
+  Keyboard,
+  Monitor,
+  Plus,
+  RefreshCw,
+  Server,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Wifi,
+  X,
+} from 'lucide-react';
 import { AppSettings, ManualDevice, UpdateCheckResult } from '../types';
+
+export type SettingsTab = 'security' | 'relay' | 'update';
 
 function generateRandomSecret(bytesLen = 8): string {
   const bytes = new Uint8Array(bytesLen);
@@ -10,23 +29,82 @@ function generateRandomSecret(bytesLen = 8): string {
 
 interface SettingsModalProps {
   settings: AppSettings;
+  initialTab?: SettingsTab;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onSave, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  settings,
+  initialTab = 'security',
+  onSave,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings });
+  const [appVersion, setAppVersion] = useState('0.4.1');
+  const [showAccessSec, setShowAccessSec] = useState(false);
+  const [showRelaySec, setShowRelaySec] = useState(false);
+  const [showGhToken, setShowGhToken] = useState(false);
+  const [copiedAccess, setCopiedAccess] = useState(false);
+
   const [updateMsg, setUpdateMsg] = useState('');
+  const [updateMsgKind, setUpdateMsgKind] = useState<'info' | 'ok' | 'err'>('info');
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
 
+  useEffect(() => {
+    void window.timcontrol?.getVersion?.().then((v) => {
+      if (v) setAppVersion(v.replace(/^v/, ''));
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !installing) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [installing, onClose]);
+
+  const isDirty =
+    form.relayUrl !== settings.relayUrl ||
+    form.relaySecret !== settings.relaySecret ||
+    form.defaultAccessSecret !== settings.defaultAccessSecret ||
+    form.macKeymapMode !== settings.macKeymapMode ||
+    form.githubRepo !== settings.githubRepo ||
+    form.githubToken !== settings.githubToken;
+
+  const handleCopyAccess = async () => {
+    const val = form.defaultAccessSecret.trim();
+    if (!val) return;
+    try {
+      if (window.timcontrol?.writeClipboard) {
+        await window.timcontrol.writeClipboard(val);
+      } else {
+        await navigator.clipboard.writeText(val);
+      }
+      setCopiedAccess(true);
+      window.setTimeout(() => setCopiedAccess(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleGenerateAccess = () => {
+    setForm((prev) => ({ ...prev, defaultAccessSecret: generateRandomSecret(8) }));
+    setShowAccessSec(true);
+  };
+
   const handleCheckUpdate = async () => {
     if (!window.timcontrol) {
+      setUpdateMsgKind('err');
       setUpdateMsg('仅桌面客户端支持自动升级检查');
       return;
     }
     setChecking(true);
+    setUpdateMsgKind('info');
     setUpdateMsg('正在向 GitHub Releases 检查最新版本...');
     try {
       const res = await window.timcontrol.checkUpdate({
@@ -35,11 +113,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onSave, 
       });
       setUpdateInfo(res);
       if (res.hasUpdate) {
-        setUpdateMsg(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}）`);
+        setUpdateMsgKind('ok');
+        setUpdateMsg(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}），可点击右侧一键升级`);
       } else {
+        setUpdateMsgKind('ok');
         setUpdateMsg(`当前已是最新版本 v${res.currentVersion}`);
       }
     } catch (e) {
+      setUpdateMsgKind('err');
       setUpdateMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setChecking(false);
@@ -49,7 +130,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onSave, 
   const handleInstallUpdate = async () => {
     if (!window.timcontrol || !updateInfo) return;
     setInstalling(true);
-    setUpdateMsg(`正在下载并安装 ${updateInfo.assetName || '最新版本'}...`);
+    setUpdateMsgKind('info');
+    setUpdateMsg(`正在下载并安装 ${updateInfo.assetName || '最新版本'}，请稍候...`);
     try {
       const res = await window.timcontrol.installUpdate({
         assetUrl: updateInfo.assetUrl,
@@ -57,119 +139,382 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onSave, 
         assetName: updateInfo.assetName,
         token: form.githubToken,
       });
+      setUpdateMsgKind('ok');
       setUpdateMsg(res.message);
     } catch (e) {
+      setUpdateMsgKind('err');
       setUpdateMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
     }
   };
 
+  const paneMeta: Record<SettingsTab, { title: string; subtitle: string }> = {
+    security: {
+      title: '安全与操控',
+      subtitle: '管理默认端到端加密访问密钥与 Mac 远程键位映射习惯',
+    },
+    relay: {
+      title: '海外 VPS 中继',
+      subtitle: '可选配置：外出跨网时自动穿透中继，在家仍保持局域网零延迟直连',
+    },
+    update: {
+      title: '软件更新与仓库',
+      subtitle: '在线一键更新 Mac 客户端，或配置远程被控端升级源',
+    },
+  };
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-title">
-          <span>VPS 中继与安全设置</span>
-          <button className="btn btn-icon" onClick={onClose}>
-            <X size={14} />
-          </button>
-        </div>
+    <div className="modal-backdrop" onClick={() => !installing && onClose()}>
+      <div className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
+        {/* Left macOS System Settings Rail */}
+        <aside className="settings-nav">
+          <div>
+            <div className="settings-nav-brand">
+              <img src="./icon.png" alt="TIM control" className="settings-nav-logo" />
+              <div>
+                <div className="settings-nav-title">偏好设置</div>
+                <div className="settings-nav-sub">TIM control</div>
+              </div>
+            </div>
 
-        <div className="field">
-          <label>海外 VPS 中继服务器地址 (Relay URL)</label>
-          <input
-            placeholder="例如 wss://relay.yourdomain.com 或 ws://1.2.3.4:17880"
-            value={form.relayUrl}
-            onChange={(e) => setForm({ ...form, relayUrl: e.target.value })}
-          />
-          <div className="field-hint">
-            配置后：家里所有机器在线状态自动同步，外出时无缝穿透中继；在家仍优先局域网直连。
-          </div>
-        </div>
-
-        <div className="field">
-          <label>中继服务器密钥 (Relay Secret)</label>
-          <input
-            type="password"
-            placeholder="与 VPS timcontrol-relay.json 中的 relay_secret 一致"
-            value={form.relaySecret}
-            onChange={(e) => setForm({ ...form, relaySecret: e.target.value })}
-          />
-        </div>
-
-        <div className="field">
-          <label>默认端到端访问密钥 (E2EE Access Secret)</label>
-          <input
-            type="password"
-            placeholder="与被控机 agent.json 中的 access_secret 一致"
-            value={form.defaultAccessSecret}
-            onChange={(e) => setForm({ ...form, defaultAccessSecret: e.target.value })}
-          />
-          <div className="field-hint">
-            此密钥仅在你的 Mac 与被控机之间做 ECDH + AES-256-GCM 双向验证，中继服务器无法解密任何画面或按键。
-          </div>
-        </div>
-
-        <div className="field">
-          <label>Mac 默认键位映射模式</label>
-          <select
-            value={form.macKeymapMode}
-            onChange={(e) => setForm({ ...form, macKeymapMode: e.target.value as 'cmd-to-ctrl' | 'raw' })}
-          >
-            <option value="cmd-to-ctrl">Command (⌘) → Ctrl（推荐：⌘C/⌘V 复制粘贴更顺手）</option>
-            <option value="raw">Command (⌘) → Win / Super（原样映射）</option>
-          </select>
-        </div>
-
-        <div style={{ borderTop: '1px solid var(--border)', margin: '14px 0', paddingTop: 12 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8, color: 'var(--text-primary)' }}>
-            一键升级配置（客户端 & 远程一键升级被控机）
-          </div>
-          <div className="field">
-            <label>GitHub 仓库 (owner/repo)</label>
-            <input
-              placeholder="ww7argentina-debug/timcontrol"
-              value={form.githubRepo}
-              onChange={(e) => setForm({ ...form, githubRepo: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>GitHub Token（私有仓库一键升级必填，公开仓库可留空）</label>
-            <input
-              type="password"
-              placeholder="ghp_...（具备 repo 只读权限即可）"
-              value={form.githubToken}
-              onChange={(e) => setForm({ ...form, githubToken: e.target.value })}
-            />
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button className="btn btn-sm" onClick={() => void handleCheckUpdate()} disabled={checking || installing}>
-              <ArrowUpCircle size={13} />
-              {checking ? '检查中...' : '检查客户端更新'}
-            </button>
-            {updateInfo?.hasUpdate && (
-              <button className="btn btn-sm btn-primary" onClick={() => void handleInstallUpdate()} disabled={installing}>
-                {installing ? '正在一键升级...' : `一键升级到 v${updateInfo.latestVersion}`}
+            <nav className="settings-nav-list">
+              <button
+                type="button"
+                className={`settings-nav-item ${activeTab === 'security' ? 'active' : ''}`}
+                onClick={() => setActiveTab('security')}
+              >
+                <span className="settings-nav-icon blue">
+                  <Shield size={13} />
+                </span>
+                <span className="settings-nav-label">安全与操控</span>
               </button>
+
+              <button
+                type="button"
+                className={`settings-nav-item ${activeTab === 'relay' ? 'active' : ''}`}
+                onClick={() => setActiveTab('relay')}
+              >
+                <span className="settings-nav-icon purple">
+                  <Globe size={13} />
+                </span>
+                <span className="settings-nav-label">VPS 中继</span>
+                {form.relayUrl.trim() && <span className="settings-nav-dot online" title="已配置中继" />}
+              </button>
+
+              <button
+                type="button"
+                className={`settings-nav-item ${activeTab === 'update' ? 'active' : ''}`}
+                onClick={() => setActiveTab('update')}
+              >
+                <span className="settings-nav-icon green">
+                  <ArrowUpCircle size={13} />
+                </span>
+                <span className="settings-nav-label">软件更新</span>
+                {updateInfo?.hasUpdate && <span className="settings-nav-pill">新</span>}
+              </button>
+            </nav>
+          </div>
+
+          <div className="settings-nav-foot">
+            <span className="settings-ver-tag">v{appVersion}</span>
+            <span className="settings-sec-tag">E2EE · AES-256</span>
+          </div>
+        </aside>
+
+        {/* Right Detail Pane */}
+        <section className="settings-pane">
+          <header className="settings-pane-header">
+            <div>
+              <div className="settings-pane-title">{paneMeta[activeTab].title}</div>
+              <div className="settings-pane-sub">{paneMeta[activeTab].subtitle}</div>
+            </div>
+            <button className="btn btn-icon" onClick={onClose} disabled={installing} title="关闭">
+              <X size={14} />
+            </button>
+          </header>
+
+          <div className="settings-pane-body">
+            {activeTab === 'security' && (
+              <>
+                <div className="settings-group-card">
+                  <div className="settings-group-head">
+                    <div className="settings-group-title">
+                      <ShieldCheck size={14} color="#34d399" />
+                      <span>默认端到端访问密钥</span>
+                    </div>
+                    <span className="badge badge-green">ECDH + AES-256-GCM</span>
+                  </div>
+
+                  <div className="secret-input-row">
+                    <input
+                      className="glass-input"
+                      style={{
+                        flex: 1,
+                        fontFamily: showAccessSec
+                          ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+                          : undefined,
+                      }}
+                      type={showAccessSec ? 'text' : 'password'}
+                      placeholder="与被控机上设置的 Access Secret 一致"
+                      value={form.defaultAccessSecret}
+                      onChange={(e) => setForm({ ...form, defaultAccessSecret: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setShowAccessSec((v) => !v)}
+                      title={showAccessSec ? '隐藏密钥' : '显示明文密钥'}
+                    >
+                      {showAccessSec ? <EyeOff size={13} /> : <Eye size={13} />}
+                      {showAccessSec ? '隐藏' : '显示'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleCopyAccess()}
+                      disabled={!form.defaultAccessSecret.trim()}
+                      title="复制默认密钥"
+                    >
+                      {copiedAccess ? <Check size={13} color="#34d399" /> : <Copy size={13} />}
+                      {copiedAccess ? '已复制' : '复制'}
+                    </button>
+                  </div>
+
+                  <div className="secret-quick-actions">
+                    <button type="button" className="btn btn-sm" onClick={handleGenerateAccess}>
+                      <Sparkles size={12} color="#60a5fa" />
+                      随机生成默认密钥
+                    </button>
+                    <span className="field-hint" style={{ margin: 0 }}>
+                      未单独设密钥的设备默认使用此密钥，中继无法解密画面或按键
+                    </span>
+                  </div>
+                </div>
+
+                <div className="settings-group-card">
+                  <div className="settings-group-head">
+                    <div className="settings-group-title">
+                      <Keyboard size={14} color="#60a5fa" />
+                      <span>Mac 默认键位映射模式</span>
+                    </div>
+                  </div>
+
+                  <div className="option-card-grid">
+                    <button
+                      type="button"
+                      className={`option-card ${form.macKeymapMode === 'cmd-to-ctrl' ? 'selected' : ''}`}
+                      onClick={() => setForm({ ...form, macKeymapMode: 'cmd-to-ctrl' })}
+                    >
+                      <div className="option-card-top">
+                        <span className="option-card-title">Command (⌘) → Ctrl</span>
+                        <span className="badge badge-blue">推荐</span>
+                      </div>
+                      <div className="option-card-desc">
+                        保留 Mac 肌肉记忆，⌘C / ⌘V / ⌘A 直接完成远程复制粘贴与全选
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`option-card ${form.macKeymapMode === 'raw' ? 'selected' : ''}`}
+                      onClick={() => setForm({ ...form, macKeymapMode: 'raw' })}
+                    >
+                      <div className="option-card-top">
+                        <span className="option-card-title">Command (⌘) → Win</span>
+                        <span className="badge badge-muted">原样</span>
+                      </div>
+                      <div className="option-card-desc">
+                        键位一一对应，按 ⌘ 呼出远程 Windows 开始菜单或系统快捷键
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'relay' && (
+              <>
+                <div className={`relay-mode-banner ${form.relayUrl.trim() ? 'configured' : ''}`}>
+                  {form.relayUrl.trim() ? (
+                    <>
+                      <Globe size={15} color="#34d399" style={{ flexShrink: 0, marginTop: 2 }} />
+                      <div>
+                        <div className="relay-mode-title">双通道模式已启用（局域网优先 + 外出穿透）</div>
+                        <div className="relay-mode-sub">
+                          在家仍直连内网低延迟通道，外出或跨网时自动切换至下方 VPS 加密中继。
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <Wifi size={15} color="#60a5fa" style={{ flexShrink: 0, marginTop: 2 }} />
+                      <div>
+                        <div className="relay-mode-title">当前为纯局域网直连模式</div>
+                        <div className="relay-mode-sub">
+                          仅在家庭/公司局域网内使用时无需填写；如需外出远程控制，请填入你的海外 VPS 中继地址。
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="settings-group-card">
+                  <div className="field" style={{ marginBottom: 14 }}>
+                    <label>海外 VPS 中继服务器地址 (Relay URL)</label>
+                    <input
+                      className="glass-input"
+                      style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                      placeholder="例如 wss://relay.yourdomain.com 或 ws://1.2.3.4:17880"
+                      value={form.relayUrl}
+                      onChange={(e) => setForm({ ...form, relayUrl: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>中继服务器密钥 (Relay Secret)</label>
+                    <div className="secret-input-row">
+                      <input
+                        className="glass-input"
+                        style={{
+                          flex: 1,
+                          fontFamily: showRelaySec
+                            ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+                            : undefined,
+                        }}
+                        type={showRelaySec ? 'text' : 'password'}
+                        placeholder="与 VPS timcontrol-relay.json 中的 relay_secret 一致"
+                        value={form.relaySecret}
+                        onChange={(e) => setForm({ ...form, relaySecret: e.target.value })}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setShowRelaySec((v) => !v)}
+                        title={showRelaySec ? '隐藏' : '显示'}
+                      >
+                        {showRelaySec ? <EyeOff size={13} /> : <Eye size={13} />}
+                        {showRelaySec ? '隐藏' : '显示'}
+                      </button>
+                    </div>
+                    <div className="field-hint">
+                      仅用于向中继节点认证设备上下线，中继服务器全程无法解密端到端会话内容。
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'update' && (
+              <>
+                <div className="update-hero-card">
+                  <div className="update-hero-left">
+                    <img src="./icon.png" alt="TIM control" className="update-hero-icon" />
+                    <div>
+                      <div className="update-hero-name">
+                        <span>TIM control</span>
+                        <span className="badge badge-blue">v{appVersion}</span>
+                      </div>
+                      <div className="update-hero-sub">
+                        {updateInfo?.hasUpdate
+                          ? `检测到新版本 v${updateInfo.latestVersion}，支持自动安装并保留本地网络权限`
+                          : '支持 Mac 客户端与远程 Windows/Linux 被控端一键在线升级'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="update-hero-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleCheckUpdate()}
+                      disabled={checking || installing}
+                    >
+                      <RefreshCw size={12} className={checking ? 'spin' : ''} />
+                      {checking ? '检查中...' : '检查更新'}
+                    </button>
+                    {updateInfo?.hasUpdate && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void handleInstallUpdate()}
+                        disabled={installing}
+                      >
+                        <ArrowUpCircle size={13} />
+                        {installing ? '正在升级...' : `升级到 v${updateInfo.latestVersion}`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {updateMsg && <div className={`modal-feedback ${updateMsgKind}`} style={{ marginTop: 0 }}>{updateMsg}</div>}
+
+                <div className="settings-group-card">
+                  <div className="settings-group-head">
+                    <div className="settings-group-title">
+                      <span>GitHub Release 升级源</span>
+                    </div>
+                    <span className="badge badge-muted">公开仓库免 Token</span>
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 12 }}>
+                    <label>GitHub 仓库 (owner/repo)</label>
+                    <input
+                      className="glass-input"
+                      style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                      placeholder="ww7argentina-debug/timcontrol"
+                      value={form.githubRepo}
+                      onChange={(e) => setForm({ ...form, githubRepo: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>GitHub Token（可选，仅私有仓库必填）</label>
+                    <div className="secret-input-row">
+                      <input
+                        className="glass-input"
+                        style={{ flex: 1 }}
+                        type={showGhToken ? 'text' : 'password'}
+                        placeholder="ghp_...（公开仓库留空即可）"
+                        value={form.githubToken}
+                        onChange={(e) => setForm({ ...form, githubToken: e.target.value })}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setShowGhToken((v) => !v)}
+                      >
+                        {showGhToken ? <EyeOff size={13} /> : <Eye size={13} />}
+                        {showGhToken ? '隐藏' : '显示'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
             )}
           </div>
-          {updateMsg && (
-            <div style={{ fontSize: 11, color: '#60a5fa', marginTop: 6 }}>{updateMsg}</div>
-          )}
-        </div>
 
-        <div className="modal-footer">
-          <button className="btn" onClick={onClose}>取消</button>
-          <button
-            className="btn btn-primary"
-            onClick={() => {
-              onSave(form);
-              onClose();
-            }}
-          >
-            保存配置
-          </button>
-        </div>
+          <footer className="settings-pane-footer">
+            <span className={`settings-dirty-hint ${isDirty ? 'dirty' : ''}`}>
+              {isDirty ? '● 有尚未保存的更改' : '设置仅保存在本机 Mac，不会上传云端'}
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn" onClick={onClose} disabled={installing}>
+                取消
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={installing}
+                onClick={() => {
+                  onSave(form);
+                  onClose();
+                }}
+              >
+                保存配置
+              </button>
+            </div>
+          </footer>
+        </section>
       </div>
     </div>
   );
@@ -181,12 +526,21 @@ interface AddManualModalProps {
 }
 
 export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }) => {
-  const [name, setName] = useState('本机测试 Win');
+  const [name, setName] = useState('家庭主机');
   const [group, setGroup] = useState('Home LAN');
-  const [host, setHost] = useState('127.0.0.1');
+  const [host, setHost] = useState('');
   const [port, setPort] = useState(17890);
   const [os, setOs] = useState('windows');
   const [accessSecret, setAccessSecret] = useState('');
+  const [showSec, setShowSec] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const submit = () => {
     if (!host.trim()) return;
@@ -204,56 +558,102 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-title">
-          <span>手动添加直连主机</span>
+      <div className="modal-card" style={{ width: 476 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-title" style={{ marginBottom: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <span className="settings-nav-icon blue">
+              <Plus size={14} />
+            </span>
+            <span>手动添加直连主机</span>
+          </div>
           <button className="btn btn-icon" onClick={onClose}>
             <X size={14} />
           </button>
         </div>
-
-        <div className="field">
-          <label>设备备注名称</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 Unraid-Win11-VM / 海外VPS" />
+        <div className="settings-pane-sub" style={{ marginBottom: 16 }}>
+          通过固定局域网 IP、IPv6 或域名直接连接已安装被控端的设备
         </div>
 
-        <div className="field">
-          <label>分组</label>
-          <input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Unraid VM / Home LAN / Overseas VPS" />
-        </div>
-
-        <div style={{ display: 'flex', gap: 10 }}>
-          <div className="field" style={{ flex: 2 }}>
-            <label>IP 地址或域名</label>
-            <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.1.50 或 VPS 公网 IP" />
+        <div className="settings-group-card" style={{ marginBottom: 12 }}>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <div className="field" style={{ flex: 1 }}>
+              <label>设备备注名称</label>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 Unraid-Win11 / 海外VPS" />
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>设备分组</label>
+              <input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Home LAN / Unraid VM" />
+            </div>
           </div>
-          <div className="field" style={{ flex: 1 }}>
-            <label>端口</label>
-            <input type="number" value={port} onChange={(e) => setPort(Number(e.target.value))} />
+
+          <div style={{ display: 'flex', gap: 10 }}>
+            <div className="field" style={{ flex: 2, marginBottom: 0 }}>
+              <label>IP 地址或域名</label>
+              <input
+                autoFocus
+                style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="例如 192.168.8.110 或域名"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') submit();
+                }}
+              />
+            </div>
+            <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+              <label>端口</label>
+              <input type="number" value={port} onChange={(e) => setPort(Number(e.target.value))} />
+            </div>
           </div>
         </div>
 
         <div className="field">
           <label>目标系统</label>
-          <select value={os} onChange={(e) => setOs(e.target.value)}>
-            <option value="windows">Windows</option>
-            <option value="linux">Ubuntu / Linux</option>
-          </select>
+          <div className="option-card-grid compact">
+            <button
+              type="button"
+              className={`option-card compact ${os === 'windows' ? 'selected' : ''}`}
+              onClick={() => setOs('windows')}
+            >
+              <Monitor size={15} color="#60a5fa" />
+              <span>Windows</span>
+            </button>
+            <button
+              type="button"
+              className={`option-card compact ${os === 'linux' ? 'selected' : ''}`}
+              onClick={() => setOs('linux')}
+            >
+              <Server size={15} color="#fb923c" />
+              <span>Ubuntu / Linux</span>
+            </button>
+          </div>
         </div>
 
-        <div className="field">
-          <label>独立访问密钥（留空则使用全局默认 E2EE 密钥）</label>
-          <input
-            type="password"
-            value={accessSecret}
-            onChange={(e) => setAccessSecret(e.target.value)}
-            placeholder="可选：若该主机使用了不同的 access_secret"
-          />
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label>独立访问密钥（可选，留空使用全局默认密钥）</label>
+          <div className="secret-input-row">
+            <input
+              style={{ flex: 1 }}
+              type={showSec ? 'text' : 'password'}
+              value={accessSecret}
+              onChange={(e) => setAccessSecret(e.target.value)}
+              placeholder="若该主机使用了不同的 access_secret 可在此填写"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') submit();
+              }}
+            />
+            <button type="button" className="btn btn-sm" onClick={() => setShowSec((v) => !v)}>
+              {showSec ? <EyeOff size={13} /> : <Eye size={13} />}
+              {showSec ? '隐藏' : '显示'}
+            </button>
+          </div>
         </div>
 
         <div className="modal-footer">
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" onClick={submit}>添加并保存</button>
+          <button className="btn btn-primary" disabled={!host.trim()} onClick={submit}>
+            添加并保存
+          </button>
         </div>
       </div>
     </div>

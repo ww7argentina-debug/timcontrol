@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { RouteMode } from '../types';
+import { SettingsTab } from './Modals';
 
 interface SidebarProps {
   isMac: boolean;
@@ -28,7 +29,7 @@ interface SidebarProps {
   scanningLan: boolean;
   scanHint?: string;
   onScanLan: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onOpenAddManual: () => void;
   onConnect: (device: DeviceInfo, mode: RouteMode) => void;
   onEditSecret: (device: DeviceInfo) => void;
@@ -99,7 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
           <span>TIM control</span>
         </div>
-        <button className="btn btn-icon no-drag" title="中继与安全设置" onClick={onOpenSettings}>
+        <button className="btn btn-icon no-drag" title="偏好设置（密钥、键位与软件更新）" onClick={() => onOpenSettings('security')}>
           <Settings size={15} />
         </button>
       </div>
@@ -109,7 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className={`dot ${relayConnected ? 'online' : 'warn'}`} />
           <span>{relayStatusText}</span>
         </div>
-        <button className="btn btn-sm" onClick={onOpenSettings}>
+        <button className="btn btn-sm" onClick={() => onOpenSettings('relay')}>
           配置
         </button>
       </div>
