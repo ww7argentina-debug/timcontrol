@@ -5,7 +5,6 @@ import {
   ClipboardCopy,
   FolderOpen,
   Globe,
-  KeyRound,
   Lock,
   Maximize2,
   Minimize2,
@@ -18,6 +17,7 @@ import {
   Terminal as TerminalIcon,
   Upload,
   Wifi,
+  X,
 } from 'lucide-react';
 import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
@@ -59,10 +59,10 @@ const PRESETS: Record<
   QualityPreset,
   { label: string; quality: number; max_fps: number; maxWidth: number; bitrate_kbps: number }
 > = {
-  'lan-fast': { label: '极速高清 (局域网推荐)', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
-  'lan-4k': { label: '原生 4K 超清', quality: 82, max_fps: 60, maxWidth: 0, bitrate_kbps: 10000 },
-  smooth: { label: '电竞流畅 (1080p 60帧)', quality: 66, max_fps: 60, maxWidth: 1920, bitrate_kbps: 3500 },
-  travel: { label: '外出省流 (中继)', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
+  'lan-fast': { label: '极速 2K', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
+  'lan-4k': { label: '原生 4K', quality: 82, max_fps: 60, maxWidth: 0, bitrate_kbps: 10000 },
+  smooth: { label: '流畅 1080p', quality: 66, max_fps: 60, maxWidth: 1920, bitrate_kbps: 3500 },
+  travel: { label: '省流中继', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
 };
 
 export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
@@ -89,8 +89,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const [domFullscreen, setDomFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
-  const [upgradeBanner, setUpgradeBanner] = useState('');
   const [upgradingAgent, setUpgradingAgent] = useState(false);
+  const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [fsHover, setFsHover] = useState(false);
   const [fsFocusWithin, setFsFocusWithin] = useState(false);
   const [dragOverDesktop, setDragOverDesktop] = useState(false);
@@ -329,15 +329,24 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (resp.op === 'upgrade') {
             setUpgradingAgent(false);
             if (resp.ok) {
-              setUpgradeBanner(
-                resp.restarting
-                  ? `${resp.message || '升级成功'}，被控端正在自动重启服务并重连...`
-                  : resp.message || '当前已是最新版本'
+              showTimedDropToast(
+                {
+                  kind: 'done',
+                  title: resp.restarting ? '远程升级成功，被控端正在自动重启...' : '被控端已是最新版本',
+                  detail: resp.message || (resp.version ? `版本 v${resp.version}` : undefined),
+                },
+                6500
               );
             } else {
-              setUpgradeBanner(`远程升级失败: ${resp.error || '未知错误'}`);
+              showTimedDropToast(
+                {
+                  kind: 'error',
+                  title: '远程升级被控端失败',
+                  detail: resp.error || '未知错误',
+                },
+                7000
+              );
             }
-            window.setTimeout(() => setUpgradeBanner(''), 8000);
           }
         },
         onLatency: (ms) => setLatency(ms),
@@ -400,6 +409,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       onConnectionChange?.(devId, false, null);
     };
   }, [status, onConnectionChange, rotateRemoteSecret]);
+
+  useEffect(() => {
+    setKeymapMode(settings.macKeymapMode);
+  }, [settings.macKeymapMode]);
 
   useEffect(() => {
     if (!isFloatingFs) {
@@ -569,12 +582,63 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     });
   };
 
+  const refocusDesktop = () => {
+    if (tab.activeView === 'desktop') {
+      window.setTimeout(() => {
+        imeInputRef.current?.focus({ preventScroll: true });
+      }, 20);
+    }
+  };
+
   const handlePushClipboard = async () => {
     const kind = await syncLocalClipboardToRemote(true);
-    if (kind !== 'none') {
-      setUpgradeBanner(kind === 'image' ? '已将 Mac 剪贴板截图同步到远程电脑，按 ⌘V / Ctrl+V 即可粘贴！' : '已将 Mac 剪贴板文字同步到远程电脑');
-      window.setTimeout(() => setUpgradeBanner(''), 3000);
+    refocusDesktop();
+    if (kind === 'image') {
+      showTimedDropToast(
+        {
+          kind: 'done',
+          title: '已同步 Mac 截图到远程剪贴板',
+          detail: '在远程桌面按 ⌘V / Ctrl+V 即可直接粘贴图片',
+        },
+        3200
+      );
+    } else if (kind === 'text') {
+      showTimedDropToast(
+        {
+          kind: 'done',
+          title: '已同步 Mac 文字到远程剪贴板',
+          detail: '按 ⌘V / Ctrl+V 即可粘贴',
+        },
+        2600
+      );
+    } else {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          title: 'Mac 剪贴板当前为空',
+          detail: '请先在 Mac 复制文字或截图后再同步',
+        },
+        2600
+      );
     }
+  };
+
+  const handleConfirmUpgrade = () => {
+    setShowUpgradeConfirm(false);
+    if (!sessionRef.current) return;
+    setUpgradingAgent(true);
+    showTimedDropToast(
+      {
+        kind: 'uploading',
+        title: `正在远程升级「${tab.device.name}」被控端...`,
+        detail: '正在从 GitHub Releases 拉取最新版并替换系统服务',
+      },
+      0
+    );
+    sessionRef.current.requestAgentUpgrade(
+      settings.githubRepo || 'ww7argentina-debug/timcontrol',
+      settings.githubToken || ''
+    );
   };
 
   const toggleFullscreen = () => {
@@ -804,7 +868,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const isWinlogon = hostInfo?.desktop_status?.toLowerCase().includes('winlogon');
-  const fsBarOpen = !isFloatingFs || fullscreenBarPinned || fsHover || fsFocusWithin || Boolean(upgradeBanner);
+  const fsBarOpen = !isFloatingFs || fullscreenBarPinned || fsHover || fsFocusWithin;
+  const transportShort =
+    transport === 'LAN'
+      ? 'LAN'
+      : transport === 'IPv6'
+      ? 'IPv6'
+      : transport === 'P2P'
+      ? 'P2P'
+      : '中继';
 
   return (
     <div
@@ -847,7 +919,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       >
         <div className="toolbar-group no-drag">
           <button
-            className={`btn btn-sm ${sidebarHidden ? 'btn-primary' : ''}`}
+            className={`btn btn-sm btn-toolbar-icon ${sidebarHidden ? 'btn-primary' : ''}`}
             title={sidebarHidden ? '展开左侧设备列表' : '收起左侧设备列表（更大画面）'}
             onClick={onToggleSidebar}
           >
@@ -862,55 +934,55 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           <div className="seg-control">
             <button
               className={`seg-btn ${tab.activeView === 'desktop' ? 'active' : ''}`}
+              title="远程桌面"
               onClick={() => onChangeView('desktop')}
             >
-              <Monitor size={13} />
-              远程桌面
+              <Monitor size={12} />
+              桌面
             </button>
             <button
               className={`seg-btn ${tab.activeView === 'terminal' ? 'active' : ''}`}
+              title="管理员终端 (SYSTEM / root)"
               onClick={() => onChangeView('terminal')}
             >
-              <TerminalIcon size={13} />
-              管理员终端
+              <TerminalIcon size={12} />
+              终端
             </button>
             <button
               className={`seg-btn ${tab.activeView === 'files' ? 'active' : ''}`}
+              title="全盘文件管理器"
               onClick={() => onChangeView('files')}
             >
-              <FolderOpen size={13} />
-              全盘文件
+              <FolderOpen size={12} />
+              文件
             </button>
           </div>
 
           {transport && (
-            <span className={`badge ${transport === 'Relay' ? 'badge-blue' : 'badge-green'}`}>
+            <span
+              className={`badge ${transport === 'Relay' ? 'badge-blue' : 'badge-green'}`}
+              title={`${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : '海外 VPS 加密中继'}${latency !== null ? ` · 往返延迟 ${latency}ms` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+            >
               {transport === 'LAN' ? <Wifi size={11} /> : <Globe size={11} />}
-              {transport === 'LAN'
-                ? 'LAN 直连'
-                : transport === 'IPv6'
-                ? 'IPv6 直连'
-                : transport === 'P2P'
-                ? 'P2P 直连'
-                : 'VPS 中继'}
-              {latency !== null ? ` · ${latency}ms` : ''}
+              {transportShort}
+              {latency !== null ? ` ${latency}ms` : ''}
+              {tab.activeView === 'desktop' && status === 'connected' ? ` · ${fpsCount}fps` : ''}
             </span>
           )}
 
           {hostInfo && (
-            <span className={`badge ${hostInfo.privileged ? 'badge-purple' : 'badge-amber'}`}>
+            <span
+              className={`badge ${hostInfo.privileged ? 'badge-purple' : 'badge-amber'}`}
+              title={`被控端权限：${hostInfo.privilege_label}（Agent v${hostInfo.agent_version}）`}
+            >
               {hostInfo.privilege_label}
             </span>
-          )}
-
-          {tab.activeView === 'desktop' && status === 'connected' && (
-            <span className="badge badge-muted">{fpsCount} FPS</span>
           )}
 
           {isWinlogon && (
             <span className="badge badge-amber" title="当前处于 Windows 安全桌面（UAC/锁屏）">
               <ShieldAlert size={11} />
-              安全桌面 (UAC/锁屏)
+              安全桌面
             </span>
           )}
         </div>
@@ -922,12 +994,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 <select
                   className="select-sm"
                   value={displayIdx}
-                  onChange={(e) => setDisplayIdx(Number(e.target.value))}
+                  onChange={(e) => {
+                    setDisplayIdx(Number(e.target.value));
+                    e.currentTarget.blur();
+                    refocusDesktop();
+                  }}
                   title="切换显示器"
                 >
                   {hostInfo.displays.map((d) => (
                     <option key={d.index} value={d.index}>
-                      显示器 {d.index + 1} ({d.width}x{d.height})
+                      屏{d.index + 1} ({d.width}×{d.height})
                     </option>
                   ))}
                 </select>
@@ -939,8 +1015,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 onChange={(e) => {
                   userPickedPresetRef.current = true;
                   setPreset(e.target.value as QualityPreset);
+                  e.currentTarget.blur();
+                  refocusDesktop();
                 }}
-                title="画质与帧率策略"
+                title="画质与帧率策略（局域网推荐极速 2K 或原生 4K）"
               >
                 {Object.entries(PRESETS).map(([k, v]) => (
                   <option key={k} value={k}>
@@ -952,49 +1030,76 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               {hostInfo?.h264_available && WebCodecsH264Decoder.isSupported() && (
                 <button
                   className={`btn btn-sm ${preferH264 ? 'btn-primary' : ''}`}
-                  title={`切换视频编码：H.264 硬解 (${hostInfo.h264_encoder}) 省流流畅 vs 脏矩形分块高清`}
-                  onClick={() => setPreferH264((v) => !v)}
+                  title={`切换视频编码：H.264 硬解 (${hostInfo.h264_encoder}) vs 脏矩形分块高清`}
+                  onClick={() => {
+                    setPreferH264((v) => !v);
+                    refocusDesktop();
+                  }}
                 >
-                  {preferH264 ? 'H.264 硬解' : '分块高清'}
+                  {preferH264 ? 'H.264' : '分块'}
                 </button>
               )}
 
               <button
                 className={`btn btn-sm ${keymapMode === 'cmd-to-ctrl' ? 'btn-primary' : ''}`}
-                title="切换 Mac Command 键映射到 Ctrl 还是 Win/Super"
-                onClick={() => setKeymapMode((m) => (m === 'cmd-to-ctrl' ? 'raw' : 'cmd-to-ctrl'))}
+                title="切换 Mac Command 键映射到 Ctrl（复制粘贴更顺手）还是 Win/Super"
+                onClick={() => {
+                  const next = keymapMode === 'cmd-to-ctrl' ? 'raw' : 'cmd-to-ctrl';
+                  setKeymapMode(next);
+                  refocusDesktop();
+                  showTimedDropToast(
+                    {
+                      kind: 'done',
+                      title: next === 'cmd-to-ctrl' ? '键位模式：⌘ → Ctrl' : '键位模式：⌘ → Win（原样映射）',
+                    },
+                    1800
+                  );
+                }}
               >
-                <KeyRound size={12} />
                 {keymapMode === 'cmd-to-ctrl' ? '⌘→Ctrl' : '⌘→Win'}
               </button>
 
+              <span className="toolbar-sep" />
+
               <button
                 className="btn btn-sm"
-                title="发送系统级 Ctrl+Alt+Del（需 Windows SYSTEM 服务权限）"
-                onClick={() => sessionRef.current?.sendInput({ kind: 'action', action: 'ctrl_alt_del' })}
+                title="发送系统级 Ctrl+Alt+Del（由 Windows LocalSystem 服务直接下发 SAS）"
+                disabled={status !== 'connected'}
+                onClick={() => {
+                  sessionRef.current?.sendInput({ kind: 'action', action: 'ctrl_alt_del' });
+                  refocusDesktop();
+                  showTimedDropToast({ kind: 'done', title: '已发送系统级 Ctrl+Alt+Del' }, 2000);
+                }}
               >
                 Ctrl+Alt+Del
               </button>
 
               <button
-                className="btn btn-sm"
-                title="锁定远程电脑屏幕"
-                onClick={() => sessionRef.current?.sendInput({ kind: 'action', action: 'lock_screen' })}
+                className="btn btn-sm btn-toolbar-icon"
+                title="立即锁定远程电脑屏幕"
+                disabled={status !== 'connected'}
+                onClick={() => {
+                  sessionRef.current?.sendInput({ kind: 'action', action: 'lock_screen' });
+                  showTimedDropToast({ kind: 'done', title: '已发送锁定远程屏幕指令' }, 2200);
+                }}
               >
                 <Lock size={12} />
               </button>
 
               <button
-                className="btn btn-sm"
-                title="把 Mac 剪贴板发送到远程电脑"
+                className="btn btn-sm btn-toolbar-icon"
+                title="立即把 Mac 剪贴板（文字或截图）同步到远程电脑"
+                disabled={status !== 'connected'}
                 onClick={() => void handlePushClipboard()}
               >
                 <ClipboardCopy size={12} />
               </button>
 
+              <span className="toolbar-sep" />
+
               {fullscreen && (
                 <button
-                  className={`btn btn-sm ${fullscreenBarPinned ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm btn-toolbar-icon ${fullscreenBarPinned ? 'btn-primary' : ''}`}
                   onClick={onToggleFullscreenPin}
                   title={fullscreenBarPinned ? '取消固定顶部工具栏（自动收起享受沉浸全屏）' : '固定顶部工具栏'}
                 >
@@ -1002,7 +1107,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 </button>
               )}
 
-              <button className="btn btn-sm" onClick={toggleFullscreen} title={fullscreen ? '退出全屏' : '切换沉浸全屏'}>
+              <button
+                className="btn btn-sm btn-toolbar-icon"
+                onClick={toggleFullscreen}
+                title={fullscreen ? '退出全屏' : '切换沉浸全屏'}
+              >
                 {fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
               </button>
             </>
@@ -1010,46 +1119,57 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
           <button
             className="btn btn-sm"
-            title="远程一键升级这台被控机上的 TimControl Agent（从 GitHub Releases 拉取最新版并自动重启服务）"
+            title={`远程一键升级这台被控机（当前 Agent v${hostInfo?.agent_version || '未知'}）`}
             disabled={status !== 'connected' || upgradingAgent}
-            onClick={() => {
-              if (!sessionRef.current) return;
-              if (!window.confirm(`确定从 GitHub (${settings.githubRepo || 'ww7argentina-debug/timcontrol'}) 远程一键升级「${tab.device.name}」的被控端吗？`)) {
-                return;
-              }
-              setUpgradingAgent(true);
-              setUpgradeBanner('正在下发加密远程升级指令，请稍候...');
-              sessionRef.current.requestAgentUpgrade(
-                settings.githubRepo || 'ww7argentina-debug/timcontrol',
-                settings.githubToken || ''
-              );
-            }}
+            onClick={() => setShowUpgradeConfirm(true)}
           >
-            <ArrowUpCircle size={12} />
-            {upgradingAgent ? '升级中...' : '升级被控端'}
+            <ArrowUpCircle size={12} className={upgradingAgent ? 'spin' : ''} />
+            {upgradingAgent ? '升级中' : '升级'}
           </button>
 
           <button
-            className="btn btn-sm"
-            title="强制重新探测线路并重连"
-            onClick={() => sessionRef.current?.reconnectNow()}
+            className="btn btn-sm btn-toolbar-icon"
+            title="强制重新探测最佳线路并重连"
+            onClick={() => {
+              sessionRef.current?.reconnectNow();
+              showTimedDropToast({ kind: 'uploading', title: '正在重新探测线路并重连...' }, 2500);
+            }}
           >
             <RefreshCw size={12} />
           </button>
         </div>
       </div>
 
-      {upgradeBanner && (
-        <div
-          style={{
-            padding: '7px 14px',
-            background: 'rgba(59, 130, 246, 0.16)',
-            borderBottom: '1px solid var(--border)',
-            color: '#93c5fd',
-            fontSize: 12,
-          }}
-        >
-          {upgradeBanner}
+      {showUpgradeConfirm && (
+        <div className="modal-backdrop" onClick={() => setShowUpgradeConfirm(false)}>
+          <div className="modal-card" style={{ width: 410 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-title" style={{ marginBottom: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <span className="settings-nav-icon green">
+                  <ArrowUpCircle size={14} />
+                </span>
+                <span>远程升级被控端</span>
+              </div>
+              <button className="btn btn-icon" onClick={() => setShowUpgradeConfirm(false)}>
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              确定从 GitHub（<code style={{ color: '#93c5fd' }}>{settings.githubRepo || 'ww7argentina-debug/timcontrol'}</code>）远程升级主机 <strong style={{ color: 'var(--text-primary)' }}>{tab.device.name}</strong> 的被控端服务吗？
+              {hostInfo?.agent_version && (
+                <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+                  当前被控端版本：v{hostInfo.agent_version} · 升级完成后服务将自动重启并在数秒内无缝重连。
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button className="btn" onClick={() => setShowUpgradeConfirm(false)}>取消</button>
+              <button className="btn btn-primary" onClick={handleConfirmUpgrade}>
+                <ArrowUpCircle size={13} />
+                立即远程升级
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1125,29 +1245,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           </div>
         )}
 
-        {dropToast && (
-          <div className={`drop-toast ${dropToast.kind}`}>
-            <div className="drop-toast-row">
-              {dropToast.kind === 'uploading' ? (
-                <RefreshCw size={14} className="spin" color="#60a5fa" />
-              ) : dropToast.kind === 'done' ? (
-                <CheckCircle2 size={14} color="#34d399" />
-              ) : (
-                <ShieldAlert size={14} color="#f87171" />
-              )}
-              <div className="drop-toast-text">
-                <div className="drop-toast-title">{dropToast.title}</div>
-                {dropToast.detail && <div className="drop-toast-detail">{dropToast.detail}</div>}
-              </div>
-            </div>
-            {dropToast.kind === 'uploading' && typeof dropToast.pct === 'number' && (
-              <div className="drop-toast-bar">
-                <div className="drop-toast-bar-fill" style={{ width: `${dropToast.pct}%` }} />
-              </div>
-            )}
-          </div>
-        )}
-
         {status !== 'connected' && (
           <div className="status-overlay">
             <div style={{ fontSize: 16, fontWeight: 600 }}>
@@ -1180,6 +1277,29 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         remoteOS={hostInfo?.os || tab.device.os}
         registerFileListener={registerFileListener}
       />
+
+      {dropToast && (
+        <div className={`drop-toast ${dropToast.kind}`}>
+          <div className="drop-toast-row">
+            {dropToast.kind === 'uploading' ? (
+              <RefreshCw size={14} className="spin" color="#60a5fa" />
+            ) : dropToast.kind === 'done' ? (
+              <CheckCircle2 size={14} color="#34d399" />
+            ) : (
+              <ShieldAlert size={14} color="#f87171" />
+            )}
+            <div className="drop-toast-text">
+              <div className="drop-toast-title">{dropToast.title}</div>
+              {dropToast.detail && <div className="drop-toast-detail">{dropToast.detail}</div>}
+            </div>
+          </div>
+          {dropToast.kind === 'uploading' && typeof dropToast.pct === 'number' && (
+            <div className="drop-toast-bar">
+              <div className="drop-toast-bar-fill" style={{ width: `${dropToast.pct}%` }} />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

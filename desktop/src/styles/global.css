@@ -411,8 +411,9 @@ html, body, #root {
 }
 
 .session-toolbar {
-  min-height: 46px;
-  padding: 6px 12px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 10px;
   background: rgba(19, 27, 44, 0.92);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -420,12 +421,18 @@ html, body, #root {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   flex-shrink: 0;
   position: relative;
   z-index: 50;
   -webkit-app-region: no-drag;
+}
+
+.session-toolbar::-webkit-scrollbar {
+  display: none;
 }
 
 .fs-top-hotspot {
@@ -505,30 +512,46 @@ input {
 .toolbar-group {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(148, 163, 184, 0.2);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.btn-toolbar-icon {
+  padding: 4px 7px;
+  min-width: 28px;
 }
 
 .seg-control {
   display: inline-flex;
   background: var(--bg-app);
-  padding: 3px;
+  padding: 2px;
   border-radius: 8px;
   border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .seg-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
+  gap: 4px;
+  padding: 4px 9px;
   border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
 }
 .seg-btn.active {
   background: var(--accent);

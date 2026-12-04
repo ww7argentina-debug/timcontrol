@@ -39,6 +39,11 @@ func main() {
 		return
 	}
 
+	// Clean up any leftover .old binary from a previous Windows in-place self-upgrade
+	if selfExe, err := os.Executable(); err == nil {
+		_ = os.Remove(selfExe + ".old")
+	}
+
 	if *workerMode {
 		if err := runDesktopWorker(*workerAddr, *workerToken); err != nil {
 			log.Fatalf("desktop worker error: %v", err)

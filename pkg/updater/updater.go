@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -216,26 +215,10 @@ func replaceBinary(exePath, tmpPath string) error {
 	return os.Rename(tmpPath, exePath)
 }
 
-// RestartServiceNow synchronously triggers an OS service restart (used by CLI `upgrade`).
-func RestartServiceNow(component string) error {
-	if runtime.GOOS == "windows" {
-		svcName := "TimControlAgent"
-		if component == "relay" {
-			svcName = "TimControlRelay"
-		}
-		return exec.Command("cmd.exe", "/C", fmt.Sprintf("net stop %s & timeout /t 2 /nobreak >nul & net start %s", svcName, svcName)).Run()
-	}
-	unit := "timcontrol-agent"
-	if component == "relay" {
-		unit = "timcontrol-relay"
-	}
-	return exec.Command("systemctl", "restart", unit).Run()
-}
-
 // ScheduleServiceRestart restarts the OS service asynchronously so remote upgrade responses can flush first.
 func ScheduleServiceRestart(component string) {
 	go func() {
-		time.Sleep(1200 * time.Millisecond)
+		time.Sleep(800 * time.Millisecond)
 		_ = RestartServiceNow(component)
 	}()
 }

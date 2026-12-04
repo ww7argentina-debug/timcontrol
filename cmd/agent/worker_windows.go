@@ -18,6 +18,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/timcontrol/timcontrol/internal/input"
 	"github.com/timcontrol/timcontrol/internal/session"
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/protocol"
@@ -354,6 +355,16 @@ func (b *SessionWorkerBackend) CaptureFrame(displayIdx int, quality int, scale f
 }
 
 func (b *SessionWorkerBackend) InjectInput(ev protocol.InputEvent, displayIdx int) error {
+	// System-level actions run directly inside the Session 0 LocalSystem Service process
+	// where SeTcbPrivilege is guaranteed for SendSAS(FALSE) and WTSQueryUserToken(LockWorkStation)!
+	if ev.Kind == "action" {
+		switch ev.Action {
+		case "ctrl_alt_del":
+			return input.SendCtrlAltDel()
+		case "lock_screen":
+			return input.LockActiveWorkStation()
+		}
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"event":       ev,
 		"display_idx": displayIdx,

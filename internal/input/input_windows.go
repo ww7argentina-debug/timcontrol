@@ -218,11 +218,9 @@ func (w *winInjector) execOnThread(ev protocol.InputEvent, disp protocol.Display
 	case "action":
 		switch ev.Action {
 		case "ctrl_alt_del":
-			if procSendSAS.Find() == nil {
-				_, _, _ = procSendSAS.Call(0) // AsUser = FALSE (requires LocalSystem + SoftwareSASGeneration)
-			}
+			_ = SendCtrlAltDel()
 		case "lock_screen":
-			_, _, _ = procLockWorkStation.Call()
+			_ = LockActiveWorkStation()
 		case "task_manager":
 			sendKeyInput(0xA2, false, false) // LCtrl
 			sendKeyInput(0xA0, false, false) // LShift
