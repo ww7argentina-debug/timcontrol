@@ -23,6 +23,8 @@ import (
 var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
+	gdiplus  = windows.NewLazySystemDLL("gdiplus.dll")
+	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
 	shell32  = windows.NewLazySystemDLL("shell32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
@@ -32,57 +34,125 @@ var (
 	procGetMessageW          = user32.NewProc("GetMessageW")
 	procTranslateMessage     = user32.NewProc("TranslateMessage")
 	procDispatchMessageW     = user32.NewProc("DispatchMessageW")
+	procIsDialogMessageW     = user32.NewProc("IsDialogMessageW")
 	procPostQuitMessage      = user32.NewProc("PostQuitMessage")
 	procShowWindow           = user32.NewProc("ShowWindow")
 	procUpdateWindow         = user32.NewProc("UpdateWindow")
 	procSendMessageW         = user32.NewProc("SendMessageW")
+	procPostMessageW         = user32.NewProc("PostMessageW")
 	procGetWindowTextLengthW = user32.NewProc("GetWindowTextLengthW")
 	procGetWindowTextW       = user32.NewProc("GetWindowTextW")
 	procSetWindowTextW       = user32.NewProc("SetWindowTextW")
 	procEnableWindow         = user32.NewProc("EnableWindow")
 	procMessageBoxW          = user32.NewProc("MessageBoxW")
 	procLoadCursorW          = user32.NewProc("LoadCursorW")
+	procSetCursor            = user32.NewProc("SetCursor")
 	procGetSystemMetrics     = user32.NewProc("GetSystemMetrics")
 	procSetProcessDPIAware   = user32.NewProc("SetProcessDPIAware")
 	procGetDpiForSystem      = user32.NewProc("GetDpiForSystem")
 	procGetDC                = user32.NewProc("GetDC")
 	procReleaseDC            = user32.NewProc("ReleaseDC")
-	procAdjustWindowRectEx   = user32.NewProc("AdjustWindowRectEx")
-	procCreateFontW          = gdi32.NewProc("CreateFontW")
-	procGetDeviceCaps        = gdi32.NewProc("GetDeviceCaps")
-	procSetBkMode            = gdi32.NewProc("SetBkMode")
-	procGetStockObject       = gdi32.NewProc("GetStockObject")
-	procGetModuleHandleW     = kernel32.NewProc("GetModuleHandleW")
-	procShellExecuteW        = shell32.NewProc("ShellExecuteW")
+	procBeginPaint           = user32.NewProc("BeginPaint")
+	procEndPaint             = user32.NewProc("EndPaint")
+	procInvalidateRect       = user32.NewProc("InvalidateRect")
+	procGetClientRect        = user32.NewProc("GetClientRect")
+	procDrawTextW            = user32.NewProc("DrawTextW")
+	procReleaseCapture       = user32.NewProc("ReleaseCapture")
+	procTrackMouseEvent      = user32.NewProc("TrackMouseEvent")
+	procGetFocus             = user32.NewProc("GetFocus")
+	procDestroyWindow        = user32.NewProc("DestroyWindow")
+	procOpenClipboard        = user32.NewProc("OpenClipboard")
+	procCloseClipboard       = user32.NewProc("CloseClipboard")
+	procEmptyClipboard       = user32.NewProc("EmptyClipboard")
+	procSetClipboardData     = user32.NewProc("SetClipboardData")
+
+	procCreateFontW             = gdi32.NewProc("CreateFontW")
+	procGetDeviceCaps           = gdi32.NewProc("GetDeviceCaps")
+	procSetBkMode               = gdi32.NewProc("SetBkMode")
+	procSetBkColor              = gdi32.NewProc("SetBkColor")
+	procSetTextColor            = gdi32.NewProc("SetTextColor")
+	procCreateSolidBrush        = gdi32.NewProc("CreateSolidBrush")
+	procCreateCompatibleDC      = gdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBitmap  = gdi32.NewProc("CreateCompatibleBitmap")
+	procSelectObject            = gdi32.NewProc("SelectObject")
+	procDeleteObject            = gdi32.NewProc("DeleteObject")
+	procDeleteDC                = gdi32.NewProc("DeleteDC")
+	procBitBlt                  = gdi32.NewProc("BitBlt")
+
+	procGdiplusStartup      = gdiplus.NewProc("GdiplusStartup")
+	procGdiplusShutdown     = gdiplus.NewProc("GdiplusShutdown")
+	procGdipCreateFromHDC   = gdiplus.NewProc("GdipCreateFromHDC")
+	procGdipDeleteGraphics  = gdiplus.NewProc("GdipDeleteGraphics")
+	procGdipSetSmoothing    = gdiplus.NewProc("GdipSetSmoothingMode")
+	procGdipCreateSolidFill = gdiplus.NewProc("GdipCreateSolidFill")
+	procGdipDeleteBrush     = gdiplus.NewProc("GdipDeleteBrush")
+	procGdipFillRectangleI  = gdiplus.NewProc("GdipFillRectangleI")
+	procGdipFillEllipseI    = gdiplus.NewProc("GdipFillEllipseI")
+	procGdipFillPolygonI    = gdiplus.NewProc("GdipFillPolygonI")
+
+	procDwmSetWindowAttribute       = dwmapi.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClientArea = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
+
+	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock       = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
+	procShellExecuteW    = shell32.NewProc("ShellExecuteW")
 )
 
 const (
-	wsOverlapped  = 0x00000000
-	wsCaption     = 0x00C00000
-	wsSysMenu     = 0x00080000
-	wsMinimizeBox = 0x00020000
-	wsVisible     = 0x10000000
-	wsChild       = 0x40000000
-	wsTabStop     = 0x00010000
-	wsBorder      = 0x00800000
-	wsExClientEdge = 0x00000200
+	wsPopup        = 0x80000000
+	wsSysMenu      = 0x00080000
+	wsMinimizeBox  = 0x00020000
+	wsVisible      = 0x10000000
+	wsClipChildren = 0x02000000
+	wsChild        = 0x40000000
+	wsTabStop      = 0x00010000
 
 	esAutoHScroll = 0x0080
-	bsPushButton  = 0x00000000
-	bsDefPushBtn  = 0x00000001
 
-	wmCreate        = 0x0001
 	wmDestroy       = 0x0002
-	wmCommand       = 0x0111
+	wmPaint         = 0x000F
+	wmEraseBkgnd    = 0x0014
+	wmSetCursor     = 0x0020
 	wmSetFont       = 0x0030
-	wmCtlColorStatic = 0x0138
+	wmNCLButtonDown = 0x00A1
+	wmCommand       = 0x0111
+	wmCtlColorEdit  = 0x0133
+	wmMouseMove     = 0x0200
+	wmLButtonDown   = 0x0201
+	wmLButtonUp     = 0x0202
+	wmMouseLeave    = 0x02A3
+	wmUserRefresh   = 0x0400 + 101
 
-	swShow      = 5
-	colorWindow = 5
-	idcArrow    = 32512
+	enSetFocus  = 0x0100
+	enKillFocus = 0x0200
+
+	htCaption = 2
+
+	swShow     = 5
+	swMinimize = 6
+	idcArrow   = 32512
+	idcHand    = 32649
 	transparent = 1
-	whiteBrush  = 0
+	opaqueMode  = 2
 	logPixelsX  = 88
+	srcCopy     = 0x00CC0020
+	tmeLeave    = 0x00000002
+
+	dtLeft        = 0x00000000
+	dtCenter      = 0x00000001
+	dtRight       = 0x00000002
+	dtVCenter     = 0x00000004
+	dtSingleLine  = 0x00000020
+	dtNoPrefix    = 0x00000800
+	dtEndEllipsis = 0x00008000
+
+	cfUnicodeText = 13
+	gmemMoveable  = 0x0002
+
+	dwmwaWindowCornerPreference = 33
+	dwmwcpRound                 = 2
 
 	mbOK              = 0x00000000
 	mbIconInformation = 0x00000040
@@ -91,10 +161,67 @@ const (
 	mbIconQuestion    = 0x00000020
 	idYes             = 6
 
-	idBtnInstall   = 1001
-	idBtnUpgrade   = 1002
-	idBtnUninstall = 1003
+	winLogicalW = 680
+	winLogicalH = 588
 )
+
+// macOS Dark Palette matching TIM control Mac Client
+const (
+	colBg         = 0xFF0B0F17 // Deep obsidian window canvas
+	colTitlebar   = 0xFF101622 // Subtle elevated macOS titlebar
+	colCard       = 0xFF111827 // Grouped settings card
+	colCardBorder = 0xFF1F2D42 // Crisp hairline border
+	colOuterEdge  = 0xFF243247 // Window frame edge
+	colDivider    = 0xFF1C2738 // Section divider
+	colInputBg    = 0xFF0A0F1A // Recessed input fill
+	colInputEdge  = 0xFF26354C // Input border
+	colFocusRing  = 0xFF3B82F6 // macOS Blue focus ring
+
+	colTrafficRed    = 0xFFFF5F56
+	colTrafficYellow = 0xFFFFBD2E
+	colTrafficGreen  = 0xFF27C93F
+	colTrafficGlyph  = 0xFF4D0000
+
+	colBrandSquircle = 0xFF1F2937
+	colBrandEdge     = 0xFF334155
+
+	colPrimary      = 0xFF2563EB
+	colPrimaryHover = 0xFF3B82F6
+	colPrimaryDown  = 0xFF1D4ED8
+
+	colSecondary      = 0xFF1E293B
+	colSecondaryHover = 0xFF29384F
+	colSecondaryDown  = 0xFF172030
+	colSecondaryEdge  = 0xFF334155
+
+	colDanger      = 0xFF2B141B
+	colDangerHover = 0xFF3D1A24
+	colDangerDown  = 0xFF210E14
+	colDangerEdge  = 0xFF7F1D1D
+
+	colCopyBg      = 0xFF172236
+	colCopyHover   = 0xFF223350
+	colCopyCopied  = 0xFF0F2D22
+	colCopyBorder  = 0xFF2A3E5E
+	colCopyOkEdge  = 0xFF15803D
+
+	colGreenDot   = 0xFF10B981
+	colGreenGlow  = 0x3310B981
+	colAmberDot   = 0xFFF59E0B
+	colAmberGlow  = 0x33F59E0B
+	colPurpleBg   = 0xFF2A1D4D
+	colPurpleEdge = 0xFF5B3FA6
+	colPillBg     = 0xFF0C1526
+	colPillEdge   = 0xFF1E3252
+)
+
+// GDI COLORREF uses 0x00BBGGRR
+func colorRef(argb uint32) uintptr {
+	r := (argb >> 16) & 0xFF
+	g := (argb >> 8) & 0xFF
+	b := argb & 0xFF
+	return uintptr((b << 16) | (g << 8) | r)
+}
 
 type wndClassExW struct {
 	CbSize        uint32
@@ -115,6 +242,26 @@ type point struct{ X, Y int32 }
 
 type winRect struct{ Left, Top, Right, Bottom int32 }
 
+type paintStruct struct {
+	Hdc         uintptr
+	FErase      int32
+	RcPaint     winRect
+	FRestore    int32
+	FIncUpdate  int32
+	RgbReserved [32]byte
+}
+
+type margins struct {
+	Left, Right, Top, Bottom int32
+}
+
+type trackMouseEventStruct struct {
+	CbSize      uint32
+	DwFlags     uint32
+	HwndTrack   uintptr
+	DwHoverTime uint32
+}
+
 type msgStruct struct {
 	Hwnd    uintptr
 	Message uint32
@@ -124,22 +271,94 @@ type msgStruct struct {
 	Pt      point
 }
 
+type gdiplusStartupInput struct {
+	GdiplusVersion           uint32
+	DebugEventCallback       uintptr
+	SuppressBackgroundThread int32
+	SuppressExternalCodecs   int32
+}
+
+type uiBox struct {
+	x, y, w, h int // logical DIP coordinates
+}
+
+func (b uiBox) contains(px, py int) bool {
+	return px >= dip(b.x) && px <= dip(b.x+b.w) && py >= dip(b.y) && py <= dip(b.y+b.h)
+}
+
+const (
+	hitNone = iota
+	hitTrafficClose
+	hitTrafficMin
+	hitTrafficDummy
+	hitCopySecret
+	hitCopyIP
+	hitBtnInstall
+	hitBtnUpgrade
+	hitBtnUninstall
+)
+
+// Logical layout boxes (680 x 588 DIP)
 var (
-	dpiScale      = 1.0
-	hWhiteBrush   uintptr
-	hMainWnd      uintptr
-	hFontNormal   uintptr
-	hFontBold     uintptr
-	hStatusLbl    uintptr
+	boxTrafficArea  = uiBox{14, 10, 74, 24}
+	boxTrafficClose = uiBox{18, 15, 13, 13}
+	boxTrafficMin   = uiBox{39, 15, 13, 13}
+	boxTrafficDummy = uiBox{60, 15, 13, 13}
+
+	boxStatusCard = uiBox{24, 118, 632, 62}
+	boxCopyIP     = uiBox{458, 135, 184, 28}
+
+	boxFormCard   = uiBox{24, 194, 632, 310}
+	boxInputName  = uiBox{42, 232, 286, 36}
+	boxInputGroup = uiBox{352, 232, 286, 36}
+	boxInputSec   = uiBox{42, 304, 498, 36}
+	boxCopySecret = uiBox{548, 304, 90, 36}
+	boxInputRelay = uiBox{42, 386, 596, 36}
+	boxInputRSec  = uiBox{42, 454, 596, 36}
+
+	boxBtnInstall   = uiBox{24, 520, 294, 44}
+	boxBtnUpgrade   = uiBox{332, 520, 160, 44}
+	boxBtnUninstall = uiBox{506, 520, 150, 44}
+)
+
+var (
+	dpiScale       = 1.0
+	gdipToken      uintptr
+	hMainWnd       uintptr
+	hCursorArrow   uintptr
+	hCursorHand    uintptr
+	hBrushBg       uintptr
+	hBrushInput    uintptr
+
+	hFontTitlebar  uintptr
+	hFontBrand     uintptr
+	hFontSub       uintptr
+	hFontLabel     uintptr
+	hFontInput     uintptr
+	hFontBadge     uintptr
+	hFontBtnBold   uintptr
+	hFontBtn       uintptr
+	hFontStatus    uintptr
+
 	hEditName     uintptr
 	hEditGroup    uintptr
 	hEditSecret   uintptr
 	hEditRelayURL uintptr
 	hEditRelaySec uintptr
-	hBtnInstall   uintptr
-	hBtnUpgrade   uintptr
-	hBtnUninstall uintptr
-	busy          bool
+
+	svcRunning   bool
+	svcStatusMsg = "正在检测服务状态..."
+	lanIPText    = "127.0.0.1:17890"
+	busy         bool
+	busyMsg      = ""
+
+	hoverTarget  = hitNone
+	hoverTraffic = false
+	pressTarget  = hitNone
+	trackingLeaf = false
+
+	copiedSecretUntil time.Time
+	copiedIPUntil     time.Time
 )
 
 func dip(px int) int {
@@ -167,6 +386,12 @@ func utf16Ptr(s string) *uint16 {
 	return p
 }
 
+func repaint() {
+	if hMainWnd != 0 {
+		procInvalidateRect.Call(hMainWnd, 0, 0)
+	}
+}
+
 func getControlText(hwnd uintptr) string {
 	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
 	buf := make([]uint16, n+1)
@@ -174,24 +399,51 @@ func getControlText(hwnd uintptr) string {
 	return strings.TrimSpace(windows.UTF16ToString(buf))
 }
 
-func setControlText(hwnd uintptr, s string) {
-	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(s))))
-}
-
-func setBusy(b bool) {
+func setBusy(b bool, msg string) {
 	busy = b
+	busyMsg = msg
 	val := uintptr(1)
 	if b {
 		val = 0
 	}
-	procEnableWindow.Call(hBtnInstall, val)
-	procEnableWindow.Call(hBtnUpgrade, val)
-	procEnableWindow.Call(hBtnUninstall, val)
+	procEnableWindow.Call(hEditName, val)
+	procEnableWindow.Call(hEditGroup, val)
+	procEnableWindow.Call(hEditSecret, val)
+	procEnableWindow.Call(hEditRelayURL, val)
+	procEnableWindow.Call(hEditRelaySec, val)
+	procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
 }
 
 func showMsg(title, body string, flags uintptr) uintptr {
 	r, _, _ := procMessageBoxW.Call(hMainWnd, uintptr(unsafe.Pointer(utf16Ptr(body))), uintptr(unsafe.Pointer(utf16Ptr(title))), flags)
 	return r
+}
+
+func copyToClipboard(text string) {
+	u16, err := windows.UTF16FromString(text)
+	if err != nil || len(u16) == 0 {
+		return
+	}
+	r, _, _ := procOpenClipboard.Call(hMainWnd)
+	if r == 0 {
+		return
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+
+	byteLen := uintptr(len(u16) * 2)
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
+	copy(dst, u16)
+	procGlobalUnlock.Call(hMem)
+	procSetClipboardData.Call(cfUnicodeText, hMem)
 }
 
 func isAdmin() bool {
@@ -225,49 +477,57 @@ func elevateSelf() bool {
 	return r > 32
 }
 
-func serviceStatusText() string {
+func queryServiceState() (bool, string) {
+	// Read-only SCM query works both elevated and non-elevated
+	hSCM, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err == nil {
+		defer windows.CloseServiceHandle(hSCM)
+		hSvc, err := windows.OpenService(hSCM, utf16Ptr("TimControlAgent"), windows.SERVICE_QUERY_STATUS)
+		if err != nil {
+			return false, "尚未安装被控端服务"
+		}
+		defer windows.CloseServiceHandle(hSvc)
+		var st windows.SERVICE_STATUS
+		if err := windows.QueryServiceStatus(hSvc, &st); err != nil {
+			return false, "已安装（状态未知）"
+		}
+		if st.CurrentState == windows.SERVICE_RUNNING {
+			return true, "服务运行中 · 开机自启"
+		}
+		return false, "已安装但未运行"
+	}
+
 	m, err := mgr.Connect()
 	if err != nil {
-		return "状态: 未知"
+		return false, "状态未知"
 	}
 	defer m.Disconnect()
 	s, err := m.OpenService("TimControlAgent")
 	if err != nil {
-		return "未安装"
+		return false, "尚未安装被控端服务"
 	}
 	defer s.Close()
 	st, err := s.Query()
 	if err != nil {
-		return "已安装"
+		return false, "已安装（状态未知）"
 	}
 	if st.State == 4 { // SERVICE_RUNNING
-		return "运行中 (LocalSystem 全权限)"
+		return true, "服务运行中 · 开机自启"
 	}
-	return "已安装但未运行"
+	return false, "已安装但未运行"
 }
 
-func refreshStatusLabel() {
+func refreshStatusState() {
+	running, status := queryServiceState()
 	ips := sysinfo.LocalIPv4s()
-	ipStr := "未知"
+	ipStr := "127.0.0.1"
 	if len(ips) > 0 {
-		ipStr = strings.Join(ips, ", ")
+		ipStr = ips[0]
 	}
-	setControlText(hStatusLbl, fmt.Sprintf("服务状态：%s   |   本机局域网 IP：%s (端口 17890)", serviceStatusText(), ipStr))
-}
-
-func createCtrl(hInst uintptr, cls, text string, style, exStyle uint32, x, y, w, h int, id uintptr, font uintptr) uintptr {
-	hwnd, _, _ := procCreateWindowExW.Call(
-		uintptr(exStyle),
-		uintptr(unsafe.Pointer(utf16Ptr(cls))),
-		uintptr(unsafe.Pointer(utf16Ptr(text))),
-		uintptr(wsChild|wsVisible|style),
-		uintptr(dip(x)), uintptr(dip(y)), uintptr(dip(w)), uintptr(dip(h)),
-		hMainWnd, id, hInst, 0,
-	)
-	if font != 0 {
-		procSendMessageW.Call(hwnd, wmSetFont, font, 1)
-	}
-	return hwnd
+	svcRunning = running
+	svcStatusMsg = status
+	lanIPText = fmt.Sprintf("%s:%d", ipStr, config.DefaultAgentPort)
+	procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
 }
 
 func runHidden(name string, args ...string) error {
@@ -298,13 +558,12 @@ func doInstall() {
 		group = "Home LAN"
 	}
 
-	setBusy(true)
-	setControlText(hStatusLbl, "正在安装 TimControl 全权限服务，请稍候...")
+	setBusy(true, "正在安装并启动 LocalSystem 全权限服务...")
 
 	go func() {
 		defer func() {
-			setBusy(false)
-			refreshStatusLabel()
+			setBusy(false, "")
+			refreshStatusState()
 		}()
 
 		installDir := `C:\Program Files\TimControl`
@@ -320,23 +579,15 @@ func doInstall() {
 			return
 		}
 
-		// Stop existing service before replacing executable
 		_ = runHidden("net", "stop", "TimControlAgent")
 		time.Sleep(1500 * time.Millisecond)
 
-		// Write embedded agent binary (or fallback to downloading latest from GitHub)
 		if len(embeddedAgent) > 0 {
 			if err := os.WriteFile(targetExe, embeddedAgent, 0755); err != nil {
 				showMsg("写入程序失败", err.Error(), mbOK|mbIconError)
 				return
 			}
 		} else {
-			setControlText(hStatusLbl, "正在从 GitHub 下载最新版被控端...")
-			if err := os.WriteFile(targetExe, []byte{}, 0755); err != nil {
-				showMsg("安装失败", err.Error(), mbOK|mbIconError)
-				return
-			}
-			// Fallback copy sibling timcontrol-agent-windows-amd64.exe if present
 			exeDir := filepath.Dir(os.Args[0])
 			sib := filepath.Join(exeDir, "timcontrol-agent-windows-amd64.exe")
 			if raw, err := os.ReadFile(sib); err == nil && len(raw) > 0 {
@@ -347,7 +598,6 @@ func doInstall() {
 			}
 		}
 
-		// Save configuration
 		cfg, err := config.LoadOrCreateAgentConfig(cfgPath)
 		if err != nil {
 			showMsg("写入配置失败", err.Error(), mbOK|mbIconError)
@@ -367,13 +617,11 @@ func doInstall() {
 			return
 		}
 
-		// Open Windows Firewall rules for Direct LAN IPv4/IPv6 (TCP 17890) & UDP discovery (17891)
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent LAN")
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent Discovery")
 		_ = runHidden("netsh", "advfirewall", "firewall", "add", "rule", "name=TimControl Agent LAN", "dir=in", "action=allow", "protocol=TCP", "localport=17890")
 		_ = runHidden("netsh", "advfirewall", "firewall", "add", "rule", "name=TimControl Agent Discovery", "dir=in", "action=allow", "protocol=UDP", "localport=17891")
 
-		// Install & start LocalSystem Windows Service
 		if err := runHidden(targetExe, "--config", cfgPath, "install"); err != nil {
 			showMsg("服务注册失败", err.Error(), mbOK|mbIconError)
 			return
@@ -385,8 +633,8 @@ func doInstall() {
 			ipHint = ips[0]
 		}
 		showMsg(
-			"TimControl 安装成功！",
-			fmt.Sprintf("已成功注册为 LocalSystem 开机自启全权限服务（支持 UAC / 锁屏 / Ctrl+Alt+Del）！\n\n本机 IP：%s（端口 17890）\n连接密码：%s\n\n现在在你的 Mac 上打开 TimControl，点「扫描局域网」即可直接连接！", ipHint, secret),
+			"TIM control 安装成功！",
+			fmt.Sprintf("已成功注册为 LocalSystem 开机自启全权限服务（支持 UAC / 锁屏 / Ctrl+Alt+Del）！\n\n本机 IP：%s（端口 17890）\n连接密码：%s\n\n现在在你的 Mac 上打开 TIM control，点「扫描局域网」即可直接连接！", ipHint, secret),
 			mbOK|mbIconInformation,
 		)
 	}()
@@ -395,16 +643,15 @@ func doInstall() {
 func doUpgrade() {
 	targetExe := `C:\Program Files\TimControl\timcontrol-agent.exe`
 	if _, err := os.Stat(targetExe); err != nil {
-		showMsg("尚未安装", "本机还未安装 TimControl 被控端，请先点击「一键安装 / 保存并启动」。", mbOK|mbIconInformation)
+		showMsg("尚未安装", "本机还未安装 TIM control 被控端，请先点击「一键安装 / 保存并启动」。", mbOK|mbIconInformation)
 		return
 	}
-	setBusy(true)
-	setControlText(hStatusLbl, "正在从 GitHub Releases 检查并升级最新版本...")
+	setBusy(true, "正在从 GitHub Releases 检查并升级最新版本...")
 
 	go func() {
 		defer func() {
-			setBusy(false)
-			refreshStatusLabel()
+			setBusy(false, "")
+			refreshStatusState()
 		}()
 		cmd := exec.Command(targetExe, "--config", config.DefaultAgentConfigPath(), "upgrade")
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -422,16 +669,15 @@ func doUpgrade() {
 }
 
 func doUninstall() {
-	if showMsg("确认卸载", "确定要停止并卸载 TimControl Windows 全权限服务吗？", mbYesNo|mbIconQuestion) != idYes {
+	if showMsg("确认卸载", "确定要停止并卸载 TIM control Windows 全权限服务吗？", mbYesNo|mbIconQuestion) != idYes {
 		return
 	}
-	setBusy(true)
-	setControlText(hStatusLbl, "正在停止并卸载 TimControl 服务...")
+	setBusy(true, "正在停止并卸载 TIM control 服务...")
 
 	go func() {
 		defer func() {
-			setBusy(false)
-			refreshStatusLabel()
+			setBusy(false, "")
+			refreshStatusState()
 		}()
 		targetExe := `C:\Program Files\TimControl\timcontrol-agent.exe`
 		if _, err := os.Stat(targetExe); err == nil {
@@ -444,28 +690,517 @@ func doUninstall() {
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent Discovery")
 		time.Sleep(1 * time.Second)
 		_ = os.RemoveAll(`C:\Program Files\TimControl`)
-		showMsg("卸载完成", "TimControl 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\TimControl\\agent.json。", mbOK|mbIconInformation)
+		showMsg("卸载完成", "TIM control 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\TimControl\\agent.json。", mbOK|mbIconInformation)
 	}()
+}
+
+// ---------- Pure-Integer-Arg GDI+ Anti-Aliased Drawing Helpers ----------
+// Avoids float32/XMM register ABI pitfalls on Windows amd64 completely!
+
+func gdipFillRect(g uintptr, argb uint32, x, y, w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	var br uintptr
+	procGdipCreateSolidFill.Call(uintptr(argb), uintptr(unsafe.Pointer(&br)))
+	if br == 0 {
+		return
+	}
+	defer procGdipDeleteBrush.Call(br)
+	procGdipFillRectangleI.Call(g, br, uintptr(x), uintptr(y), uintptr(w), uintptr(h))
+}
+
+func gdipFillCircle(g uintptr, argb uint32, x, y, d int) {
+	if d <= 0 {
+		return
+	}
+	var br uintptr
+	procGdipCreateSolidFill.Call(uintptr(argb), uintptr(unsafe.Pointer(&br)))
+	if br == 0 {
+		return
+	}
+	defer procGdipDeleteBrush.Call(br)
+	procGdipFillEllipseI.Call(g, br, uintptr(x), uintptr(y), uintptr(d), uintptr(d))
+}
+
+func gdipFillRoundRect(g uintptr, argb uint32, x, y, w, h, r int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if r*2 > w {
+		r = w / 2
+	}
+	if r*2 > h {
+		r = h / 2
+	}
+	var br uintptr
+	procGdipCreateSolidFill.Call(uintptr(argb), uintptr(unsafe.Pointer(&br)))
+	if br == 0 {
+		return
+	}
+	defer procGdipDeleteBrush.Call(br)
+
+	if r <= 1 {
+		procGdipFillRectangleI.Call(g, br, uintptr(x), uintptr(y), uintptr(w), uintptr(h))
+		return
+	}
+	d := r * 2
+	// 4 anti-aliased corner circles + 2 overlapping inner rectangles
+	procGdipFillEllipseI.Call(g, br, uintptr(x), uintptr(y), uintptr(d), uintptr(d))
+	procGdipFillEllipseI.Call(g, br, uintptr(x+w-d), uintptr(y), uintptr(d), uintptr(d))
+	procGdipFillEllipseI.Call(g, br, uintptr(x), uintptr(y+h-d), uintptr(d), uintptr(d))
+	procGdipFillEllipseI.Call(g, br, uintptr(x+w-d), uintptr(y+h-d), uintptr(d), uintptr(d))
+	procGdipFillRectangleI.Call(g, br, uintptr(x+r), uintptr(y), uintptr(w-d), uintptr(h))
+	procGdipFillRectangleI.Call(g, br, uintptr(x), uintptr(y+r), uintptr(w), uintptr(h-d))
+}
+
+func gdipFillRoundRectBorder(g uintptr, fillARGB, borderARGB uint32, x, y, w, h, r, borderPx int) {
+	if borderPx < 1 {
+		borderPx = 1
+	}
+	gdipFillRoundRect(g, borderARGB, x, y, w, h, r)
+	innerR := r - borderPx
+	if innerR < 0 {
+		innerR = 0
+	}
+	gdipFillRoundRect(g, fillARGB, x+borderPx, y+borderPx, w-2*borderPx, h-2*borderPx, innerR)
+}
+
+func gdipDrawCloseGlyph(g uintptr, argb uint32, cx, cy, half int) {
+	var br uintptr
+	procGdipCreateSolidFill.Call(uintptr(argb), uintptr(unsafe.Pointer(&br)))
+	if br == 0 {
+		return
+	}
+	defer procGdipDeleteBrush.Call(br)
+	t := maxInt(1, dip(1))
+	// Diagonal 1: top-left to bottom-right
+	p1 := [4]point{
+		{int32(cx - half), int32(cy - half + t)},
+		{int32(cx - half + t), int32(cy - half)},
+		{int32(cx + half), int32(cy + half - t)},
+		{int32(cx + half - t), int32(cy + half)},
+	}
+	// Diagonal 2: top-right to bottom-left
+	p2 := [4]point{
+		{int32(cx + half - t), int32(cy - half)},
+		{int32(cx + half), int32(cy - half + t)},
+		{int32(cx - half + t), int32(cy + half)},
+		{int32(cx - half), int32(cy + half - t)},
+	}
+	procGdipFillPolygonI.Call(g, br, uintptr(unsafe.Pointer(&p1[0])), 4, 0)
+	procGdipFillPolygonI.Call(g, br, uintptr(unsafe.Pointer(&p2[0])), 4, 0)
+}
+
+func drawBrandIcon(g uintptr, x, y, size int) {
+	// Flat matte dark slate squircle matching approved TIM control icon
+	gdipFillRoundRectBorder(g, colBrandSquircle, colBrandEdge, x, y, size, size, size/4, maxInt(1, dip(1)))
+
+	// Minimalist white monitor outline inside squircle
+	mw := size * 56 / 100
+	mh := size * 38 / 100
+	mx := x + (size-mw)/2
+	my := y + size*22/100
+	stroke := maxInt(2, dip(2))
+	gdipFillRoundRectBorder(g, colBrandSquircle, 0xFFF8FAFC, mx, my, mw, mh, maxInt(3, dip(4)), stroke)
+
+	// Monitor neck + base line
+	neckW := maxInt(2, stroke)
+	neckH := maxInt(3, size*10/100)
+	gdipFillRect(g, 0xFFF8FAFC, x+(size-neckW)/2, my+mh, neckW, neckH)
+	baseW := size * 28 / 100
+	baseH := maxInt(2, stroke)
+	gdipFillRoundRect(g, 0xFFF8FAFC, x+(size-baseW)/2, my+mh+neckH-1, baseW, baseH, baseH/2)
+}
+
+func drawText(hdc, font uintptr, argb uint32, text string, x, y, w, h int, flags uint32) {
+	old, _, _ := procSelectObject.Call(hdc, font)
+	procSetBkMode.Call(hdc, transparent)
+	procSetTextColor.Call(hdc, colorRef(argb))
+	rc := winRect{int32(x), int32(y), int32(x + w), int32(y + h)}
+	u16, _ := windows.UTF16FromString(text)
+	if len(u16) > 1 {
+		procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), uintptr(flags|dtNoPrefix))
+	}
+	if old != 0 {
+		procSelectObject.Call(hdc, old)
+	}
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func hitTestPoint(px, py int) int {
+	if boxTrafficClose.contains(px, py) {
+		return hitTrafficClose
+	}
+	if boxTrafficMin.contains(px, py) {
+		return hitTrafficMin
+	}
+	if boxTrafficDummy.contains(px, py) {
+		return hitTrafficDummy
+	}
+	if boxCopyIP.contains(px, py) {
+		return hitCopyIP
+	}
+	if boxCopySecret.contains(px, py) {
+		return hitCopySecret
+	}
+	if !busy {
+		if boxBtnInstall.contains(px, py) {
+			return hitBtnInstall
+		}
+		if boxBtnUpgrade.contains(px, py) {
+			return hitBtnUpgrade
+		}
+		if boxBtnUninstall.contains(px, py) {
+			return hitBtnUninstall
+		}
+	}
+	return hitNone
+}
+
+func paintWindow(hwnd uintptr) {
+	var ps paintStruct
+	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc == 0 {
+		return
+	}
+	defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	cw := int(rc.Right - rc.Left)
+	ch := int(rc.Bottom - rc.Top)
+	if cw <= 0 || ch <= 0 {
+		return
+	}
+
+	// Double-buffered offscreen DC eliminates flicker completely
+	hdcMem, _, _ := procCreateCompatibleDC.Call(hdc)
+	hBmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(cw), uintptr(ch))
+	oldBmp, _, _ := procSelectObject.Call(hdcMem, hBmp)
+	defer func() {
+		procSelectObject.Call(hdcMem, oldBmp)
+		procDeleteObject.Call(hBmp)
+		procDeleteDC.Call(hdcMem)
+	}()
+
+	var g uintptr
+	procGdipCreateFromHDC.Call(hdcMem, uintptr(unsafe.Pointer(&g)))
+	if g != 0 {
+		procGdipSetSmoothing.Call(g, 4) // SmoothingModeAntiAlias
+
+		// 1. Deep obsidian canvas + crisp macOS titlebar
+		gdipFillRect(g, colBg, 0, 0, cw, ch)
+		titleH := dip(42)
+		gdipFillRect(g, colTitlebar, 0, 0, cw, titleH)
+		gdipFillRect(g, colDivider, 0, titleH, cw, maxInt(1, dip(1)))
+
+		// 2. macOS Traffic Lights (Close / Minimize / Decorative Green)
+		d := dip(13)
+		gdipFillCircle(g, colTrafficRed, dip(boxTrafficClose.x), dip(boxTrafficClose.y), d)
+		gdipFillCircle(g, colTrafficYellow, dip(boxTrafficMin.x), dip(boxTrafficMin.y), d)
+		gdipFillCircle(g, colTrafficGreen, dip(boxTrafficDummy.x), dip(boxTrafficDummy.y), d)
+		if hoverTraffic {
+			gdipDrawCloseGlyph(g, colTrafficGlyph, dip(boxTrafficClose.x)+d/2, dip(boxTrafficClose.y)+d/2, maxInt(3, dip(3)))
+			// Minimize dash inside yellow dot
+			dashW := maxInt(5, dip(7))
+			dashH := maxInt(1, dip(1))
+			gdipFillRect(g, 0xFF5A3E00, dip(boxTrafficMin.x)+(d-dashW)/2, dip(boxTrafficMin.y)+(d-dashH)/2, dashW, dashH)
+		}
+
+		// 3. Brand Header Icon + Pill
+		drawBrandIcon(g, dip(24), dip(58), dip(44))
+		gdipFillRoundRectBorder(g, colPillBg, colPillEdge, dip(202), dip(62), dip(158), dip(22), dip(11), maxInt(1, dip(1)))
+
+		// 4. Live Service Status Card
+		bdr := maxInt(1, dip(1))
+		gdipFillRoundRectBorder(g, colCard, colCardBorder, dip(boxStatusCard.x), dip(boxStatusCard.y), dip(boxStatusCard.w), dip(boxStatusCard.h), dip(12), bdr)
+		dotColor := uint32(colAmberDot)
+		glowColor := uint32(colAmberGlow)
+		if svcRunning {
+			dotColor = colGreenDot
+			glowColor = colGreenGlow
+		}
+		gdipFillCircle(g, glowColor, dip(39), dip(138), dip(22))
+		gdipFillCircle(g, dotColor, dip(45), dip(144), dip(10))
+
+		if svcRunning {
+			gdipFillRoundRectBorder(g, colPurpleBg, colPurpleEdge, dip(246), dip(131), dip(66), dip(20), dip(10), bdr)
+		}
+
+		// Copy IP Pill on right of status card
+		ipCopied := time.Now().Before(copiedIPUntil)
+		ipBg, ipEdge := uint32(colPillBg), uint32(colPillEdge)
+		if ipCopied {
+			ipBg, ipEdge = colCopyCopied, colCopyOkEdge
+		} else if hoverTarget == hitCopyIP {
+			ipBg, ipEdge = colCopyHover, colFocusRing
+		}
+		gdipFillRoundRectBorder(g, ipBg, ipEdge, dip(boxCopyIP.x), dip(boxCopyIP.y), dip(boxCopyIP.w), dip(boxCopyIP.h), dip(8), bdr)
+
+		// 5. Grouped macOS Form Card
+		gdipFillRoundRectBorder(g, colCard, colCardBorder, dip(boxFormCard.x), dip(boxFormCard.y), dip(boxFormCard.w), dip(boxFormCard.h), dip(12), bdr)
+
+		// Divider between LAN settings and Optional VPS Relay settings
+		gdipFillRect(g, colDivider, dip(42), dip(354), dip(596), bdr)
+
+		// 6. Rounded Input Containers with macOS Blue Focus Ring
+		focusedHwnd, _, _ := procGetFocus.Call()
+		drawInputBox := func(box uiBox, editHwnd uintptr) {
+			if focusedHwnd == editHwnd && editHwnd != 0 {
+				gdipFillRoundRectBorder(g, colInputBg, colFocusRing, dip(box.x), dip(box.y), dip(box.w), dip(box.h), dip(8), maxInt(2, dip(2)))
+			} else {
+				gdipFillRoundRectBorder(g, colInputBg, colInputEdge, dip(box.x), dip(box.y), dip(box.w), dip(box.h), dip(8), bdr)
+			}
+		}
+		drawInputBox(boxInputName, hEditName)
+		drawInputBox(boxInputGroup, hEditGroup)
+		drawInputBox(boxInputSec, hEditSecret)
+		drawInputBox(boxInputRelay, hEditRelayURL)
+		drawInputBox(boxInputRSec, hEditRelaySec)
+
+		// Copy Password mini button
+		secCopied := time.Now().Before(copiedSecretUntil)
+		cBg, cEdge := uint32(colCopyBg), uint32(colCopyBorder)
+		if secCopied {
+			cBg, cEdge = colCopyCopied, colCopyOkEdge
+		} else if hoverTarget == hitCopySecret {
+			cBg, cEdge = colCopyHover, colFocusRing
+		}
+		gdipFillRoundRectBorder(g, cBg, cEdge, dip(boxCopySecret.x), dip(boxCopySecret.y), dip(boxCopySecret.w), dip(boxCopySecret.h), dip(8), bdr)
+
+		// 7. Bottom macOS Action Buttons
+		drawBtn := func(box uiBox, hitID int, baseBg, hoverBg, downBg, edge uint32) {
+			bg := baseBg
+			if busy {
+				bg = 0xFF1A2232
+				edge = 0xFF243044
+			} else if pressTarget == hitID {
+				bg = downBg
+			} else if hoverTarget == hitID {
+				bg = hoverBg
+			}
+			if edge != 0 {
+				gdipFillRoundRectBorder(g, bg, edge, dip(box.x), dip(box.y), dip(box.w), dip(box.h), dip(10), bdr)
+			} else {
+				gdipFillRoundRect(g, bg, dip(box.x), dip(box.y), dip(box.w), dip(box.h), dip(10))
+			}
+		}
+		drawBtn(boxBtnInstall, hitBtnInstall, colPrimary, colPrimaryHover, colPrimaryDown, 0)
+		drawBtn(boxBtnUpgrade, hitBtnUpgrade, colSecondary, colSecondaryHover, colSecondaryDown, colSecondaryEdge)
+		drawBtn(boxBtnUninstall, hitBtnUninstall, colDanger, colDangerHover, colDangerDown, colDangerEdge)
+
+		// Subtle outer frame border (1px crisp edge on all sides)
+		gdipFillRect(g, colOuterEdge, 0, 0, cw, bdr)
+		gdipFillRect(g, colOuterEdge, 0, ch-bdr, cw, bdr)
+		gdipFillRect(g, colOuterEdge, 0, 0, bdr, ch)
+		gdipFillRect(g, colOuterEdge, cw-bdr, 0, bdr, ch)
+
+		procGdipDeleteGraphics.Call(g)
+	}
+
+	// ---------- ClearType Text Layer ----------
+	titleStr := fmt.Sprintf("TIM control — Windows 被控端向导 v%s", config.Version)
+	drawText(hdcMem, hFontTitlebar, 0xFF94A3B8, titleStr, dip(90), 0, cw-dip(180), dip(42), dtCenter|dtVCenter|dtSingleLine)
+
+	// Brand Header text
+	drawText(hdcMem, hFontBrand, 0xFFF8FAFC, "TIM control", dip(80), dip(57), dip(118), dip(28), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontBadge, 0xFF93C5FD, "Windows 全权限被控端", dip(202), dip(62), dip(158), dip(22), dtCenter|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontSub, 0xFF94A3B8, "LocalSystem 系统服务 · 支持 UAC / 锁屏 / 局域网直连 / 海外 VPS 穿透", dip(80), dip(86), dip(572), dip(20), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+
+	// Status Card text
+	statusTitle := svcStatusMsg
+	if busy && busyMsg != "" {
+		statusTitle = busyMsg
+	}
+	drawText(hdcMem, hFontStatus, 0xFFF1F5F9, statusTitle, dip(68), dip(129), dip(174), dip(24), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+	if svcRunning {
+		drawText(hdcMem, hFontBadge, 0xFFC4B5FD, "SYSTEM", dip(246), dip(131), dip(66), dip(20), dtCenter|dtVCenter|dtSingleLine)
+	}
+	drawText(hdcMem, hFontSub, 0xFF64748B, "防火墙 TCP 17890 + UDP 17891 自动放行", dip(68), dip(153), dip(390), dip(18), dtLeft|dtVCenter|dtSingleLine)
+
+	ipLabel := "LAN " + lanIPText
+	ipTextCol := uint32(0xFF60A5FA)
+	if time.Now().Before(copiedIPUntil) {
+		ipLabel = "已复制 IP ✓"
+		ipTextCol = 0xFF4ADE80
+	}
+	drawText(hdcMem, hFontBadge, ipTextCol, ipLabel, dip(boxCopyIP.x), dip(boxCopyIP.y), dip(boxCopyIP.w), dip(boxCopyIP.h), dtCenter|dtVCenter|dtSingleLine)
+
+	// Form Labels
+	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "设备名称（在 Mac 列表显示）", dip(42), dip(208), dip(286), dip(20), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "设备分组（如 Home LAN / Unraid VM）", dip(352), dip(208), dip(286), dip(20), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "连接密码 / Access Secret（必填，Mac 连接本机时输入此密码）", dip(42), dip(280), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
+
+	copyLabel := "复制密码"
+	copyCol := uint32(0xFF93C5FD)
+	if time.Now().Before(copiedSecretUntil) {
+		copyLabel = "已复制 ✓"
+		copyCol = 0xFF4ADE80
+	}
+	drawText(hdcMem, hFontBadge, copyCol, copyLabel, dip(boxCopySecret.x), dip(boxCopySecret.y), dip(boxCopySecret.w), dip(boxCopySecret.h), dtCenter|dtVCenter|dtSingleLine)
+
+	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "海外 VPS 中继地址（可选，仅在家局域网直连可留空）", dip(42), dip(363), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "VPS 中继密钥 / Relay Secret（可选）", dip(42), dip(431), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
+
+	// Bottom Buttons Text
+	btnPrimaryCol := uint32(0xFFFFFFFF)
+	btnSecCol := uint32(0xFFE2E8F0)
+	btnDangerCol := uint32(0xFFFCA5A5)
+	if busy {
+		btnPrimaryCol = 0xFF64748B
+		btnSecCol = 0xFF64748B
+		btnDangerCol = 0xFF64748B
+	}
+	installTxt := "一键安装 / 保存并启动"
+	if busy {
+		installTxt = "正在执行中..."
+	}
+	drawText(hdcMem, hFontBtnBold, btnPrimaryCol, installTxt, dip(boxBtnInstall.x), dip(boxBtnInstall.y), dip(boxBtnInstall.w), dip(boxBtnInstall.h), dtCenter|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontBtn, btnSecCol, "在线一键升级", dip(boxBtnUpgrade.x), dip(boxBtnUpgrade.y), dip(boxBtnUpgrade.w), dip(boxBtnUpgrade.h), dtCenter|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontBtn, btnDangerCol, "一键卸载", dip(boxBtnUninstall.x), dip(boxBtnUninstall.y), dip(boxBtnUninstall.w), dip(boxBtnUninstall.h), dtCenter|dtVCenter|dtSingleLine)
+
+	procBitBlt.Call(hdc, 0, 0, uintptr(cw), uintptr(ch), hdcMem, 0, 0, srcCopy)
 }
 
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
-	case wmCtlColorStatic:
-		procSetBkMode.Call(wParam, transparent)
-		return hWhiteBrush
+	case wmEraseBkgnd:
+		return 1
+
+	case wmPaint:
+		paintWindow(hwnd)
+		return 0
+
+	case wmUserRefresh:
+		repaint()
+		return 0
+
+	case wmCtlColorEdit:
+		procSetTextColor.Call(wParam, colorRef(0xFFF1F5F9))
+		procSetBkColor.Call(wParam, colorRef(colInputBg))
+		procSetBkMode.Call(wParam, opaqueMode)
+		return hBrushInput
+
 	case wmCommand:
-		id := wParam & 0xFFFF
-		if !busy {
-			switch id {
-			case idBtnInstall:
-				doInstall()
-			case idBtnUpgrade:
-				doUpgrade()
-			case idBtnUninstall:
-				doUninstall()
+		notify := (wParam >> 16) & 0xFFFF
+		if notify == enSetFocus || notify == enKillFocus {
+			repaint()
+			return 0
+		}
+
+	case wmSetCursor:
+		if (lParam & 0xFFFF) == 1 { // HTCLIENT
+			if hoverTarget != hitNone && hoverTarget != hitTrafficDummy {
+				procSetCursor.Call(hCursorHand)
+			} else {
+				procSetCursor.Call(hCursorArrow)
+			}
+			return 1
+		}
+
+	case wmMouseMove:
+		px := int(int16(lParam & 0xFFFF))
+		py := int(int16((lParam >> 16) & 0xFFFF))
+		if !trackingLeaf {
+			tme := trackMouseEventStruct{
+				CbSize:    uint32(unsafe.Sizeof(trackMouseEventStruct{})),
+				DwFlags:   tmeLeave,
+				HwndTrack: hwnd,
+			}
+			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+			trackingLeaf = true
+		}
+		newHit := hitTestPoint(px, py)
+		newTraffic := boxTrafficArea.contains(px, py)
+		if newHit != hoverTarget || newTraffic != hoverTraffic {
+			hoverTarget = newHit
+			hoverTraffic = newTraffic
+			repaint()
+		}
+		return 0
+
+	case wmMouseLeave:
+		trackingLeaf = false
+		if hoverTarget != hitNone || hoverTraffic || pressTarget != hitNone {
+			hoverTarget = hitNone
+			hoverTraffic = false
+			pressTarget = hitNone
+			repaint()
+		}
+		return 0
+
+	case wmLButtonDown:
+		px := int(int16(lParam & 0xFFFF))
+		py := int(int16((lParam >> 16) & 0xFFFF))
+		hit := hitTestPoint(px, py)
+		if hit != hitNone {
+			pressTarget = hit
+			repaint()
+			return 0
+		}
+		// Allow dragging anywhere in the macOS titlebar or empty header background
+		if py <= dip(112) {
+			procReleaseCapture.Call()
+			procSendMessageW.Call(hwnd, wmNCLButtonDown, htCaption, 0)
+			return 0
+		}
+		return 0
+
+	case wmLButtonUp:
+		px := int(int16(lParam & 0xFFFF))
+		py := int(int16((lParam >> 16) & 0xFFFF))
+		hit := hitTestPoint(px, py)
+		wasPressed := pressTarget
+		pressTarget = hitNone
+		repaint()
+		if wasPressed != hitNone && wasPressed == hit {
+			switch hit {
+			case hitTrafficClose:
+				procDestroyWindow.Call(hwnd)
+			case hitTrafficMin:
+				procShowWindow.Call(hwnd, swMinimize)
+			case hitCopySecret:
+				if sec := getControlText(hEditSecret); sec != "" {
+					copyToClipboard(sec)
+					copiedSecretUntil = time.Now().Add(1800 * time.Millisecond)
+					repaint()
+					go func() {
+						time.Sleep(1900 * time.Millisecond)
+						procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
+					}()
+				}
+			case hitCopyIP:
+				ipOnly := strings.Split(lanIPText, ":")[0]
+				copyToClipboard(ipOnly)
+				copiedIPUntil = time.Now().Add(1800 * time.Millisecond)
+				repaint()
+				go func() {
+					time.Sleep(1900 * time.Millisecond)
+					procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
+				}()
+			case hitBtnInstall:
+				if !busy {
+					doInstall()
+				}
+			case hitBtnUpgrade:
+				if !busy {
+					doUpgrade()
+				}
+			case hitBtnUninstall:
+				if !busy {
+					doUninstall()
+				}
 			}
 		}
 		return 0
+
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
 		return 0
@@ -474,12 +1209,46 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
+func makeFont(dipSize int, weight int32, face string) uintptr {
+	h := int32(-dip(dipSize))
+	f, _, _ := procCreateFontW.Call(
+		uintptr(uint32(h)), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0,
+		uintptr(unsafe.Pointer(utf16Ptr(face))),
+	)
+	return f
+}
+
+func createEditInside(hInst uintptr, box uiBox, text string) uintptr {
+	padX := dip(12)
+	editH := dip(22)
+	editY := dip(box.y) + (dip(box.h)-editH)/2 + dip(1)
+	hwnd, _, _ := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(utf16Ptr("EDIT"))),
+		uintptr(unsafe.Pointer(utf16Ptr(text))),
+		uintptr(wsChild|wsVisible|wsTabStop|esAutoHScroll),
+		uintptr(dip(box.x)+padX), uintptr(editY), uintptr(dip(box.w)-2*padX), uintptr(editH),
+		hMainWnd, 0, hInst, 0,
+	)
+	if hFontInput != 0 {
+		procSendMessageW.Call(hwnd, wmSetFont, hFontInput, 1)
+	}
+	return hwnd
+}
+
 func main() {
 	runtime.LockOSThread()
 	_, _, _ = procSetProcessDPIAware.Call()
 
-	// Automatically prompt UAC Administrator elevation when double-clicked!
-	if !isAdmin() {
+	// Allow headless UI preview check without UAC prompt via --preview
+	previewMode := false
+	for _, a := range os.Args[1:] {
+		if a == "--preview" {
+			previewMode = true
+		}
+	}
+
+	if !previewMode && !isAdmin() {
 		if elevateSelf() {
 			return
 		}
@@ -487,56 +1256,64 @@ func main() {
 		return
 	}
 
+	si := gdiplusStartupInput{GdiplusVersion: 1}
+	procGdiplusStartup.Call(uintptr(unsafe.Pointer(&gdipToken)), uintptr(unsafe.Pointer(&si)), 0)
+	if gdipToken != 0 {
+		defer procGdiplusShutdown.Call(gdipToken)
+	}
+
 	dpiScale = detectDPIScale()
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	hCursor, _, _ := procLoadCursorW.Call(0, idcArrow)
-	hWhiteBrush, _, _ = procGetStockObject.Call(whiteBrush)
+	hCursorArrow, _, _ = procLoadCursorW.Call(0, idcArrow)
+	hCursorHand, _, _ = procLoadCursorW.Call(0, idcHand)
+	hBrushBg, _, _ = procCreateSolidBrush.Call(colorRef(colBg))
+	hBrushInput, _, _ = procCreateSolidBrush.Call(colorRef(colInputBg))
 
-	fontNormalH := int32(-dip(16))
-	fontBoldH := int32(-dip(22))
-	hFontNormal, _, _ = procCreateFontW.Call(
-		uintptr(uint32(fontNormalH)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
-		uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
-	)
-	hFontBold, _, _ = procCreateFontW.Call(
-		uintptr(uint32(fontBoldH)), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0,
-		uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))),
-	)
+	uiFace := "Microsoft YaHei UI"
+	hFontTitlebar = makeFont(12, 500, uiFace)
+	hFontBrand = makeFont(20, 700, "Segoe UI")
+	hFontSub = makeFont(12, 400, uiFace)
+	hFontLabel = makeFont(13, 500, uiFace)
+	hFontInput = makeFont(14, 400, uiFace)
+	hFontBadge = makeFont(11, 600, uiFace)
+	hFontStatus = makeFont(14, 600, uiFace)
+	hFontBtnBold = makeFont(14, 700, uiFace)
+	hFontBtn = makeFont(13, 600, uiFace)
 
-	className := utf16Ptr("TimControlSetupWindow")
+	className := utf16Ptr("TimControlMacSetupWnd")
 	wc := wndClassExW{
 		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		LpfnWndProc:   syscall.NewCallback(wndProc),
 		HInstance:     hInst,
-		HCursor:       hCursor,
-		HbrBackground: hWhiteBrush,
+		HCursor:       hCursorArrow,
+		HbrBackground: hBrushBg,
 		LpszClassName: className,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	// Compute exact outer window frame from scaled client area so 4K titlebar never clips controls!
-	winStyle := uint32(wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox | wsVisible)
-	rc := winRect{Right: int32(dip(640)), Bottom: int32(dip(470))}
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), uintptr(winStyle), 0, 0)
-	winW := int(rc.Right - rc.Left)
-	winH := int(rc.Bottom - rc.Top)
-
+	winW := dip(winLogicalW)
+	winH := dip(winLogicalH)
 	screenW, _, _ := procGetSystemMetrics.Call(0)
 	screenH, _, _ := procGetSystemMetrics.Call(1)
 	posX := (int(screenW) - winW) / 2
 	posY := (int(screenH) - winH) / 2
 
-	title := fmt.Sprintf("TIM control Windows 被控端安装向导 v%s", config.Version)
+	title := fmt.Sprintf("TIM control Windows 被控端向导 v%s", config.Version)
 	hMainWnd, _, _ = procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16Ptr(title))),
-		uintptr(winStyle),
+		uintptr(wsPopup|wsSysMenu|wsMinimizeBox|wsClipChildren|wsVisible),
 		uintptr(posX), uintptr(posY), uintptr(winW), uintptr(winH),
 		0, 0, hInst, 0,
 	)
 
-	// Load existing config if present to pre-fill fields
+	// Enable native Windows 11 rounded corners & DWM drop shadow
+	cornerPref := uint32(dwmwcpRound)
+	procDwmSetWindowAttribute.Call(hMainWnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&cornerPref)), 4)
+	mShadow := margins{1, 1, 1, 1}
+	procDwmExtendFrameIntoClientArea.Call(hMainWnd, uintptr(unsafe.Pointer(&mShadow)))
+
 	cfg, _ := config.LoadOrCreateAgentConfig(config.DefaultAgentConfigPath())
 	if cfg == nil {
 		cfg = &config.AgentConfig{
@@ -546,29 +1323,13 @@ func main() {
 		}
 	}
 
-	createCtrl(hInst, "STATIC", "TIM control — Windows 全权限被控端", 0, 0, 28, 20, 584, 30, 0, hFontBold)
-	hStatusLbl = createCtrl(hInst, "STATIC", "正在检测服务状态...", 0, 0, 28, 56, 584, 24, 0, hFontNormal)
+	hEditName = createEditInside(hInst, boxInputName, cfg.DeviceName)
+	hEditGroup = createEditInside(hInst, boxInputGroup, cfg.Group)
+	hEditSecret = createEditInside(hInst, boxInputSec, cfg.AccessSecret)
+	hEditRelayURL = createEditInside(hInst, boxInputRelay, cfg.RelayURL)
+	hEditRelaySec = createEditInside(hInst, boxInputRSec, cfg.RelaySecret)
 
-	createCtrl(hInst, "STATIC", "设备名称（在 Mac 列表显示）：", 0, 0, 28, 96, 280, 22, 0, hFontNormal)
-	hEditName = createCtrl(hInst, "EDIT", cfg.DeviceName, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 122, 280, 32, 0, hFontNormal)
-
-	createCtrl(hInst, "STATIC", "设备分组（如 Home LAN / Unraid VM）：", 0, 0, 332, 96, 280, 22, 0, hFontNormal)
-	hEditGroup = createCtrl(hInst, "EDIT", cfg.Group, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 332, 122, 280, 32, 0, hFontNormal)
-
-	createCtrl(hInst, "STATIC", "连接密码 / Access Secret（必填，Mac 连接本机时输入此密码）：", 0, 0, 28, 170, 584, 22, 0, hFontNormal)
-	hEditSecret = createCtrl(hInst, "EDIT", cfg.AccessSecret, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 196, 584, 32, 0, hFontNormal)
-
-	createCtrl(hInst, "STATIC", "海外 VPS 中继地址（可选，仅在家局域网使用可留空）：", 0, 0, 28, 244, 584, 22, 0, hFontNormal)
-	hEditRelayURL = createCtrl(hInst, "EDIT", cfg.RelayURL, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 270, 584, 32, 0, hFontNormal)
-
-	createCtrl(hInst, "STATIC", "VPS 中继密钥 / Relay Secret（可选）：", 0, 0, 28, 318, 584, 22, 0, hFontNormal)
-	hEditRelaySec = createCtrl(hInst, "EDIT", cfg.RelaySecret, wsBorder|wsTabStop|esAutoHScroll, wsExClientEdge, 28, 344, 584, 32, 0, hFontNormal)
-
-	hBtnInstall = createCtrl(hInst, "BUTTON", "一键安装 / 保存并启动", bsDefPushBtn|wsTabStop, 0, 28, 400, 240, 44, idBtnInstall, hFontNormal)
-	hBtnUpgrade = createCtrl(hInst, "BUTTON", "在线一键升级", bsPushButton|wsTabStop, 0, 288, 400, 152, 44, idBtnUpgrade, hFontNormal)
-	hBtnUninstall = createCtrl(hInst, "BUTTON", "一键卸载", bsPushButton|wsTabStop, 0, 460, 400, 152, 44, idBtnUninstall, hFontNormal)
-
-	refreshStatusLabel()
+	refreshStatusState()
 	procShowWindow.Call(hMainWnd, swShow)
 	procUpdateWindow.Call(hMainWnd)
 
@@ -577,6 +1338,9 @@ func main() {
 		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(r) <= 0 {
 			break
+		}
+		if handled, _, _ := procIsDialogMessageW.Call(hMainWnd, uintptr(unsafe.Pointer(&m))); handled != 0 {
+			continue
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
