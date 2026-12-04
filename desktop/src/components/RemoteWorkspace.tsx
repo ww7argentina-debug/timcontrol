@@ -9,6 +9,7 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  PanelLeft,
   RefreshCw,
   ShieldAlert,
   Terminal as TerminalIcon,
@@ -26,6 +27,9 @@ interface RemoteWorkspaceProps {
   tab: OpenTab;
   visible: boolean;
   isMac: boolean;
+  isWindowFullscreen: boolean;
+  sidebarHidden: boolean;
+  onToggleSidebar: () => void;
   settings: AppSettings;
   onChangeView: (view: 'desktop' | 'terminal' | 'files') => void;
 }
@@ -46,6 +50,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   tab,
   visible,
   isMac,
+  isWindowFullscreen,
+  sidebarHidden,
+  onToggleSidebar,
   settings,
   onChangeView,
 }) => {
@@ -58,10 +65,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [preset, setPreset] = useState<QualityPreset>('lan-fast');
   const [preferH264, setPreferH264] = useState(true);
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
-  const [fullscreen, setFullscreen] = useState(false);
+  const [domFullscreen, setDomFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
   const [upgradeBanner, setUpgradeBanner] = useState('');
   const [upgradingAgent, setUpgradingAgent] = useState(false);
+
+  const fullscreen = isWindowFullscreen || domFullscreen;
+  const userPickedPresetRef = useRef(false);
+  const deviceRef = useRef(tab.device);
+  deviceRef.current = tab.device;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -169,9 +181,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   }, []);
 
   useEffect(() => {
+    const onFs = () => setDomFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  useEffect(() => {
     const sess = new TimControlSession(
       {
-        device: tab.device,
+        device: deviceRef.current,
         accessSecret: tab.accessSecret,
         relayUrl: settings.relayUrl,
         relaySecret: settings.relaySecret,
@@ -183,7 +201,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (detail) setStatusDetail(detail);
           if (tr) {
             setTransport(tr);
-            if (st === 'connected') {
+            // Respect the user's manual quality choice (e.g. Native 4K) — never overwrite it on reconnect/maximize!
+            if (st === 'connected' && !userPickedPresetRef.current) {
               setPreset(tr === 'Relay' ? 'travel' : 'lan-fast');
             }
           }
@@ -236,7 +255,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       sess.disconnect();
       sessionRef.current = null;
     };
-  }, [tab.tabId, tab.device, tab.accessSecret, tab.routeMode, settings.relayUrl, settings.relaySecret, paintFrame]);
+  }, [tab.tabId, tab.accessSecret, tab.routeMode, settings.relayUrl, settings.relaySecret, paintFrame]);
 
   // Sync streaming config whenever view, visibility, preset, codec, or display changes
   useEffect(() => {
@@ -357,10 +376,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const toggleFullscreen = () => {
+    // Prefer native Electron BrowserWindow fullscreen on macOS/Windows:
+    // avoids HTML5 element.requestFullscreen() bugs where macOS hiddenInset overlays block top-right buttons & <select> menus!
+    if (window.timcontrol?.toggleFullscreen) {
+      void window.timcontrol.toggleFullscreen();
+      return;
+    }
     if (!document.fullscreenElement) {
-      void rootRef.current?.requestFullscreen().then(() => setFullscreen(true)).catch(() => {});
+      void rootRef.current?.requestFullscreen().catch(() => {});
     } else {
-      void document.exitFullscreen().then(() => setFullscreen(false)).catch(() => {});
+      void document.exitFullscreen().catch(() => {});
     }
   };
 
@@ -372,8 +397,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       className="workspace-root"
       style={{ display: visible ? 'flex' : 'none' }}
     >
-      <div className="session-toolbar">
-        <div className="toolbar-group">
+      <div className="session-toolbar no-drag">
+        <div className="toolbar-group no-drag">
+          <button
+            className={`btn btn-sm ${sidebarHidden ? 'btn-primary' : ''}`}
+            title={sidebarHidden ? '展开左侧设备列表' : '收起左侧设备列表（更大画面）'}
+            onClick={onToggleSidebar}
+          >
+            <PanelLeft size={13} />
+          </button>
           <div className="seg-control">
             <button
               className={`seg-btn ${tab.activeView === 'desktop' ? 'active' : ''}`}
@@ -430,7 +462,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           )}
         </div>
 
-        <div className="toolbar-group">
+        <div className="toolbar-group no-drag">
           {tab.activeView === 'desktop' && (
             <>
               {hostInfo && hostInfo.displays.length > 1 && (
@@ -449,9 +481,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               )}
 
               <select
-                className="select-sm"
+                className="select-sm no-drag"
                 value={preset}
-                onChange={(e) => setPreset(e.target.value as QualityPreset)}
+                onChange={(e) => {
+                  userPickedPresetRef.current = true;
+                  setPreset(e.target.value as QualityPreset);
+                }}
                 title="画质与帧率策略"
               >
                 {Object.entries(PRESETS).map(([k, v]) => (

@@ -28,4 +28,13 @@ contextBridge.exposeInMainWorld('timcontrol', {
       ipcRenderer.removeListener('timcontrol:ws-event', handler);
     };
   },
+  toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('timcontrol:toggle-fullscreen'),
+  isFullscreen: (): Promise<boolean> => ipcRenderer.invoke('timcontrol:is-fullscreen'),
+  onFullscreenChanged: (listener: (isFs: boolean) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, isFs: boolean) => listener(Boolean(isFs));
+    ipcRenderer.on('timcontrol:fullscreen-changed', handler);
+    return () => {
+      ipcRenderer.removeListener('timcontrol:fullscreen-changed', handler);
+    };
+  },
 });

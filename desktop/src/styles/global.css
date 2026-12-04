@@ -354,6 +354,21 @@ html, body, #root {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 50;
+  -webkit-app-region: no-drag;
+}
+
+.session-toolbar *,
+.btn,
+select,
+input {
+  -webkit-app-region: no-drag;
+}
+
+.app-shell.is-fullscreen .tab-bar {
+  -webkit-app-region: no-drag;
 }
 
 .toolbar-group {
@@ -408,6 +423,7 @@ select.select-sm {
   align-items: center;
   justify-content: center;
   position: relative;
+  z-index: 1;
   overflow: hidden;
   outline: none;
 }

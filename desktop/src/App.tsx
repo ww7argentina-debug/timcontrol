@@ -61,6 +61,21 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showAddManual, setShowAddManual] = useState(false);
   const [pendingConnect, setPendingConnect] = useState<{ device: DeviceInfo; routeMode: RouteMode } | null>(null);
+  const [windowFullscreen, setWindowFullscreen] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+
+  useEffect(() => {
+    void window.timcontrol?.isFullscreen?.().then((fs) => {
+      setWindowFullscreen(Boolean(fs));
+    });
+    const unsub = window.timcontrol?.onFullscreenChanged?.((isFs) => {
+      setWindowFullscreen(isFs);
+      setSidebarHidden(isFs);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, []);
 
   const saveSettings = (next: AppSettings) => {
     setSettings(next);
@@ -219,25 +234,27 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="app-shell">
-      <Sidebar
-        isMac={isMac}
-        devices={allDevices}
-        relayConnected={relayConnected}
-        relayStatusText={relayStatusText}
-        scanningLan={scanningLan}
-        scanHint={scanHint}
-        onScanLan={() => void scanLan()}
-        onOpenSettings={() => setShowSettings(true)}
-        onOpenAddManual={() => setShowAddManual(true)}
-        onConnect={handleConnect}
-        onOpenRDP={(dev) => void handleOpenRDP(dev)}
-        onRemoveManual={removeManualDevice}
-      />
+    <div className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''}`}>
+      {!sidebarHidden && (
+        <Sidebar
+          isMac={isMac && !windowFullscreen}
+          devices={allDevices}
+          relayConnected={relayConnected}
+          relayStatusText={relayStatusText}
+          scanningLan={scanningLan}
+          scanHint={scanHint}
+          onScanLan={() => void scanLan()}
+          onOpenSettings={() => setShowSettings(true)}
+          onOpenAddManual={() => setShowAddManual(true)}
+          onConnect={handleConnect}
+          onOpenRDP={(dev) => void handleOpenRDP(dev)}
+          onRemoveManual={removeManualDevice}
+        />
+      )}
 
       <main className="main-area">
         {tabs.length > 0 && (
-          <div className="tab-bar">
+          <div className={`tab-bar ${windowFullscreen ? 'no-drag' : ''}`}>
             {tabs.map((t) => (
               <div
                 key={t.tabId}
@@ -310,6 +327,9 @@ export const App: React.FC = () => {
               tab={t}
               visible={t.tabId === activeTabId}
               isMac={isMac}
+              isWindowFullscreen={windowFullscreen}
+              sidebarHidden={sidebarHidden}
+              onToggleSidebar={() => setSidebarHidden((v) => !v)}
               settings={settings}
               onChangeView={(v) => changeTabView(t.tabId, v)}
             />

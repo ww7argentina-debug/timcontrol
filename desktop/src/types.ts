@@ -73,6 +73,9 @@ declare global {
       wsSendBinary?: (id: number, data: Uint8Array) => void;
       wsClose?: (id: number) => void;
       onWSEvent?: (listener: (ev: MainWSEvent) => void) => () => void;
+      toggleFullscreen?: () => Promise<boolean>;
+      isFullscreen?: () => Promise<boolean>;
+      onFullscreenChanged?: (listener: (isFs: boolean) => void) => () => void;
     };
   }
 }

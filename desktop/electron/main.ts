@@ -65,6 +65,14 @@ function createWindow() {
     }
   });
 
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('timcontrol:fullscreen-changed', true);
+  });
+
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('timcontrol:fullscreen-changed', false);
+  });
+
   mainWindow.on('closed', () => {
     for (const [id, entry] of mainSockets.entries()) {
       mainSockets.delete(id);
@@ -484,6 +492,15 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('timcontrol:platform', () => process.platform);
   ipcMain.handle('timcontrol:version', () => app.getVersion());
+  ipcMain.handle('timcontrol:toggle-fullscreen', () => {
+    if (!mainWindow) return false;
+    const next = !mainWindow.isFullScreen();
+    mainWindow.setFullScreen(next);
+    return next;
+  });
+  ipcMain.handle('timcontrol:is-fullscreen', () => {
+    return mainWindow ? mainWindow.isFullScreen() : false;
+  });
 
   ipcMain.handle('timcontrol:check-update', async (_ev, opts: { repo?: string; token?: string }) => {
     const repo = (opts?.repo || DEFAULT_GITHUB_REPO).trim();
