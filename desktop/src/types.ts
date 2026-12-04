@@ -61,6 +61,8 @@ declare global {
       openRDP: (host: string) => Promise<{ ok: boolean; error?: string }>;
       readClipboard: () => Promise<string>;
       writeClipboard: (text: string) => Promise<void>;
+      readClipboardPayload?: () => Promise<{ text?: string; image_base64?: string; image_mime?: string }>;
+      writeClipboardPayload?: (payload: { text?: string; image_base64?: string; image_mime?: string }) => Promise<void>;
       checkUpdate: (opts: { repo?: string; token?: string }) => Promise<UpdateCheckResult>;
       installUpdate: (opts: {
         assetUrl: string;

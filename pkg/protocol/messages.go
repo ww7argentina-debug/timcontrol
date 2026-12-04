@@ -152,7 +152,9 @@ type InputModState struct {
 }
 
 type ClipboardMsg struct {
-	Text string `json:"text"`
+	Text        string `json:"text,omitempty"`
+	ImageBase64 string `json:"image_base64,omitempty"` // PNG bytes encoded as base64
+	ImageMime   string `json:"image_mime,omitempty"`   // e.g. "image/png"
 }
 
 type TermOpenMsg struct {

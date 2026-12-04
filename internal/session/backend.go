@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/base64"
 	"image"
 	"sync"
 
@@ -23,8 +24,8 @@ type DesktopBackend interface {
 	DesktopStatus() string
 	CaptureFrame(displayIdx int, quality int, scale float64, forceKeyframe bool) (*protocol.FramePacket, error)
 	InjectInput(ev protocol.InputEvent, displayIdx int) error
-	ReadClipboard() (string, error)
-	WriteClipboard(text string) error
+	ReadClipboard() (protocol.ClipboardMsg, error)
+	WriteClipboard(msg protocol.ClipboardMsg) error
 	ResetDiffer()
 	Close() error
 }
@@ -111,12 +112,32 @@ func (b *LocalBackend) InjectInput(ev protocol.InputEvent, displayIdx int) error
 	return b.injector.Handle(ev, disp)
 }
 
-func (b *LocalBackend) ReadClipboard() (string, error) {
-	return clipboard.Read()
+func (b *LocalBackend) ReadClipboard() (protocol.ClipboardMsg, error) {
+	c, err := clipboard.ReadContent()
+	if err != nil {
+		return protocol.ClipboardMsg{}, err
+	}
+	if len(c.ImagePNG) > 0 {
+		return protocol.ClipboardMsg{
+			ImageBase64: base64.StdEncoding.EncodeToString(c.ImagePNG),
+			ImageMime:   "image/png",
+		}, nil
+	}
+	return protocol.ClipboardMsg{Text: c.Text}, nil
 }
 
-func (b *LocalBackend) WriteClipboard(text string) error {
-	return clipboard.Write(text)
+func (b *LocalBackend) WriteClipboard(msg protocol.ClipboardMsg) error {
+	if msg.ImageBase64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(msg.ImageBase64)
+		if err != nil {
+			return err
+		}
+		return clipboard.WriteContent(clipboard.Content{ImagePNG: raw})
+	}
+	if msg.Text != "" {
+		return clipboard.WriteContent(clipboard.Content{Text: msg.Text})
+	}
+	return nil
 }
 
 func (b *LocalBackend) ResetDiffer() {

@@ -18,7 +18,7 @@ import {
 import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
-import { FileResp, FramePacket, H264FramePacket, HostInfo } from '../lib/protocol';
+import { ClipboardPayload, FileResp, FramePacket, H264FramePacket, HostInfo } from '../lib/protocol';
 import { AppSettings, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
@@ -74,6 +74,40 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const userPickedPresetRef = useRef(false);
   const deviceRef = useRef(tab.device);
   deviceRef.current = tab.device;
+  const lastClipKeyRef = useRef('');
+  const pendingPasteSyncRef = useRef(false);
+
+  const clipPayloadKey = (p: ClipboardPayload): string => {
+    if (p.image_base64) {
+      const b = p.image_base64;
+      return `img:${b.length}:${b.slice(0, 32)}:${b.slice(-32)}`;
+    }
+    if (p.text) {
+      return `txt:${p.text.length}:${p.text.slice(0, 64)}:${p.text.slice(-32)}`;
+    }
+    return '';
+  };
+
+  const syncLocalClipboardToRemote = useCallback(async (force = false): Promise<'none' | 'text' | 'image'> => {
+    const sess = sessionRef.current;
+    if (!sess) return 'none';
+    let payload: ClipboardPayload = {};
+    if (window.timcontrol?.readClipboardPayload) {
+      payload = await window.timcontrol.readClipboardPayload();
+    } else if (window.timcontrol) {
+      const txt = await window.timcontrol.readClipboard();
+      if (txt) payload = { text: txt };
+    } else if (navigator.clipboard) {
+      const txt = await navigator.clipboard.readText().catch(() => '');
+      if (txt) payload = { text: txt };
+    }
+    const key = clipPayloadKey(payload);
+    if (!key) return 'none';
+    if (!force && key === lastClipKeyRef.current) return 'none';
+    lastClipKeyRef.current = key;
+    sess.sendClipboard(payload);
+    return payload.image_base64 ? 'image' : 'text';
+  }, []);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -214,11 +248,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         onH264Frame: (pkt) => {
           paintH264Frame(pkt);
         },
-        onClipboard: (text) => {
-          if (window.timcontrol) {
-            void window.timcontrol.writeClipboard(text);
-          } else if (navigator.clipboard) {
-            void navigator.clipboard.writeText(text).catch(() => {});
+        onClipboard: (payload) => {
+          const key = clipPayloadKey(payload);
+          if (key) lastClipKeyRef.current = key;
+          if (window.timcontrol?.writeClipboardPayload) {
+            void window.timcontrol.writeClipboardPayload(payload);
+          } else if (window.timcontrol && payload.text) {
+            void window.timcontrol.writeClipboard(payload.text);
+          } else if (navigator.clipboard && payload.text) {
+            void navigator.clipboard.writeText(payload.text).catch(() => {});
           }
         },
         onTermData: (id, b64) => {
@@ -280,6 +318,25 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     });
   }, [status, visible, tab.activeView, preset, displayIdx, preferH264, hostInfo?.h264_available, hostInfo?.displays]);
 
+  // Auto-sync Mac clipboard (screenshots + text) to Windows on focus and gentle 1s background poll
+  useEffect(() => {
+    if (!visible || status !== 'connected') return;
+    const onFocus = () => {
+      void syncLocalClipboardToRemote(false);
+    };
+    window.addEventListener('focus', onFocus);
+    void syncLocalClipboardToRemote(false);
+    const timer = window.setInterval(() => {
+      if (document.hasFocus()) {
+        void syncLocalClipboardToRemote(false);
+      }
+    }, 1000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      clearInterval(timer);
+    };
+  }, [visible, status, syncLocalClipboardToRemote]);
+
   const computeNormalizedCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
@@ -303,6 +360,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     // Focus hidden Mac IME bridge input so both raw keys and local Chinese IME work seamlessly!
     imeInputRef.current?.focus({ preventScroll: true });
     if (status !== 'connected' || !sessionRef.current) return;
+    void syncLocalClipboardToRemote(false);
     const { x, y } = computeNormalizedCoords(e);
     sessionRef.current.sendInput({ kind: 'mouse_down', button: e.button, x, y });
   };
@@ -328,16 +386,37 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     e.preventDefault();
     e.stopPropagation();
     const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
+    const mods = {
+      ctrl: e.ctrlKey,
+      alt: e.altKey,
+      shift: e.shiftKey,
+      meta: e.metaKey,
+    };
+
+    // On Cmd+V / Ctrl+V: ensure the latest Mac screenshot/text is synced to Windows right before pasting!
+    if (e.code === 'KeyV' && (e.metaKey || e.ctrlKey) && !e.repeat) {
+      const sess = sessionRef.current;
+      pendingPasteSyncRef.current = true;
+      void syncLocalClipboardToRemote(false).then((pushed) => {
+        const delayMs = pushed === 'image' ? 110 : pushed === 'text' ? 35 : 0;
+        const sendPaste = () => {
+          pendingPasteSyncRef.current = false;
+          sess?.sendInput({ kind: 'key_down', code: mappedCode, key: e.key, modifiers: mods });
+        };
+        if (delayMs > 0) {
+          window.setTimeout(sendPaste, delayMs);
+        } else {
+          sendPaste();
+        }
+      });
+      return;
+    }
+
     sessionRef.current.sendInput({
       kind: 'key_down',
       code: mappedCode,
       key: e.key,
-      modifiers: {
-        ctrl: e.ctrlKey,
-        alt: e.altKey,
-        shift: e.shiftKey,
-        meta: e.metaKey,
-      },
+      modifiers: mods,
     });
   };
 
@@ -349,29 +428,32 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     e.preventDefault();
     e.stopPropagation();
     const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
+    const mods = {
+      ctrl: e.ctrlKey,
+      alt: e.altKey,
+      shift: e.shiftKey,
+      meta: e.metaKey,
+    };
+    if (e.code === 'KeyV' && pendingPasteSyncRef.current) {
+      const sess = sessionRef.current;
+      window.setTimeout(() => {
+        sess?.sendInput({ kind: 'key_up', code: mappedCode, key: e.key, modifiers: mods });
+      }, 140);
+      return;
+    }
     sessionRef.current.sendInput({
       kind: 'key_up',
       code: mappedCode,
       key: e.key,
-      modifiers: {
-        ctrl: e.ctrlKey,
-        alt: e.altKey,
-        shift: e.shiftKey,
-        meta: e.metaKey,
-      },
+      modifiers: mods,
     });
   };
 
   const handlePushClipboard = async () => {
-    if (!sessionRef.current) return;
-    let text = '';
-    if (window.timcontrol) {
-      text = await window.timcontrol.readClipboard();
-    } else if (navigator.clipboard) {
-      text = await navigator.clipboard.readText().catch(() => '');
-    }
-    if (text) {
-      sessionRef.current.sendClipboard(text);
+    const kind = await syncLocalClipboardToRemote(true);
+    if (kind !== 'none') {
+      setUpgradeBanner(kind === 'image' ? '已将 Mac 剪贴板截图同步到远程电脑，按 ⌘V / Ctrl+V 即可粘贴！' : '已将 Mac 剪贴板文字同步到远程电脑');
+      window.setTimeout(() => setUpgradeBanner(''), 3000);
     }
   };
 

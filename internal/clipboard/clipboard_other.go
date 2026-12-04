@@ -2,5 +2,5 @@
 
 package clipboard
 
-func readPlatform() (string, error) { return "", nil }
-func writePlatform(string) error    { return nil }
+func readContentPlatform() (Content, error) { return Content{}, nil }
+func writeContentPlatform(Content) error    { return nil }

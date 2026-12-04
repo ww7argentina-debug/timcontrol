@@ -55,6 +55,12 @@ export interface DeviceInfo {
   access_secret?: string;
 }
 
+export interface ClipboardPayload {
+  text?: string;
+  image_base64?: string;
+  image_mime?: string;
+}
+
 export interface HostInfo {
   device_id: string;
   hostname: string;

@@ -1,5 +1,6 @@
 import { completeClientHandshake, createClientAuthInit, E2EECipher, AuthRespMsg } from './e2ee';
 import {
+  ClipboardPayload,
   ControlResp,
   decodeFramePacket,
   decodeH264FramePacket,
@@ -25,7 +26,7 @@ export interface SessionCallbacks {
   onHostInfo?: (info: HostInfo) => void;
   onFrame?: (frame: FramePacket) => void;
   onH264Frame?: (frame: H264FramePacket) => void;
-  onClipboard?: (text: string) => void;
+  onClipboard?: (payload: ClipboardPayload) => void;
   onTermData?: (id: string, dataBase64: string) => void;
   onTermClose?: (id: string, reason: string) => void;
   onFileResp?: (resp: FileResp) => void;
@@ -821,9 +822,9 @@ export class TimControlSession {
         break;
       }
       case MsgType.Clipboard: {
-        const msg = decodeJSONPayload<{ text: string }>(payload);
-        if (msg.text) {
-          this.cb.onClipboard?.(msg.text);
+        const msg = decodeJSONPayload<ClipboardPayload>(payload);
+        if (msg.text || msg.image_base64) {
+          this.cb.onClipboard?.(msg);
         }
         break;
       }
@@ -885,8 +886,12 @@ export class TimControlSession {
     this.sendJSON(MsgType.SessionConfig, cfg);
   }
 
-  public sendClipboard(text: string): void {
-    this.sendJSON(MsgType.Clipboard, { text });
+  public sendClipboard(payload: ClipboardPayload | string): void {
+    if (typeof payload === 'string') {
+      this.sendJSON(MsgType.Clipboard, { text: payload });
+    } else {
+      this.sendJSON(MsgType.Clipboard, payload);
+    }
   }
 
   public openTerminal(id: string, cols: number, rows: number, shell = ''): void {

@@ -97,13 +97,13 @@ func runDesktopWorker(addr, token string) error {
 	}))
 	mux.HandleFunc("/clipboard", authCheck(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			txt, _ := backend.ReadClipboard()
-			_ = json.NewEncoder(w).Encode(protocol.ClipboardMsg{Text: txt})
+			msg, _ := backend.ReadClipboard()
+			_ = json.NewEncoder(w).Encode(msg)
 			return
 		}
 		var msg protocol.ClipboardMsg
 		if json.NewDecoder(r.Body).Decode(&msg) == nil {
-			_ = backend.WriteClipboard(msg.Text)
+			_ = backend.WriteClipboard(msg)
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -366,21 +366,21 @@ func (b *SessionWorkerBackend) InjectInput(ev protocol.InputEvent, displayIdx in
 	return nil
 }
 
-func (b *SessionWorkerBackend) ReadClipboard() (string, error) {
+func (b *SessionWorkerBackend) ReadClipboard() (protocol.ClipboardMsg, error) {
 	resp, err := b.doReq(http.MethodGet, "/clipboard", nil)
 	if err != nil {
-		return "", err
+		return protocol.ClipboardMsg{}, err
 	}
 	defer resp.Body.Close()
 	var msg protocol.ClipboardMsg
 	if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
-		return "", err
+		return protocol.ClipboardMsg{}, err
 	}
-	return msg.Text, nil
+	return msg, nil
 }
 
-func (b *SessionWorkerBackend) WriteClipboard(text string) error {
-	payload, _ := json.Marshal(protocol.ClipboardMsg{Text: text})
+func (b *SessionWorkerBackend) WriteClipboard(msg protocol.ClipboardMsg) error {
+	payload, _ := json.Marshal(msg)
 	resp, err := b.doReq(http.MethodPost, "/clipboard", bytes.NewReader(payload))
 	if err != nil {
 		return err

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, shell } from 'electron';
 import { execFile } from 'node:child_process';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
@@ -490,6 +490,58 @@ app.whenReady().then(() => {
   ipcMain.handle('timcontrol:clipboard-write', (_ev, text: string) => {
     clipboard.writeText(text || '');
   });
+  ipcMain.handle('timcontrol:clipboard-read-payload', () => {
+    const formats = clipboard.availableFormats();
+    const text = clipboard.readText() || '';
+    const img = clipboard.readImage();
+    const hasImg = !img.isEmpty();
+    const textTrim = text.trim();
+    const looksLikeImgFile = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(textTrim);
+    const hasImgFmt = formats.some((f) => f.toLowerCase().startsWith('image/'));
+
+    if (hasImg && (!textTrim || (hasImgFmt && looksLikeImgFile))) {
+      let png = img.toPNG();
+      // Gently cap giant 5K Retina screenshots at ~10MB PNG so transfer stays snappy
+      if (png.byteLength > 10 * 1024 * 1024) {
+        const sz = img.getSize();
+        const targetW = Math.min(2560, Math.max(1280, Math.round(sz.width * 0.65)));
+        png = img.resize({ width: targetW }).toPNG();
+      }
+      if (png.byteLength > 0 && png.byteLength <= 12 * 1024 * 1024) {
+        return { image_base64: png.toString('base64'), image_mime: 'image/png' };
+      }
+    }
+    if (text) {
+      return { text };
+    }
+    if (hasImg) {
+      const png = img.toPNG();
+      if (png.byteLength > 0 && png.byteLength <= 12 * 1024 * 1024) {
+        return { image_base64: png.toString('base64'), image_mime: 'image/png' };
+      }
+    }
+    return {};
+  });
+  ipcMain.handle(
+    'timcontrol:clipboard-write-payload',
+    (_ev, payload: { text?: string; image_base64?: string; image_mime?: string }) => {
+      if (payload?.image_base64) {
+        try {
+          const buf = Buffer.from(payload.image_base64, 'base64');
+          const img = nativeImage.createFromBuffer(buf);
+          if (!img.isEmpty()) {
+            clipboard.writeImage(img);
+            return;
+          }
+        } catch {
+          // ignore malformed image
+        }
+      }
+      if (payload?.text) {
+        clipboard.writeText(payload.text);
+      }
+    }
+  );
   ipcMain.handle('timcontrol:platform', () => process.platform);
   ipcMain.handle('timcontrol:version', () => app.getVersion());
   ipcMain.handle('timcontrol:toggle-fullscreen', () => {

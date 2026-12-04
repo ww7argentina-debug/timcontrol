@@ -1,8 +1,10 @@
 package session
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -52,7 +54,7 @@ type Handler struct {
 	files *fileManager
 
 	clipMu       sync.Mutex
-	lastClipText string
+	lastClipHash string
 
 	// Non-blocking coalesced input pipeline so mouse moves never stall FrameAck/Ping or pile up lag
 	inputMu     sync.Mutex
@@ -367,11 +369,25 @@ func (h *Handler) inputLoop() {
 	}
 }
 
+func clipboardFingerprint(msg protocol.ClipboardMsg) string {
+	if msg.ImageBase64 != "" {
+		sum := sha256.Sum256([]byte(msg.ImageBase64))
+		return "img:" + hex.EncodeToString(sum[:16])
+	}
+	if msg.Text != "" {
+		sum := sha256.Sum256([]byte(msg.Text))
+		return "txt:" + hex.EncodeToString(sum[:16])
+	}
+	return ""
+}
+
 func (h *Handler) clipboardLoop() {
 	if initial, err := h.backend.ReadClipboard(); err == nil {
-		h.clipMu.Lock()
-		h.lastClipText = initial
-		h.clipMu.Unlock()
+		if fp := clipboardFingerprint(initial); fp != "" {
+			h.clipMu.Lock()
+			h.lastClipHash = fp
+			h.clipMu.Unlock()
+		}
 	}
 	ticker := time.NewTicker(900 * time.Millisecond)
 	defer ticker.Stop()
@@ -380,18 +396,25 @@ func (h *Handler) clipboardLoop() {
 		case <-h.done:
 			return
 		case <-ticker.C:
-			text, err := h.backend.ReadClipboard()
-			if err != nil || text == "" {
+			msg, err := h.backend.ReadClipboard()
+			if err != nil {
+				continue
+			}
+			fp := clipboardFingerprint(msg)
+			if fp == "" {
 				continue
 			}
 			h.clipMu.Lock()
-			changed := text != h.lastClipText
+			changed := fp != h.lastClipHash
 			if changed {
-				h.lastClipText = text
+				h.lastClipHash = fp
 			}
 			h.clipMu.Unlock()
-			if changed && len(text) <= 256*1024 {
-				_ = h.sendJSON(protocol.MsgClipboard, protocol.ClipboardMsg{Text: text})
+			if !changed {
+				continue
+			}
+			if len(msg.Text) <= 512*1024 && len(msg.ImageBase64) <= 16*1024*1024 {
+				_ = h.sendJSON(protocol.MsgClipboard, msg)
 			}
 		}
 	}
@@ -445,11 +468,16 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 
 	case protocol.MsgClipboard:
 		var msg protocol.ClipboardMsg
-		if json.Unmarshal(payload, &msg) == nil && msg.Text != "" {
-			h.clipMu.Lock()
-			h.lastClipText = msg.Text
-			h.clipMu.Unlock()
-			_ = h.backend.WriteClipboard(msg.Text)
+		if json.Unmarshal(payload, &msg) == nil && (msg.Text != "" || msg.ImageBase64 != "") {
+			if fp := clipboardFingerprint(msg); fp != "" {
+				h.clipMu.Lock()
+				h.lastClipHash = fp
+				h.clipMu.Unlock()
+			}
+			// Run clipboard write in goroutine so large PNG decode never stalls readLoop/input!
+			go func(m protocol.ClipboardMsg) {
+				_ = h.backend.WriteClipboard(m)
+			}(msg)
 		}
 
 	case protocol.MsgTermOpen:
