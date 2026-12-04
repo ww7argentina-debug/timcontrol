@@ -233,6 +233,25 @@ function udpBroadcastDiscover(
           // ignore
         }
       }
+      // On macOS 15 Sequoia, sending a standard mDNS PTR query for _timcontrol._tcp.local
+      // to 224.0.0.251:5353 triggers the OS "Allow Local Network" prompt and registers
+      // TimControl cleanly in System Settings -> Privacy & Security -> Local Network!
+      if (process.platform === 'darwin') {
+        const mdnsQuery = Buffer.from([
+          0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+          11, ...Buffer.from('_timcontrol'),
+          4, ...Buffer.from('_tcp'),
+          5, ...Buffer.from('local'),
+          0x00,
+          0x00, 0x0c, // QTYPE = PTR
+          0x00, 0x01, // QCLASS = IN
+        ]);
+        try {
+          sock.send(mdnsQuery, 0, mdnsQuery.length, 5353, '224.0.0.251', () => {});
+        } catch {
+          // ignore
+        }
+      }
     };
 
     try {
@@ -540,7 +559,24 @@ app.whenReady().then(() => {
           await execFileAsync('rm', ['-rf', dstApp]);
           await execFileAsync('cp', ['-R', srcApp, dstApp]);
           await execFileAsync('xattr', ['-cr', dstApp]).catch(() => {});
-          await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', dstApp]).catch(() => {});
+          // Keep the CI unique-LC_UUID + entitlements signature intact; if user installed a persistent
+          // local signing cert ("TimControl Local Sign"), re-sign preserving entitlements so macOS 15
+          // keeps the Local Network grant permanently across upgrades!
+          try {
+            const { stdout } = await execFileAsync('security', ['find-identity', '-v', '-p', 'codesigning']);
+            if (stdout.includes('TimControl Local Sign')) {
+              await execFileAsync('codesign', [
+                '--force',
+                '--deep',
+                '--preserve-metadata=entitlements',
+                '--sign',
+                'TimControl Local Sign',
+                dstApp,
+              ]);
+            }
+          } catch {
+            // keep CI signature
+          }
         } finally {
           await execFileAsync('hdiutil', ['detach', mntDir, '-force']).catch(() => {});
           fs.rmSync(tmpDmg, { force: true });
