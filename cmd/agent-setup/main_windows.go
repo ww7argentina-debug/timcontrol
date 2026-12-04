@@ -853,13 +853,14 @@ func upgradeSetupSelf(repo, token string) (bool, string, error) {
 		return false, "", fmt.Errorf("写入新版向导失败: %w", err)
 	}
 
-	// Also refresh installed copy in Program Files if different
+	// Also refresh installed copy in Program Files if different & ensure Start Menu shortcut exists
 	installedSetup := `C:\Program Files\TimControl\TimControl-Setup.exe`
 	if !strings.EqualFold(filepath.Clean(exePath), filepath.Clean(installedSetup)) {
 		if raw, err := os.ReadFile(exePath); err == nil && len(raw) > 0 {
 			_ = os.WriteFile(installedSetup, raw, 0755)
 		}
 	}
+	createStartMenuShortcut(installedSetup)
 	return true, latestVer, nil
 }
 
