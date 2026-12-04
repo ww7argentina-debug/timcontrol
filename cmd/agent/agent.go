@@ -96,7 +96,7 @@ func (a *Agent) serveDirectLAN(ctx context.Context) {
 			return
 		}
 		log.Printf("[agent] direct LAN connection from %s", r.RemoteAddr)
-		h := session.NewHandler(ws, a.cfg.AccessSecret, a.cfg.DeviceID, a.backend, "LAN")
+		h := session.NewHandler(ws, a.cfg, a.backend, "LAN")
 		go h.Run()
 	})
 
@@ -270,6 +270,6 @@ func (a *Agent) openRelayedTunnel(ctx context.Context, sid string) {
 		return
 	}
 	log.Printf("[agent] joined VPS Relay tunnel sid=%s", sid[:8])
-	h := session.NewHandler(ws, a.cfg.AccessSecret, a.cfg.DeviceID, a.backend, "Relay")
+	h := session.NewHandler(ws, a.cfg, a.backend, "Relay")
 	h.Run()
 }

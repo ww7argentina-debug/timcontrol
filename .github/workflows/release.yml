@@ -34,11 +34,14 @@ jobs:
           CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -ldflags="-s -w" -o release-assets/timcontrol-agent-linux-arm64 ./cmd/agent
           CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o release-assets/timcontrol-relay-linux-amd64 ./cmd/relay
           CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -ldflags="-s -w" -o release-assets/timcontrol-relay-linux-arm64 ./cmd/relay
+          cp deploy/windows/timcontrol-win.ps1 release-assets/
           cp deploy/windows/install-agent.ps1 release-assets/
           cp deploy/windows/uninstall-agent.ps1 release-assets/
+          cp deploy/ubuntu/timcontrol-linux.sh release-assets/
           cp deploy/ubuntu/install-agent.sh release-assets/
           cp deploy/ubuntu/setup-headless-desktop.sh release-assets/
           cp deploy/relay/install-relay.sh release-assets/
+          cp deploy/mac/timcontrol-mac.sh release-assets/
       - uses: actions/upload-artifact@v4
         with:
           name: go-binaries
@@ -110,16 +113,31 @@ jobs:
           name: TimControl ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
           body: |
-            ### macOS 主控端下载安装
-            - **Apple Silicon (M1/M2/M3/M4)**: 下载 `TimControl-*-mac-arm64.dmg`
-            - **Intel Mac**: 下载 `TimControl-*-mac-x64.dmg`
-            - 拖入「应用程序」后，首次打开如遇 macOS 未签名提示，在终端运行一次：
+            ### 一键安装 / 一键升级 / 一键卸载（Mac · Windows · Ubuntu/VPS）
+
+            - **macOS 主控端**（自动识别 M 芯片 / Intel，自动去除未公证弹窗并注册 `timcontrol-ctl` 命令）：
+              下载 `timcontrol-mac.sh`，执行：
               ```bash
-              xattr -cr /Applications/TimControl.app
+              chmod +x timcontrol-mac.sh
+              ./timcontrol-mac.sh install --token <你的GitHub_Token>
+              # 以后随时：timcontrol-ctl upgrade / timcontrol-ctl uninstall [--purge]
+              ```
+              > 也可在客户端内的「设置」里点击 **检查客户端更新 → 一键升级**，以及在远程控制工具栏点击 **升级被控端** 远程一键升级 Windows / Ubuntu！
+
+            - **Windows 被控机 / Unraid Win VM**（管理员 PowerShell，注册 LocalSystem 服务 + `timcontrol-ctl` 全局命令）：
+              下载 `timcontrol-win.ps1`，执行：
+              ```powershell
+              Set-ExecutionPolicy -Scope Process Bypass
+              .\timcontrol-win.ps1 install -RelayURL "ws://VPS_IP:17880" -RelaySecret "中继密钥" -AccessSecret "访问密码" -Name "Unraid-Win11-VM" -Group "Unraid VM" -Token "ghp_xxx"
+              # 以后随时：timcontrol-ctl upgrade / timcontrol-ctl uninstall [-Purge]
               ```
 
-            ### 被控端 & VPS 中继部署
-            - **Windows（物理机 / Unraid VM）**: 下载 `timcontrol-agent-windows-amd64.exe` 与 `install-agent.ps1`（管理员 PowerShell 运行，自动注册 LocalSystem 服务，支持 UAC/锁屏/Ctrl+Alt+Del）
-            - **Ubuntu（国外 VPS / Unraid VM）**: 下载 `timcontrol-agent-linux-amd64` 与 `install-agent.sh`（自动注册 systemd root 服务）
-            - **海外 VPS 中继枢纽**: 下载 `timcontrol-relay-linux-amd64` 与 `install-relay.sh`
+            - **海外 Ubuntu VPS（中继 + 被控端 + 可选 1080p 无头虚拟桌面）**：
+              下载 `timcontrol-linux.sh`，执行：
+              ```bash
+              chmod +x timcontrol-linux.sh
+              sudo ./timcontrol-linux.sh install-relay --port 17880 --token ghp_xxx
+              sudo ./timcontrol-linux.sh install-agent --relay "ws://127.0.0.1:17880" --relay-secret "中继密钥" --access-secret "访问密码" --with-desktop --token ghp_xxx
+              # 以后随时：sudo timcontrol-ctl upgrade / sudo timcontrol-ctl uninstall [--purge]
+              ```
           files: all-artifacts/*

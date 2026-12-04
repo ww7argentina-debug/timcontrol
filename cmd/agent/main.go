@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/timcontrol/timcontrol/pkg/config"
+	"github.com/timcontrol/timcontrol/pkg/updater"
 )
 
 func main() {
@@ -21,13 +22,22 @@ func main() {
 	deviceName := flag.String("name", "", "friendly device name")
 	group := flag.String("group", "", "device group (e.g. 'Unraid VM', 'Home LAN', 'Overseas VPS')")
 	lanPort := flag.Int("lan-port", 0, "local LAN direct port (default 17890)")
+	githubRepo := flag.String("github-repo", "", "GitHub repository owner/name for one-click upgrades")
+	githubToken := flag.String("github-token", "", "GitHub token for private repo release upgrades")
+	forceUpgrade := flag.Bool("force", false, "force reinstall even if already on latest version")
 	saveCfg := flag.Bool("save", false, "save overridden flags into config file")
 	printCfg := flag.Bool("print-config", false, "print active config and exit")
+	showVersion := flag.Bool("version", false, "print agent version and exit")
 
 	workerMode := flag.Bool("worker", false, "internal: Windows active-session desktop worker mode")
 	workerAddr := flag.String("worker-addr", "", "internal: worker loopback bind addr")
 	workerToken := flag.String("worker-token", "", "internal: worker auth token")
 	flag.Parse()
+
+	if *showVersion || (flag.NArg() > 0 && flag.Arg(0) == "version") {
+		fmt.Printf("timcontrol-agent v%s\n", config.Version)
+		return
+	}
 
 	if *workerMode {
 		if err := runDesktopWorker(*workerAddr, *workerToken); err != nil {
@@ -57,6 +67,12 @@ func main() {
 	if v := os.Getenv("TIMCONTROL_GROUP"); v != "" {
 		cfg.Group = v
 	}
+	if v := os.Getenv("TIMCONTROL_GITHUB_REPO"); v != "" {
+		cfg.GitHubRepo = v
+	}
+	if v := os.Getenv("TIMCONTROL_GITHUB_TOKEN"); v != "" {
+		cfg.GitHubToken = v
+	}
 
 	// CLI flag overrides
 	if *relayURL != "" {
@@ -77,6 +93,12 @@ func main() {
 	if *lanPort > 0 {
 		cfg.LANPort = *lanPort
 	}
+	if *githubRepo != "" {
+		cfg.GitHubRepo = *githubRepo
+	}
+	if *githubToken != "" {
+		cfg.GitHubToken = *githubToken
+	}
 
 	if *saveCfg {
 		if err := config.SaveJSON(*cfgPath, cfg); err != nil {
@@ -91,8 +113,20 @@ func main() {
 		return
 	}
 
-	// Check service subcommands: install / uninstall
+	// Check lifecycle subcommands: upgrade / install / uninstall
 	if flag.NArg() > 0 {
+		if flag.Arg(0) == "upgrade" {
+			res, err := updater.SelfUpgrade("agent", cfg.GitHubRepo, cfg.GitHubToken, *forceUpgrade)
+			if err != nil {
+				log.Fatalf("upgrade failed: %v", err)
+			}
+			fmt.Println(res.Message)
+			if res.Updated {
+				fmt.Println("正在自动重启 TimControl Agent 服务...")
+				_ = updater.RestartServiceNow("agent")
+			}
+			return
+		}
 		handled, err := handleServiceCommand(flag.Arg(0), *cfgPath)
 		if handled {
 			if err != nil {

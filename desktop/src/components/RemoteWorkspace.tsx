@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   ClipboardCopy,
   FolderOpen,
   Globe,
@@ -53,6 +54,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const [fullscreen, setFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
+  const [upgradeBanner, setUpgradeBanner] = useState('');
+  const [upgradingAgent, setUpgradingAgent] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -158,6 +161,21 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         onFileResp: (resp) => {
           fileListenersRef.current.forEach((fn) => fn(resp));
+        },
+        onControlResp: (resp) => {
+          if (resp.op === 'upgrade') {
+            setUpgradingAgent(false);
+            if (resp.ok) {
+              setUpgradeBanner(
+                resp.restarting
+                  ? `${resp.message || '升级成功'}，被控端正在自动重启服务并重连...`
+                  : resp.message || '当前已是最新版本'
+              );
+            } else {
+              setUpgradeBanner(`远程升级失败: ${resp.error || '未知错误'}`);
+            }
+            window.setTimeout(() => setUpgradeBanner(''), 8000);
+          }
         },
         onLatency: (ms) => setLatency(ms),
       }
@@ -413,6 +431,27 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
           <button
             className="btn btn-sm"
+            title="远程一键升级这台被控机上的 TimControl Agent（从 GitHub Releases 拉取最新版并自动重启服务）"
+            disabled={status !== 'connected' || upgradingAgent}
+            onClick={() => {
+              if (!sessionRef.current) return;
+              if (!window.confirm(`确定从 GitHub (${settings.githubRepo || 'ww7argentina-debug/timcontrol'}) 远程一键升级「${tab.device.name}」的被控端吗？`)) {
+                return;
+              }
+              setUpgradingAgent(true);
+              setUpgradeBanner('正在下发加密远程升级指令，请稍候...');
+              sessionRef.current.requestAgentUpgrade(
+                settings.githubRepo || 'ww7argentina-debug/timcontrol',
+                settings.githubToken || ''
+              );
+            }}
+          >
+            <ArrowUpCircle size={12} />
+            {upgradingAgent ? '升级中...' : '升级被控端'}
+          </button>
+
+          <button
+            className="btn btn-sm"
             title="强制重新探测线路并重连"
             onClick={() => sessionRef.current?.reconnectNow()}
           >
@@ -420,6 +459,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           </button>
         </div>
       </div>
+
+      {upgradeBanner && (
+        <div
+          style={{
+            padding: '7px 14px',
+            background: 'rgba(59, 130, 246, 0.16)',
+            borderBottom: '1px solid var(--border)',
+            color: '#93c5fd',
+            fontSize: 12,
+          }}
+        >
+          {upgradeBanner}
+        </div>
+      )}
 
       {/* Desktop View */}
       <div

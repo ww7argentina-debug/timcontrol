@@ -18,6 +18,9 @@ export const MsgType = {
 
   Ping: 0x30,
   Pong: 0x31,
+
+  ControlReq: 0x40,
+  ControlResp: 0x41,
 } as const;
 
 export interface DisplayInfo {
@@ -110,6 +113,17 @@ export interface FileResp {
   offset?: number;
   total_size?: number;
   eof?: boolean;
+}
+
+export interface ControlResp {
+  req_id: string;
+  op: string;
+  ok: boolean;
+  updated?: boolean;
+  version?: string;
+  message?: string;
+  error?: string;
+  restarting?: boolean;
 }
 
 export interface FrameRect {

@@ -19,6 +19,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultMaxFps: 24,
   defaultScale: 1.0,
   preferLan: true,
+  githubRepo: 'ww7argentina-debug/timcontrol',
+  githubToken: '',
 };
 
 function loadSettings(): AppSettings {

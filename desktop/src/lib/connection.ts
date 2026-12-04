@@ -1,5 +1,6 @@
 import { completeClientHandshake, createClientAuthInit, E2EECipher, AuthRespMsg } from './e2ee';
 import {
+  ControlResp,
   decodeFramePacket,
   decodeJSONPayload,
   encodeFrameAck,
@@ -24,6 +25,7 @@ export interface SessionCallbacks {
   onTermData?: (id: string, dataBase64: string) => void;
   onTermClose?: (id: string, reason: string) => void;
   onFileResp?: (resp: FileResp) => void;
+  onControlResp?: (resp: ControlResp) => void;
   onLatency?: (ms: number) => void;
 }
 
@@ -398,6 +400,10 @@ export class TimControlSession {
         this.cb.onFileResp?.(decodeJSONPayload<FileResp>(payload));
         break;
       }
+      case MsgType.ControlResp: {
+        this.cb.onControlResp?.(decodeJSONPayload<ControlResp>(payload));
+        break;
+      }
       case MsgType.Pong: {
         const msg = decodeJSONPayload<{ ts: number }>(payload);
         if (msg.ts) {
@@ -460,5 +466,15 @@ export class TimControlSession {
 
   public sendFileReq(req: Record<string, unknown>): void {
     this.sendJSON(MsgType.FileReq, req);
+  }
+
+  public requestAgentUpgrade(githubRepo: string, githubToken: string, force = false): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: `upg-${Date.now()}`,
+      op: 'upgrade',
+      github_repo: githubRepo,
+      github_token: githubToken,
+      force,
+    });
   }
 }

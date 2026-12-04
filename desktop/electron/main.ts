@@ -1,7 +1,13 @@
 import { app, BrowserWindow, clipboard, ipcMain, Menu, shell } from 'electron';
+import { execFile } from 'node:child_process';
 import dgram from 'node:dgram';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_GITHUB_REPO = 'ww7argentina-debug/timcontrol';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -164,6 +170,101 @@ app.whenReady().then(() => {
     clipboard.writeText(text || '');
   });
   ipcMain.handle('timcontrol:platform', () => process.platform);
+  ipcMain.handle('timcontrol:version', () => app.getVersion());
+
+  ipcMain.handle('timcontrol:check-update', async (_ev, opts: { repo?: string; token?: string }) => {
+    const repo = (opts?.repo || DEFAULT_GITHUB_REPO).trim();
+    const token = (opts?.token || '').trim();
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': `TimControl/${app.getVersion()}`,
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+    if (!resp.ok) {
+      if (resp.status === 404) {
+        throw new Error('未找到 Release（私有仓库请在「设置」中填入 GitHub Token）');
+      }
+      throw new Error(`检查更新失败 (HTTP ${resp.status})`);
+    }
+    const rel = (await resp.json()) as {
+      tag_name: string;
+      html_url: string;
+      assets: Array<{ name: string; url: string; browser_download_url: string }>;
+    };
+    const currentVersion = app.getVersion().replace(/^v/, '');
+    const latestVersion = (rel.tag_name || '').replace(/^v/, '');
+    const hasUpdate = latestVersion !== '' && latestVersion !== currentVersion;
+
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const wantSuffix = process.platform === 'darwin' ? `mac-${arch}.dmg` : `win-x64.exe`;
+    const asset = rel.assets.find((a) => a.name.endsWith(wantSuffix));
+
+    return {
+      hasUpdate,
+      currentVersion,
+      latestVersion,
+      releaseUrl: rel.html_url,
+      assetName: asset?.name || '',
+      assetUrl: token ? asset?.url || '' : asset?.browser_download_url || '',
+      browserUrl: asset?.browser_download_url || rel.html_url,
+    };
+  });
+
+  ipcMain.handle(
+    'timcontrol:install-update',
+    async (_ev, opts: { assetUrl: string; browserUrl: string; assetName: string; token?: string }) => {
+      if (!opts.assetUrl) {
+        await shell.openExternal(opts.browserUrl);
+        return { ok: true, message: '已在浏览器打开发布页面' };
+      }
+
+      const headers: Record<string, string> = {
+        'User-Agent': `TimControl/${app.getVersion()}`,
+      };
+      if (opts.token) {
+        headers.Authorization = `Bearer ${opts.token.trim()}`;
+        headers.Accept = 'application/octet-stream';
+      }
+
+      const resp = await fetch(opts.assetUrl, { headers, redirect: 'follow' });
+      if (!resp.ok) {
+        throw new Error(`下载更新包失败 (HTTP ${resp.status})`);
+      }
+      const buf = Buffer.from(await resp.arrayBuffer());
+
+      if (process.platform === 'darwin') {
+        const tmpDmg = path.join(os.tmpdir(), `timcontrol-update-${Date.now()}.dmg`);
+        const mntDir = path.join(os.tmpdir(), `timcontrol-mnt-${Date.now()}`);
+        fs.writeFileSync(tmpDmg, buf);
+        fs.mkdirSync(mntDir, { recursive: true });
+        try {
+          await execFileAsync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mntDir, tmpDmg]);
+          const srcApp = path.join(mntDir, 'TimControl.app');
+          const dstApp = '/Applications/TimControl.app';
+          await execFileAsync('rm', ['-rf', dstApp]);
+          await execFileAsync('cp', ['-R', srcApp, dstApp]);
+          await execFileAsync('xattr', ['-cr', dstApp]).catch(() => {});
+        } finally {
+          await execFileAsync('hdiutil', ['detach', mntDir, '-force']).catch(() => {});
+          fs.rmSync(tmpDmg, { force: true });
+          fs.rmSync(mntDir, { recursive: true, force: true });
+        }
+        // Relaunch updated app cleanly
+        execFile('open', ['-n', '/Applications/TimControl.app']);
+        setTimeout(() => app.quit(), 600);
+        return { ok: true, message: '已安装最新版本，正在重启 TimControl...' };
+      }
+
+      // Windows portable client: download to Downloads folder and reveal
+      const dlDir = app.getPath('downloads');
+      const outPath = path.join(dlDir, opts.assetName || 'TimControl-latest.exe');
+      fs.writeFileSync(outPath, buf);
+      shell.showItemInFolder(outPath);
+      return { ok: true, message: `新版客户端已下载到: ${outPath}` };
+    }
+  );
 
   createWindow();
 

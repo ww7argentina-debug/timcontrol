@@ -16,6 +16,7 @@ import (
 	"github.com/timcontrol/timcontrol/pkg/crypto"
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 	"github.com/timcontrol/timcontrol/pkg/sysinfo"
+	"github.com/timcontrol/timcontrol/pkg/updater"
 )
 
 // Handler manages a single authenticated, end-to-end encrypted control session
@@ -24,6 +25,8 @@ type Handler struct {
 	ws           *websocket.Conn
 	accessSecret string
 	deviceID     string
+	githubRepo   string
+	githubToken  string
 	backend      DesktopBackend
 	transportTag string // "LAN" or "Relay"
 
@@ -48,11 +51,13 @@ type Handler struct {
 	lastClipText string
 }
 
-func NewHandler(ws *websocket.Conn, accessSecret, deviceID string, backend DesktopBackend, transportTag string) *Handler {
+func NewHandler(ws *websocket.Conn, cfg *config.AgentConfig, backend DesktopBackend, transportTag string) *Handler {
 	return &Handler{
 		ws:           ws,
-		accessSecret: accessSecret,
-		deviceID:     deviceID,
+		accessSecret: cfg.AccessSecret,
+		deviceID:     cfg.DeviceID,
+		githubRepo:   cfg.GitHubRepo,
+		githubToken:  cfg.GitHubToken,
 		backend:      backend,
 		transportTag: transportTag,
 		done:         make(chan struct{}),
@@ -397,6 +402,56 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 		if json.Unmarshal(payload, &p) == nil {
 			_ = h.sendJSON(protocol.MsgPong, p)
 		}
+
+	case protocol.MsgControlReq:
+		var req protocol.ControlReq
+		if json.Unmarshal(payload, &req) == nil {
+			go h.handleControlReq(req)
+		}
+	}
+}
+
+func (h *Handler) handleControlReq(req protocol.ControlReq) {
+	switch req.Op {
+	case "upgrade":
+		repo := req.GitHubRepo
+		if repo == "" {
+			repo = h.githubRepo
+		}
+		token := req.GitHubToken
+		if token == "" {
+			token = h.githubToken
+		}
+		res, err := updater.SelfUpgrade("agent", repo, token, req.Force)
+		if err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:      req.ReqID,
+			Op:         req.Op,
+			OK:         true,
+			Updated:    res.Updated,
+			Version:    res.LatestVersion,
+			Message:    res.Message,
+			Restarting: res.Updated,
+		})
+		if res.Updated {
+			log.Printf("[session:%s] remote self-upgrade complete (%s), restarting service...", h.transportTag, res.Message)
+			updater.ScheduleServiceRestart("agent")
+		}
+	default:
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID: req.ReqID,
+			Op:    req.Op,
+			OK:    false,
+			Error: "unsupported control op: " + req.Op,
+		})
 	}
 }
 

@@ -1,0 +1,241 @@
+package updater
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/timcontrol/timcontrol/pkg/config"
+)
+
+type ReleaseInfo struct {
+	TagName string `json:"tag_name"`
+	Name    string `json:"name"`
+	HTMLURL string `json:"html_url"`
+	Assets  []struct {
+		ID                 int64  `json:"id"`
+		Name               string `json:"name"`
+		URL                string `json:"url"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+		Size               int64  `json:"size"`
+	} `json:"assets"`
+}
+
+type UpgradeResult struct {
+	Updated        bool   `json:"updated"`
+	CurrentVersion string `json:"current_version"`
+	LatestVersion  string `json:"latest_version"`
+	AssetName      string `json:"asset_name,omitempty"`
+	Message        string `json:"message"`
+}
+
+func normalizeVer(v string) string {
+	return strings.TrimPrefix(strings.TrimSpace(v), "v")
+}
+
+// ExpectedAssetName returns the exact GitHub Release binary asset name for component ("agent" or "relay").
+func ExpectedAssetName(component string) string {
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	return fmt.Sprintf("timcontrol-%s-%s-%s%s", component, runtime.GOOS, runtime.GOARCH, ext)
+}
+
+// FetchLatestRelease queries GitHub Releases API (works for both private repos with token and public repos).
+func FetchLatestRelease(repo, token string) (*ReleaseInfo, error) {
+	if repo == "" {
+		repo = config.DefaultGitHubRepo
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "TimControl/"+config.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("未找到仓库或 Release（若是私有仓库请传入 GitHub Token: --token 或设置 GITHUB_TOKEN）")
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("GitHub API 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var rel ReleaseInfo
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return nil, err
+	}
+	return &rel, nil
+}
+
+// SelfUpgrade downloads the latest binary from GitHub Releases and replaces the running executable atomically.
+func SelfUpgrade(component, repo, token string, force bool) (*UpgradeResult, error) {
+	if repo == "" {
+		repo = config.DefaultGitHubRepo
+	}
+	if token == "" {
+		token = os.Getenv("GITHUB_TOKEN")
+		if token == "" {
+			token = os.Getenv("GH_TOKEN")
+		}
+	}
+
+	rel, err := FetchLatestRelease(repo, token)
+	if err != nil {
+		return nil, err
+	}
+
+	curVer := normalizeVer(config.Version)
+	latestVer := normalizeVer(rel.TagName)
+	if !force && curVer == latestVer {
+		return &UpgradeResult{
+			Updated:        false,
+			CurrentVersion: curVer,
+			LatestVersion:  latestVer,
+			Message:        fmt.Sprintf("当前已是最新版本 v%s", curVer),
+		}, nil
+	}
+
+	wantAsset := ExpectedAssetName(component)
+	var downloadURL string
+	for _, a := range rel.Assets {
+		if a.Name == wantAsset {
+			if token != "" {
+				// GitHub API asset endpoint works seamlessly on Private repos with Bearer token
+				downloadURL = a.URL
+			} else {
+				downloadURL = a.BrowserDownloadURL
+			}
+			break
+		}
+	}
+	if downloadURL == "" {
+		return nil, fmt.Errorf("Release %s 中未找到匹配当前平台的二进制文件: %s", rel.TagName, wantAsset)
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+
+	tmpPath := exePath + ".new"
+	if err := downloadAsset(downloadURL, token, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+
+	if err := replaceBinary(exePath, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+
+	return &UpgradeResult{
+		Updated:        true,
+		CurrentVersion: curVer,
+		LatestVersion:  latestVer,
+		AssetName:      wantAsset,
+		Message:        fmt.Sprintf("已从 v%s 升级到 v%s（%s）", curVer, latestVer, wantAsset),
+	}, nil
+}
+
+func downloadAsset(url, token, dstPath string) error {
+	client := &http.Client{Timeout: 5 * time.Minute}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "TimControl/"+config.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/octet-stream")
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载失败 HTTP %d", resp.StatusCode)
+	}
+
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+func replaceBinary(exePath, tmpPath string) error {
+	if runtime.GOOS == "windows" {
+		// On Windows, a running .exe cannot be overwritten directly, but CAN be renamed!
+		oldPath := exePath + ".old"
+		_ = os.Remove(oldPath)
+		if err := os.Rename(exePath, oldPath); err != nil {
+			return fmt.Errorf("重命名旧程序失败（请使用管理员权限）: %w", err)
+		}
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			// Rollback on failure
+			_ = os.Rename(oldPath, exePath)
+			return fmt.Errorf("替换新程序失败: %w", err)
+		}
+		return nil
+	}
+	// On Unix/Linux, atomic rename replaces the inode cleanly while the old process keeps running.
+	if err := os.Chmod(tmpPath, 0755); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, exePath)
+}
+
+// RestartServiceNow synchronously triggers an OS service restart (used by CLI `upgrade`).
+func RestartServiceNow(component string) error {
+	if runtime.GOOS == "windows" {
+		svcName := "TimControlAgent"
+		if component == "relay" {
+			svcName = "TimControlRelay"
+		}
+		return exec.Command("cmd.exe", "/C", fmt.Sprintf("net stop %s & timeout /t 2 /nobreak >nul & net start %s", svcName, svcName)).Run()
+	}
+	unit := "timcontrol-agent"
+	if component == "relay" {
+		unit = "timcontrol-relay"
+	}
+	return exec.Command("systemctl", "restart", unit).Run()
+}
+
+// ScheduleServiceRestart restarts the OS service asynchronously so remote upgrade responses can flush first.
+func ScheduleServiceRestart(component string) {
+	go func() {
+		time.Sleep(1200 * time.Millisecond)
+		_ = RestartServiceNow(component)
+	}()
+}

@@ -24,6 +24,9 @@ const (
 
 	MsgPing byte = 0x30 // Bidirectional: RTT ping
 	MsgPong byte = 0x31 // Bidirectional: RTT pong
+
+	MsgControlReq  byte = 0x40 // Client -> Agent: privileged lifecycle op (remote upgrade, restart)
+	MsgControlResp byte = 0x41 // Agent -> Client: lifecycle op response
 )
 
 const (
@@ -202,6 +205,25 @@ type FileResp struct {
 
 type PingPongMsg struct {
 	TS int64 `json:"ts"`
+}
+
+type ControlReq struct {
+	ReqID       string `json:"req_id"`
+	Op          string `json:"op"` // "upgrade"
+	GitHubRepo  string `json:"github_repo,omitempty"`
+	GitHubToken string `json:"github_token,omitempty"`
+	Force       bool   `json:"force,omitempty"`
+}
+
+type ControlResp struct {
+	ReqID      string `json:"req_id"`
+	Op         string `json:"op"`
+	OK         bool   `json:"ok"`
+	Updated    bool   `json:"updated,omitempty"`
+	Version    string `json:"version,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Restarting bool   `json:"restarting,omitempty"`
 }
 
 // FrameRect is one dirty tile/region encoded as JPEG or PNG.

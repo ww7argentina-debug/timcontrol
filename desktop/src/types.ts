@@ -10,6 +10,18 @@ export interface AppSettings {
   defaultMaxFps: number;
   defaultScale: number;
   preferLan: boolean;
+  githubRepo: string;
+  githubToken: string;
+}
+
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  assetName: string;
+  assetUrl: string;
+  browserUrl: string;
 }
 
 export interface ManualDevice {
@@ -36,9 +48,17 @@ declare global {
   interface Window {
     timcontrol?: {
       platform: string;
+      getVersion: () => Promise<string>;
       discoverLAN: () => Promise<DeviceInfo[]>;
       readClipboard: () => Promise<string>;
       writeClipboard: (text: string) => Promise<void>;
+      checkUpdate: (opts: { repo?: string; token?: string }) => Promise<UpdateCheckResult>;
+      installUpdate: (opts: {
+        assetUrl: string;
+        browserUrl: string;
+        assetName: string;
+        token?: string;
+      }) => Promise<{ ok: boolean; message: string }>;
     };
   }
 }

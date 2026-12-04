@@ -11,7 +11,8 @@ import (
 )
 
 const (
-	Version           = "0.1.0"
+	Version           = "0.2.0"
+	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
 	DefaultBeaconPort = 17891
@@ -23,6 +24,8 @@ type RelayConfig struct {
 	RelaySecret string `json:"relay_secret"`
 	TLSCert     string `json:"tls_cert,omitempty"`
 	TLSKey      string `json:"tls_key,omitempty"`
+	GitHubRepo  string `json:"github_repo,omitempty"`
+	GitHubToken string `json:"github_token,omitempty"`
 }
 
 // AgentConfig holds configuration for timcontrol-agent (installed on Windows / Ubuntu targets).
@@ -36,6 +39,8 @@ type AgentConfig struct {
 	LANPort      int    `json:"lan_port"`       // local direct-connect WebSocket port (default 17890)
 	EnableLAN    bool   `json:"enable_lan"`     // allow ultra-low-latency direct LAN connection
 	EnableBeacon bool   `json:"enable_beacon"`  // broadcast presence on local LAN UDP 17891
+	GitHubRepo   string `json:"github_repo,omitempty"`
+	GitHubToken  string `json:"github_token,omitempty"`
 }
 
 // RandomHex returns n random bytes encoded as lowercase hex.

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
-import { AppSettings, ManualDevice } from '../types';
+import { ArrowUpCircle, X } from 'lucide-react';
+import { AppSettings, ManualDevice, UpdateCheckResult } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -10,6 +10,54 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onSave, onClose }) => {
   const [form, setForm] = useState<AppSettings>({ ...settings });
+  const [updateMsg, setUpdateMsg] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  const handleCheckUpdate = async () => {
+    if (!window.timcontrol) {
+      setUpdateMsg('仅桌面客户端支持自动升级检查');
+      return;
+    }
+    setChecking(true);
+    setUpdateMsg('正在向 GitHub Releases 检查最新版本...');
+    try {
+      const res = await window.timcontrol.checkUpdate({
+        repo: form.githubRepo,
+        token: form.githubToken,
+      });
+      setUpdateInfo(res);
+      if (res.hasUpdate) {
+        setUpdateMsg(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}）`);
+      } else {
+        setUpdateMsg(`当前已是最新版本 v${res.currentVersion}`);
+      }
+    } catch (e) {
+      setUpdateMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!window.timcontrol || !updateInfo) return;
+    setInstalling(true);
+    setUpdateMsg(`正在下载并安装 ${updateInfo.assetName || '最新版本'}...`);
+    try {
+      const res = await window.timcontrol.installUpdate({
+        assetUrl: updateInfo.assetUrl,
+        browserUrl: updateInfo.browserUrl,
+        assetName: updateInfo.assetName,
+        token: form.githubToken,
+      });
+      setUpdateMsg(res.message);
+    } catch (e) {
+      setUpdateMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInstalling(false);
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -65,6 +113,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onSave, 
             <option value="cmd-to-ctrl">Command (⌘) → Ctrl（推荐：⌘C/⌘V 复制粘贴更顺手）</option>
             <option value="raw">Command (⌘) → Win / Super（原样映射）</option>
           </select>
+        </div>
+
+        <div style={{ borderTop: '1px solid var(--border)', margin: '14px 0', paddingTop: 12 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8, color: 'var(--text-primary)' }}>
+            一键升级配置（客户端 & 远程一键升级被控机）
+          </div>
+          <div className="field">
+            <label>GitHub 仓库 (owner/repo)</label>
+            <input
+              placeholder="ww7argentina-debug/timcontrol"
+              value={form.githubRepo}
+              onChange={(e) => setForm({ ...form, githubRepo: e.target.value })}
+            />
+          </div>
+          <div className="field">
+            <label>GitHub Token（私有仓库一键升级必填，公开仓库可留空）</label>
+            <input
+              type="password"
+              placeholder="ghp_...（具备 repo 只读权限即可）"
+              value={form.githubToken}
+              onChange={(e) => setForm({ ...form, githubToken: e.target.value })}
+            />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button className="btn btn-sm" onClick={() => void handleCheckUpdate()} disabled={checking || installing}>
+              <ArrowUpCircle size={13} />
+              {checking ? '检查中...' : '检查客户端更新'}
+            </button>
+            {updateInfo?.hasUpdate && (
+              <button className="btn btn-sm btn-primary" onClick={() => void handleInstallUpdate()} disabled={installing}>
+                {installing ? '正在一键升级...' : `一键升级到 v${updateInfo.latestVersion}`}
+              </button>
+            )}
+          </div>
+          {updateMsg && (
+            <div style={{ fontSize: 11, color: '#60a5fa', marginTop: 6 }}>{updateMsg}</div>
+          )}
         </div>
 
         <div className="modal-footer">
