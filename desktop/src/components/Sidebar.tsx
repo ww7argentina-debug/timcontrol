@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Server,
   Settings,
-  ShieldCheck,
   Trash2,
   Wifi,
   Globe,
@@ -61,10 +60,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="sidebar">
       <div className={`sidebar-drag ${isMac ? 'mac-inset' : ''}`}>
         <div className="brand">
-          <div className="brand-icon">
-            <ShieldCheck size={16} />
-          </div>
-          <span>TimControl</span>
+          <img
+            src="./icon.png"
+            alt="TIM control"
+            style={{ width: 32, height: 32, borderRadius: 7, display: 'block' }}
+          />
+          <span>TIM control</span>
         </div>
         <button className="btn btn-icon no-drag" title="中继与安全设置" onClick={onOpenSettings}>
           <Settings size={15} />

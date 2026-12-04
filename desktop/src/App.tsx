@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Globe, Monitor, ShieldCheck, Terminal, Wifi, X } from 'lucide-react';
+import { Globe, Monitor, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
 import { RelaySubscriber } from './lib/relayClient';
 import { AppSettings, ManualDevice, OpenTab, RouteMode } from './types';
@@ -232,10 +232,12 @@ export const App: React.FC = () => {
         {tabs.length === 0 ? (
           <div className="welcome">
             <div className="welcome-hero">
-              <div style={{ display: 'inline-flex', padding: 14, borderRadius: 16, background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)', marginBottom: 16 }}>
-                <ShieldCheck size={32} color="#fff" />
-              </div>
-              <h1>欢迎使用 TimControl</h1>
+              <img
+                src="./icon.png"
+                alt="TIM control"
+                style={{ width: 88, height: 88, marginBottom: 14, display: 'inline-block' }}
+              />
+              <h1>欢迎使用 TIM control</h1>
               <p>
                 为你量身打造的私有全权限远程控制中心：在家自动局域网极速直连 Unraid 虚拟机与 Windows 主机，外出无缝通过你的海外 Ubuntu VPS 加密中继访问。
               </p>

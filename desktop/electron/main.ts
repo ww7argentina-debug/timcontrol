@@ -20,6 +20,7 @@ function createWindow() {
     minHeight: 620,
     backgroundColor: '#0b0f17',
     title: 'TimControl',
+    icon: path.join(__dirname, '../dist/icon.png'),
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
     trafficLightPosition: isMac ? { x: 16, y: 15 } : undefined,
     webPreferences: {
