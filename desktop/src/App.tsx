@@ -1,0 +1,299 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Globe, Monitor, ShieldCheck, Terminal, Wifi, X } from 'lucide-react';
+import { DeviceInfo } from './lib/protocol';
+import { RelaySubscriber } from './lib/relayClient';
+import { AppSettings, ManualDevice, OpenTab, RouteMode } from './types';
+import { Sidebar } from './components/Sidebar';
+import { RemoteWorkspace } from './components/RemoteWorkspace';
+import { AddManualModal, SettingsModal } from './components/Modals';
+
+const SETTINGS_KEY = 'timcontrol_settings_v1';
+const MANUAL_KEY = 'timcontrol_manual_devices_v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  relayUrl: '',
+  relaySecret: '',
+  defaultAccessSecret: '',
+  macKeymapMode: 'cmd-to-ctrl',
+  defaultQuality: 65,
+  defaultMaxFps: 24,
+  defaultScale: 1.0,
+  preferLan: true,
+};
+
+function loadSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return DEFAULT_SETTINGS;
+}
+
+function loadManualDevices(): ManualDevice[] {
+  try {
+    const raw = localStorage.getItem(MANUAL_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export const App: React.FC = () => {
+  const isMac = (window.timcontrol?.platform || navigator.platform).toLowerCase().includes('mac');
+
+  const [settings, setSettings] = useState<AppSettings>(loadSettings);
+  const [manualDevices, setManualDevices] = useState<ManualDevice[]>(loadManualDevices);
+  const [relayDevices, setRelayDevices] = useState<DeviceInfo[]>([]);
+  const [lanDevices, setLanDevices] = useState<DeviceInfo[]>([]);
+  const [relayConnected, setRelayConnected] = useState(false);
+  const [relayStatusText, setRelayStatusText] = useState('未配置 VPS 中继');
+  const [scanningLan, setScanningLan] = useState(false);
+
+  const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showAddManual, setShowAddManual] = useState(false);
+
+  const saveSettings = (next: AppSettings) => {
+    setSettings(next);
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  };
+
+  const addManualDevice = (dev: ManualDevice) => {
+    const next = [...manualDevices, dev];
+    setManualDevices(next);
+    localStorage.setItem(MANUAL_KEY, JSON.stringify(next));
+  };
+
+  const removeManualDevice = (id: string) => {
+    const next = manualDevices.filter((d) => d.id !== id);
+    setManualDevices(next);
+    localStorage.setItem(MANUAL_KEY, JSON.stringify(next));
+  };
+
+  // Subscribe to VPS Relay device updates
+  useEffect(() => {
+    const sub = new RelaySubscriber(
+      settings.relayUrl,
+      settings.relaySecret,
+      (devs) => setRelayDevices(devs),
+      (ok, text) => {
+        setRelayConnected(ok);
+        setRelayStatusText(text);
+      }
+    );
+    sub.start();
+    return () => sub.stop();
+  }, [settings.relayUrl, settings.relaySecret]);
+
+  // Scan home LAN via Electron UDP broadcast
+  const scanLan = useCallback(async () => {
+    if (!window.timcontrol) return;
+    setScanningLan(true);
+    try {
+      const found = await window.timcontrol.discoverLAN();
+      setLanDevices(found.map((d) => ({ ...d, source: 'lan', online: true })));
+    } finally {
+      setScanningLan(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void scanLan();
+  }, [scanLan]);
+
+  // Merge Relay + LAN + Manual devices cleanly (deduplicated by device ID)
+  const allDevices = useMemo<DeviceInfo[]>(() => {
+    const byId = new Map<string, DeviceInfo>();
+    for (const d of relayDevices) {
+      byId.set(d.id, d);
+    }
+    for (const d of lanDevices) {
+      const existing = byId.get(d.id);
+      if (existing) {
+        // Merge freshly discovered LAN IPs onto Relay device so home LAN direct works immediately!
+        const mergedIPs = Array.from(new Set([...(d.lan_ips || []), ...(existing.lan_ips || [])]));
+        byId.set(d.id, { ...existing, lan_ips: mergedIPs, online: true });
+      } else {
+        byId.set(d.id, d);
+      }
+    }
+    for (const m of manualDevices) {
+      byId.set(m.id, {
+        id: m.id,
+        name: m.name,
+        group: m.group,
+        os: m.os,
+        arch: 'amd64',
+        version: '-',
+        lan_ips: [m.host],
+        lan_port: m.port,
+        privileged: true,
+        privilege_label: 'Direct',
+        online: true,
+        last_seen: Math.floor(Date.now() / 1000),
+        source: 'manual',
+        access_secret: m.accessSecret,
+      });
+    }
+    return Array.from(byId.values());
+  }, [relayDevices, lanDevices, manualDevices]);
+
+  const handleConnect = (device: DeviceInfo, routeMode: RouteMode) => {
+    let secret = device.access_secret || settings.defaultAccessSecret;
+    if (!secret) {
+      const entered = window.prompt(`请输入「${device.name}」的端到端访问密钥 (access_secret):`);
+      if (!entered) return;
+      secret = entered.trim();
+      // Save as default if user hadn't configured one yet
+      if (!settings.defaultAccessSecret) {
+        saveSettings({ ...settings, defaultAccessSecret: secret });
+      }
+    }
+
+    const existing = tabs.find((t) => t.device.id === device.id && t.routeMode === routeMode);
+    if (existing) {
+      setActiveTabId(existing.tabId);
+      return;
+    }
+
+    const newTab: OpenTab = {
+      tabId: `${device.id}-${Date.now()}`,
+      device,
+      accessSecret: secret,
+      routeMode,
+      activeView: 'desktop',
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(newTab.tabId);
+  };
+
+  const closeTab = (tabId: string) => {
+    setTabs((prev) => {
+      const next = prev.filter((t) => t.tabId !== tabId);
+      if (activeTabId === tabId) {
+        setActiveTabId(next.length > 0 ? next[next.length - 1].tabId : null);
+      }
+      return next;
+    });
+  };
+
+  const changeTabView = (tabId: string, view: 'desktop' | 'terminal' | 'files') => {
+    setTabs((prev) => prev.map((t) => (t.tabId === tabId ? { ...t, activeView: view } : t)));
+  };
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        isMac={isMac}
+        devices={allDevices}
+        relayConnected={relayConnected}
+        relayStatusText={relayStatusText}
+        scanningLan={scanningLan}
+        onScanLan={() => void scanLan()}
+        onOpenSettings={() => setShowSettings(true)}
+        onOpenAddManual={() => setShowAddManual(true)}
+        onConnect={handleConnect}
+        onRemoveManual={removeManualDevice}
+      />
+
+      <main className="main-area">
+        {tabs.length > 0 && (
+          <div className="tab-bar">
+            {tabs.map((t) => (
+              <div
+                key={t.tabId}
+                className={`tab-item ${t.tabId === activeTabId ? 'active' : ''}`}
+                onClick={() => setActiveTabId(t.tabId)}
+              >
+                <Monitor size={13} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {t.device.name}
+                </span>
+                <span
+                  className="tab-close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(t.tabId);
+                  }}
+                >
+                  <X size={12} />
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tabs.length === 0 ? (
+          <div className="welcome">
+            <div className="welcome-hero">
+              <div style={{ display: 'inline-flex', padding: 14, borderRadius: 16, background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)', marginBottom: 16 }}>
+                <ShieldCheck size={32} color="#fff" />
+              </div>
+              <h1>欢迎使用 TimControl</h1>
+              <p>
+                为你量身打造的私有全权限远程控制中心：在家自动局域网极速直连 Unraid 虚拟机与 Windows 主机，外出无缝通过你的海外 Ubuntu VPS 加密中继访问。
+              </p>
+            </div>
+
+            <div className="feature-grid">
+              <div className="feature-card">
+                <Wifi size={20} color="#34d399" />
+                <h3>智能双通道直连</h3>
+                <p>优先探测家庭局域网直连（1~5ms，不走国外流量），外出自动秒切 VPS 加密中继，断网自动重连。</p>
+              </div>
+              <div className="feature-card">
+                <Globe size={20} color="#60a5fa" />
+                <h3>真正完全权限</h3>
+                <p>Windows LocalSystem 服务支持 UAC 弹窗、锁屏与 Ctrl+Alt+Del；Ubuntu root 服务支持无头虚拟桌面。</p>
+              </div>
+              <div className="feature-card">
+                <Terminal size={20} color="#a78bfa" />
+                <h3>桌面 + 终端 + 文件</h3>
+                <p>内置 SYSTEM PowerShell / Root Bash 终端与全盘拖拽文件管理器，全程 ECDH + AES-256-GCM 端到端加密。</p>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button className="btn btn-primary" onClick={() => setShowSettings(true)}>
+                配置 VPS 中继与密钥
+              </button>
+              <button className="btn" onClick={() => setShowAddManual(true)}>
+                添加直连测试主机
+              </button>
+            </div>
+          </div>
+        ) : (
+          tabs.map((t) => (
+            <RemoteWorkspace
+              key={t.tabId}
+              tab={t}
+              visible={t.tabId === activeTabId}
+              isMac={isMac}
+              settings={settings}
+              onChangeView={(v) => changeTabView(t.tabId, v)}
+            />
+          ))
+        )}
+      </main>
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onSave={saveSettings}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showAddManual && (
+        <AddManualModal
+          onAdd={addManualDevice}
+          onClose={() => setShowAddManual(false)}
+        />
+      )}
+    </div>
+  );
+};

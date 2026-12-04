@@ -1,0 +1,66 @@
+//go:build linux
+
+package terminal
+
+import (
+	"os"
+	"os/exec"
+	"sync"
+
+	"github.com/creack/pty"
+)
+
+type linuxPTY struct {
+	cmd  *exec.Cmd
+	ptmx *os.File
+	once sync.Once
+}
+
+func (l *linuxPTY) Read(p []byte) (int, error)  { return l.ptmx.Read(p) }
+func (l *linuxPTY) Write(p []byte) (int, error) { return l.ptmx.Write(p) }
+func (l *linuxPTY) Resize(cols, rows int) error {
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	return pty.Setsize(l.ptmx, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+}
+func (l *linuxPTY) Close() error {
+	l.once.Do(func() {
+		_ = l.ptmx.Close()
+		if l.cmd.Process != nil {
+			_ = l.cmd.Process.Kill()
+		}
+		_ = l.cmd.Wait()
+	})
+	return nil
+}
+
+// Start opens a full-privilege interactive Linux PTY shell (/bin/bash or /bin/sh).
+func Start(shell string, cols, rows int) (Session, error) {
+	if shell == "" {
+		if _, err := os.Stat("/bin/bash"); err == nil {
+			shell = "/bin/bash"
+		} else {
+			shell = "/bin/sh"
+		}
+	}
+	if cols <= 0 {
+		cols = 100
+	}
+	if rows <= 0 {
+		rows = 30
+	}
+	cmd := exec.Command(shell, "-l")
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
+		Rows: uint16(rows),
+		Cols: uint16(cols),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &linuxPTY{cmd: cmd, ptmx: ptmx}, nil
+}

@@ -1,0 +1,206 @@
+// Binary & JSON protocol definitions matching Go pkg/protocol/messages.go exactly.
+
+export const MsgType = {
+  Frame: 0x01,
+  FrameAck: 0x02,
+  Input: 0x03,
+  SessionConfig: 0x04,
+  HostInfo: 0x05,
+  Clipboard: 0x06,
+
+  TermOpen: 0x10,
+  TermData: 0x11,
+  TermResize: 0x12,
+  TermClose: 0x13,
+
+  FileReq: 0x20,
+  FileResp: 0x21,
+
+  Ping: 0x30,
+  Pong: 0x31,
+} as const;
+
+export interface DisplayInfo {
+  index: number;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  group: string;
+  os: string;
+  arch: string;
+  version: string;
+  lan_ips: string[];
+  lan_port: number;
+  privileged: boolean;
+  privilege_label: string;
+  displays?: DisplayInfo[];
+  online: boolean;
+  last_seen: number;
+  public_ip?: string;
+  // Local UI metadata
+  source?: 'relay' | 'lan' | 'manual';
+  access_secret?: string;
+}
+
+export interface HostInfo {
+  device_id: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  privileged: boolean;
+  privilege_label: string;
+  displays: DisplayInfo[];
+  agent_version: string;
+  desktop_status?: string;
+}
+
+export interface SessionConfig {
+  display_index: number;
+  quality: number;
+  max_fps: number;
+  scale: number;
+  pause_video: boolean;
+  request_keyframe?: boolean;
+}
+
+export interface InputEvent {
+  kind: 'mouse_move' | 'mouse_down' | 'mouse_up' | 'mouse_wheel' | 'key_down' | 'key_up' | 'action';
+  x?: number;
+  y?: number;
+  button?: number;
+  dx?: number;
+  dy?: number;
+  code?: string;
+  key?: string;
+  modifiers?: {
+    ctrl: boolean;
+    alt: boolean;
+    shift: boolean;
+    meta: boolean;
+  };
+  action?: 'ctrl_alt_del' | 'lock_screen' | 'task_manager' | 'release_all';
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mod_time: number;
+  mode?: string;
+}
+
+export interface FileResp {
+  req_id: string;
+  op: string;
+  ok: boolean;
+  error?: string;
+  path?: string;
+  entries?: FileEntry[];
+  transfer_id?: string;
+  data?: string;
+  offset?: number;
+  total_size?: number;
+  eof?: boolean;
+}
+
+export interface FrameRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  codec: number;
+  data: Uint8Array;
+}
+
+export interface FramePacket {
+  seq: number;
+  width: number;
+  height: number;
+  displayIdx: number;
+  flags: number;
+  rects: FrameRect[];
+}
+
+export function decodeFramePacket(payload: Uint8Array): FramePacket | null {
+  if (payload.byteLength < 12) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const seq = view.getUint32(0, false);
+  const width = view.getUint16(4, false);
+  const height = view.getUint16(6, false);
+  const displayIdx = payload[8];
+  const flags = payload[9];
+  const rectCount = view.getUint16(10, false);
+
+  let off = 12;
+  const rects: FrameRect[] = [];
+  for (let i = 0; i < rectCount; i++) {
+    if (off + 13 > payload.byteLength) break;
+    const x = view.getUint16(off, false);
+    const y = view.getUint16(off + 2, false);
+    const w = view.getUint16(off + 4, false);
+    const h = view.getUint16(off + 6, false);
+    const codec = payload[off + 8];
+    const dlen = view.getUint32(off + 9, false);
+    off += 13;
+    if (off + dlen > payload.byteLength) break;
+    rects.push({
+      x,
+      y,
+      w,
+      h,
+      codec,
+      data: payload.subarray(off, off + dlen),
+    });
+    off += dlen;
+  }
+  return { seq, width, height, displayIdx, flags, rects };
+}
+
+export function encodeFrameAck(seq: number): Uint8Array {
+  const buf = new Uint8Array(5);
+  buf[0] = MsgType.FrameAck;
+  new DataView(buf.buffer).setUint32(1, seq, false);
+  return buf;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+export function encodeJSONMessage(msgType: number, obj: unknown): Uint8Array {
+  const jsonBytes = textEncoder.encode(JSON.stringify(obj));
+  const out = new Uint8Array(1 + jsonBytes.length);
+  out[0] = msgType;
+  out.set(jsonBytes, 1);
+  return out;
+}
+
+export function decodeJSONPayload<T>(payload: Uint8Array): T {
+  return JSON.parse(textDecoder.decode(payload)) as T;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}

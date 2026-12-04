@@ -1,0 +1,125 @@
+name: Build & Release TimControl
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-go:
+    name: Build Go Agents & VPS Relay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run Go tests
+        run: go test -v ./...
+      - name: Cross-compile static binaries (Windows & Ubuntu)
+        run: |
+          mkdir -p release-assets
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o release-assets/timcontrol-agent-windows-amd64.exe ./cmd/agent
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o release-assets/timcontrol-relay-windows-amd64.exe ./cmd/relay
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o release-assets/timcontrol-agent-linux-amd64 ./cmd/agent
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -ldflags="-s -w" -o release-assets/timcontrol-agent-linux-arm64 ./cmd/agent
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o release-assets/timcontrol-relay-linux-amd64 ./cmd/relay
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -ldflags="-s -w" -o release-assets/timcontrol-relay-linux-arm64 ./cmd/relay
+          cp deploy/windows/install-agent.ps1 release-assets/
+          cp deploy/windows/uninstall-agent.ps1 release-assets/
+          cp deploy/ubuntu/install-agent.sh release-assets/
+          cp deploy/ubuntu/setup-headless-desktop.sh release-assets/
+          cp deploy/relay/install-relay.sh release-assets/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-binaries
+          path: release-assets/*
+
+  build-mac:
+    name: Build macOS App (.dmg arm64 & x64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies & build macOS DMG
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install --ignore-scripts=false
+          npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-client
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+
+  build-win-client:
+    name: Build Windows Controller (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies & build Windows Portable
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install --ignore-scripts=false
+          npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-client
+          path: desktop/release/*.exe
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-go, build-mac, build-win-client]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+          fi
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: TimControl ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ### macOS 主控端下载安装
+            - **Apple Silicon (M1/M2/M3/M4)**: 下载 `TimControl-*-mac-arm64.dmg`
+            - **Intel Mac**: 下载 `TimControl-*-mac-x64.dmg`
+            - 拖入「应用程序」后，首次打开如遇 macOS 未签名提示，在终端运行一次：
+              ```bash
+              xattr -cr /Applications/TimControl.app
+              ```
+
+            ### 被控端 & VPS 中继部署
+            - **Windows（物理机 / Unraid VM）**: 下载 `timcontrol-agent-windows-amd64.exe` 与 `install-agent.ps1`（管理员 PowerShell 运行，自动注册 LocalSystem 服务，支持 UAC/锁屏/Ctrl+Alt+Del）
+            - **Ubuntu（国外 VPS / Unraid VM）**: 下载 `timcontrol-agent-linux-amd64` 与 `install-agent.sh`（自动注册 systemd root 服务）
+            - **海外 VPS 中继枢纽**: 下载 `timcontrol-relay-linux-amd64` 与 `install-relay.sh`
+          files: all-artifacts/*

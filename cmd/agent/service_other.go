@@ -1,0 +1,31 @@
+//go:build !windows
+
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/timcontrol/timcontrol/internal/session"
+	"github.com/timcontrol/timcontrol/pkg/config"
+)
+
+func runPlatformAgent(ctx context.Context, cfg *config.AgentConfig) error {
+	backend, err := session.NewLocalBackend()
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+	return NewAgent(cfg, backend).Run(ctx)
+}
+
+func runDesktopWorker(addr, token string) error {
+	return fmt.Errorf("--worker is Windows-only")
+}
+
+func handleServiceCommand(cmd string, cfgPath string) (bool, error) {
+	if cmd == "install" || cmd == "uninstall" {
+		return true, fmt.Errorf("on Ubuntu/Linux, use deploy/ubuntu/install-agent.sh to install the systemd root service")
+	}
+	return false, nil
+}

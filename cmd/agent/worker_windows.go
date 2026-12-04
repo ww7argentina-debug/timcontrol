@@ -1,0 +1,394 @@
+//go:build windows
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+	"unsafe"
+
+	"github.com/timcontrol/timcontrol/internal/session"
+	"github.com/timcontrol/timcontrol/pkg/config"
+	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"golang.org/x/sys/windows"
+)
+
+var (
+	kernel32DLL = windows.NewLazySystemDLL("kernel32.dll")
+	advapi32DLL = windows.NewLazySystemDLL("advapi32.dll")
+
+	procWTSGetActiveConsoleSessionId = kernel32DLL.NewProc("WTSGetActiveConsoleSessionId")
+	procCreateProcessAsUserW         = advapi32DLL.NewProc("CreateProcessAsUserW")
+)
+
+const (
+	createNoWindow       = 0x08000000
+	createUnicodeEnv     = 0x00000400
+	normalPriorityClass  = 0x00000020
+	tokenSessionIdClass  = 12
+)
+
+// runDesktopWorker runs inside the active user console session (Session 1+)
+// with LocalSystem privileges so it can capture and inject into BOTH Default and Winlogon (UAC/Lock) desktops.
+func runDesktopWorker(addr, token string) error {
+	backend, err := session.NewLocalBackend()
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+
+	authCheck := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Worker-Token")), []byte(token)) != 1 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next(w, r)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"displays": backend.Displays(),
+			"status":   backend.DesktopStatus(),
+		})
+	}))
+	mux.HandleFunc("/frame", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		dispIdx, _ := strconv.Atoi(q.Get("display"))
+		qual, _ := strconv.Atoi(q.Get("quality"))
+		scale, _ := strconv.ParseFloat(q.Get("scale"), 64)
+		force := q.Get("force") == "1"
+		pkt, err := backend.CaptureFrame(dispIdx, qual, scale, force)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if pkt == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(protocol.EncodeFrame(pkt))
+	}))
+	mux.HandleFunc("/input", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Event      protocol.InputEvent `json:"event"`
+			DisplayIdx int                 `json:"display_idx"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = backend.InjectInput(req.Event, req.DisplayIdx)
+		w.WriteHeader(http.StatusOK)
+	}))
+	mux.HandleFunc("/clipboard", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			txt, _ := backend.ReadClipboard()
+			_ = json.NewEncoder(w).Encode(protocol.ClipboardMsg{Text: txt})
+			return
+		}
+		var msg protocol.ClipboardMsg
+		if json.NewDecoder(r.Body).Decode(&msg) == nil {
+			_ = backend.WriteClipboard(msg.Text)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	mux.HandleFunc("/reset", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		backend.ResetDiffer()
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	log.Printf("[worker] desktop session worker listening on %s", addr)
+	return http.ListenAndServe(addr, mux)
+}
+
+// SessionWorkerBackend runs inside Windows Service (Session 0) and manages a LocalSystem Worker
+// spawned inside whichever console session is currently active (surviving logouts, user switches, UAC, lock screens).
+type SessionWorkerBackend struct {
+	token      string
+	addr       string
+	httpClient *http.Client
+
+	mu            sync.Mutex
+	activeSessID  uint32
+	workerProc    windows.Handle
+	displays      []protocol.DisplayInfo
+	desktopStatus string
+	cancel        context.CancelFunc
+}
+
+func NewSessionWorkerBackend() (*SessionWorkerBackend, error) {
+	// Pick a free loopback port
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &SessionWorkerBackend{
+		token:         config.RandomHex(24),
+		addr:          addr,
+		httpClient:    &http.Client{Timeout: 3 * time.Second},
+		displays:      []protocol.DisplayInfo{{Index: 0, Name: "Connecting Session...", Width: 1280, Height: 720, Primary: true}},
+		desktopStatus: "Session 0 (starting worker)",
+		cancel:        cancel,
+	}
+	go b.monitorLoop(ctx)
+	return b, nil
+}
+
+func (b *SessionWorkerBackend) monitorLoop(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	b.ensureWorker()
+	for {
+		select {
+		case <-ctx.Done():
+			b.killWorker()
+			return
+		case <-ticker.C:
+			b.ensureWorker()
+		}
+	}
+}
+
+func (b *SessionWorkerBackend) ensureWorker() {
+	sessIDRaw, _, _ := procWTSGetActiveConsoleSessionId.Call()
+	sessID := uint32(sessIDRaw)
+	if sessID == 0xFFFFFFFF {
+		return
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	alive := false
+	if b.workerProc != 0 {
+		var code uint32
+		if err := windows.GetExitCodeProcess(b.workerProc, &code); err == nil && code == 259 { // STILL_ACTIVE
+			alive = true
+		}
+	}
+
+	if alive && b.activeSessID == sessID {
+		return
+	}
+	b.killWorkerLocked()
+
+	proc, err := spawnWorkerInSession(sessID, b.addr, b.token)
+	if err != nil {
+		log.Printf("[service] failed to spawn worker in session %d: %v", sessID, err)
+		b.desktopStatus = fmt.Sprintf("Session %d spawn pending", sessID)
+		return
+	}
+	b.workerProc = proc
+	b.activeSessID = sessID
+	b.desktopStatus = fmt.Sprintf("Session %d active", sessID)
+	log.Printf("[service] spawned LocalSystem desktop worker in console session %d on %s", sessID, b.addr)
+}
+
+func (b *SessionWorkerBackend) killWorker() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.killWorkerLocked()
+}
+
+func (b *SessionWorkerBackend) killWorkerLocked() {
+	if b.workerProc != 0 {
+		_ = windows.TerminateProcess(b.workerProc, 0)
+		_ = windows.CloseHandle(b.workerProc)
+		b.workerProc = 0
+	}
+}
+
+func spawnWorkerInSession(sessionID uint32, addr, token string) (windows.Handle, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return 0, err
+	}
+
+	var curToken windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &curToken); err != nil {
+		return 0, fmt.Errorf("OpenProcessToken: %w", err)
+	}
+	defer curToken.Close()
+
+	var dupToken windows.Token
+	if err := windows.DuplicateTokenEx(
+		curToken,
+		windows.MAXIMUM_ALLOWED,
+		nil,
+		windows.SecurityIdentification,
+		windows.TokenPrimary,
+		&dupToken,
+	); err != nil {
+		return 0, fmt.Errorf("DuplicateTokenEx: %w", err)
+	}
+	defer dupToken.Close()
+
+	if err := windows.SetTokenInformation(
+		dupToken,
+		tokenSessionIdClass,
+		(*byte)(unsafe.Pointer(&sessionID)),
+		uint32(unsafe.Sizeof(sessionID)),
+	); err != nil {
+		return 0, fmt.Errorf("SetTokenInformation(TokenSessionId=%d): %w", sessionID, err)
+	}
+
+	cmdLineStr := fmt.Sprintf(`"%s" --worker --worker-addr %s --worker-token %s`, exePath, addr, token)
+	cmdLinePtr, err := windows.UTF16PtrFromString(cmdLineStr)
+	if err != nil {
+		return 0, err
+	}
+	desktopPtr, _ := windows.UTF16PtrFromString(`winsta0\default`)
+
+	var si windows.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	si.Desktop = desktopPtr
+	var pi windows.ProcessInformation
+
+	r, _, callErr := procCreateProcessAsUserW.Call(
+		uintptr(dupToken),
+		0,
+		uintptr(unsafe.Pointer(cmdLinePtr)),
+		0,
+		0,
+		0,
+		uintptr(normalPriorityClass|createNoWindow|createUnicodeEnv),
+		0,
+		0,
+		uintptr(unsafe.Pointer(&si)),
+		uintptr(unsafe.Pointer(&pi)),
+	)
+	if r == 0 {
+		return 0, fmt.Errorf("CreateProcessAsUserW: %v", callErr)
+	}
+	_ = windows.CloseHandle(pi.Thread)
+	return pi.Process, nil
+}
+
+func (b *SessionWorkerBackend) doReq(method, path string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequest(method, "http://"+b.addr+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Worker-Token", b.token)
+	return b.httpClient.Do(req)
+}
+
+func (b *SessionWorkerBackend) Displays() []protocol.DisplayInfo {
+	resp, err := b.doReq(http.MethodGet, "/status", nil)
+	if err == nil {
+		defer resp.Body.Close()
+		var st struct {
+			Displays []protocol.DisplayInfo `json:"displays"`
+			Status   string                 `json:"status"`
+		}
+		if json.NewDecoder(resp.Body).Decode(&st) == nil && len(st.Displays) > 0 {
+			b.mu.Lock()
+			b.displays = st.Displays
+			b.desktopStatus = st.Status
+			b.mu.Unlock()
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]protocol.DisplayInfo, len(b.displays))
+	copy(out, b.displays)
+	return out
+}
+
+func (b *SessionWorkerBackend) DesktopStatus() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.desktopStatus
+}
+
+func (b *SessionWorkerBackend) CaptureFrame(displayIdx int, quality int, scale float64, forceKeyframe bool) (*protocol.FramePacket, error) {
+	forceStr := "0"
+	if forceKeyframe {
+		forceStr = "1"
+	}
+	path := fmt.Sprintf("/frame?display=%d&quality=%d&scale=%.2f&force=%s", displayIdx, quality, scale, forceStr)
+	resp, err := b.doReq(http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("worker frame status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || len(data) < 2 {
+		return nil, err
+	}
+	return protocol.DecodeFrame(data[1:])
+}
+
+func (b *SessionWorkerBackend) InjectInput(ev protocol.InputEvent, displayIdx int) error {
+	payload, _ := json.Marshal(map[string]any{
+		"event":       ev,
+		"display_idx": displayIdx,
+	})
+	resp, err := b.doReq(http.MethodPost, "/input", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+func (b *SessionWorkerBackend) ReadClipboard() (string, error) {
+	resp, err := b.doReq(http.MethodGet, "/clipboard", nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var msg protocol.ClipboardMsg
+	if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
+		return "", err
+	}
+	return msg.Text, nil
+}
+
+func (b *SessionWorkerBackend) WriteClipboard(text string) error {
+	payload, _ := json.Marshal(protocol.ClipboardMsg{Text: text})
+	resp, err := b.doReq(http.MethodPost, "/clipboard", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+func (b *SessionWorkerBackend) ResetDiffer() {
+	if resp, err := b.doReq(http.MethodPost, "/reset", nil); err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+func (b *SessionWorkerBackend) Close() error {
+	b.cancel()
+	b.killWorker()
+	return nil
+}

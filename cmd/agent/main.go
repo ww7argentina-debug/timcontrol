@@ -1,0 +1,111 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/timcontrol/timcontrol/pkg/config"
+)
+
+func main() {
+	cfgPath := flag.String("config", config.DefaultAgentConfigPath(), "path to agent config JSON")
+	relayURL := flag.String("relay", "", "VPS relay URL (e.g. wss://vps.example.com:17880)")
+	relaySecret := flag.String("relay-secret", "", "shared relay secret")
+	accessSecret := flag.String("access-secret", "", "E2EE access secret for connecting from Mac")
+	deviceName := flag.String("name", "", "friendly device name")
+	group := flag.String("group", "", "device group (e.g. 'Unraid VM', 'Home LAN', 'Overseas VPS')")
+	lanPort := flag.Int("lan-port", 0, "local LAN direct port (default 17890)")
+	saveCfg := flag.Bool("save", false, "save overridden flags into config file")
+	printCfg := flag.Bool("print-config", false, "print active config and exit")
+
+	workerMode := flag.Bool("worker", false, "internal: Windows active-session desktop worker mode")
+	workerAddr := flag.String("worker-addr", "", "internal: worker loopback bind addr")
+	workerToken := flag.String("worker-token", "", "internal: worker auth token")
+	flag.Parse()
+
+	if *workerMode {
+		if err := runDesktopWorker(*workerAddr, *workerToken); err != nil {
+			log.Fatalf("desktop worker error: %v", err)
+		}
+		return
+	}
+
+	cfg, err := config.LoadOrCreateAgentConfig(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config (%s): %v", *cfgPath, err)
+	}
+
+	// Environment variable overrides
+	if v := os.Getenv("TIMCONTROL_RELAY_URL"); v != "" {
+		cfg.RelayURL = v
+	}
+	if v := os.Getenv("TIMCONTROL_RELAY_SECRET"); v != "" {
+		cfg.RelaySecret = v
+	}
+	if v := os.Getenv("TIMCONTROL_ACCESS_SECRET"); v != "" {
+		cfg.AccessSecret = v
+	}
+	if v := os.Getenv("TIMCONTROL_NAME"); v != "" {
+		cfg.DeviceName = v
+	}
+	if v := os.Getenv("TIMCONTROL_GROUP"); v != "" {
+		cfg.Group = v
+	}
+
+	// CLI flag overrides
+	if *relayURL != "" {
+		cfg.RelayURL = *relayURL
+	}
+	if *relaySecret != "" {
+		cfg.RelaySecret = *relaySecret
+	}
+	if *accessSecret != "" {
+		cfg.AccessSecret = *accessSecret
+	}
+	if *deviceName != "" {
+		cfg.DeviceName = *deviceName
+	}
+	if *group != "" {
+		cfg.Group = *group
+	}
+	if *lanPort > 0 {
+		cfg.LANPort = *lanPort
+	}
+
+	if *saveCfg {
+		if err := config.SaveJSON(*cfgPath, cfg); err != nil {
+			log.Fatalf("save config failed: %v", err)
+		}
+		log.Printf("Saved configuration to %s", *cfgPath)
+	}
+
+	if *printCfg {
+		out, _ := json.MarshalIndent(cfg, "", "  ")
+		fmt.Println(string(out))
+		return
+	}
+
+	// Check service subcommands: install / uninstall
+	if flag.NArg() > 0 {
+		handled, err := handleServiceCommand(flag.Arg(0), *cfgPath)
+		if handled {
+			if err != nil {
+				log.Fatalf("service command %q failed: %v", flag.Arg(0), err)
+			}
+			return
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := runPlatformAgent(ctx, cfg); err != nil {
+		log.Fatalf("agent error: %v", err)
+	}
+}

@@ -1,0 +1,307 @@
+package protocol
+
+import (
+	"encoding/binary"
+	"errors"
+)
+
+// Tunnel message types (inside E2EE encrypted envelope).
+const (
+	MsgFrame         byte = 0x01 // Agent -> Client: binary screen frame (dirty rects)
+	MsgFrameAck      byte = 0x02 // Client -> Agent: 4-byte uint32 frame sequence ack
+	MsgInput         byte = 0x03 // Client -> Agent: JSON mouse/keyboard/system action
+	MsgSessionConfig byte = 0x04 // Client -> Agent: JSON stream settings (quality, fps, display, scale)
+	MsgHostInfo      byte = 0x05 // Agent -> Client: JSON host metadata & monitor list
+	MsgClipboard     byte = 0x06 // Bidirectional: JSON clipboard text sync
+
+	MsgTermOpen   byte = 0x10 // Client -> Agent: open admin PTY terminal
+	MsgTermData   byte = 0x11 // Bidirectional: base64 terminal I/O
+	MsgTermResize byte = 0x12 // Client -> Agent: resize PTY cols/rows
+	MsgTermClose  byte = 0x13 // Bidirectional: close PTY
+
+	MsgFileReq  byte = 0x20 // Client -> Agent: filesystem operations
+	MsgFileResp byte = 0x21 // Agent -> Client: filesystem response / chunks
+
+	MsgPing byte = 0x30 // Bidirectional: RTT ping
+	MsgPong byte = 0x31 // Bidirectional: RTT pong
+)
+
+const (
+	CodecJPEG uint8 = 0
+	CodecPNG  uint8 = 1
+)
+
+const (
+	FrameFlagKeyframe uint8 = 1 << 0
+)
+
+// DisplayInfo describes a single monitor on the remote host.
+type DisplayInfo struct {
+	Index   int    `json:"index"`
+	Name    string `json:"name"`
+	X       int    `json:"x"`
+	Y       int    `json:"y"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Primary bool   `json:"primary"`
+}
+
+// DeviceInfo describes an online or registered managed device.
+type DeviceInfo struct {
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Group          string        `json:"group"`
+	OS             string        `json:"os"`
+	Arch           string        `json:"arch"`
+	Version        string        `json:"version"`
+	LANIPs         []string      `json:"lan_ips"`
+	LANPort        int           `json:"lan_port"`
+	Privileged     bool          `json:"privileged"`
+	PrivilegeLabel string        `json:"privilege_label"`
+	Displays       []DisplayInfo `json:"displays,omitempty"`
+	CPUPercent     float64       `json:"cpu_percent"`
+	MemPercent     float64       `json:"mem_percent"`
+	Online         bool          `json:"online"`
+	LastSeen       int64         `json:"last_seen"`
+	PublicIP       string        `json:"public_ip,omitempty"`
+}
+
+// RelayEnvelope is used on the control WebSockets between Agent/Client and Relay.
+type RelayEnvelope struct {
+	Type        string       `json:"type"`
+	RelaySecret string       `json:"relay_secret,omitempty"`
+	Device      *DeviceInfo  `json:"device,omitempty"`
+	Devices     []DeviceInfo `json:"devices,omitempty"`
+	DeviceID    string       `json:"device_id,omitempty"`
+	SessionID   string       `json:"session_id,omitempty"`
+	Error       string       `json:"error,omitempty"`
+	Timestamp   int64        `json:"timestamp,omitempty"`
+}
+
+// AuthInit is sent in plaintext as the first tunnel message (Client -> Agent) to establish E2EE.
+type AuthInit struct {
+	Type      string `json:"type"`      // "auth_init"
+	ClientPub string `json:"client_pub"` // base64 uncompressed P-256 public key (65 bytes)
+	Nonce     string `json:"nonce"`      // base64 16-byte client random nonce
+	Timestamp int64  `json:"timestamp"`  // unix seconds
+	MAC       string `json:"mac"`        // base64 HMAC-SHA256
+}
+
+// AuthResp is sent by Agent -> Client to complete Mutual-Auth E2EE handshake.
+type AuthResp struct {
+	Type     string `json:"type"`                // "auth_resp" or "auth_err"
+	AgentPub string `json:"agent_pub,omitempty"` // base64 uncompressed P-256 public key (65 bytes)
+	Nonce    string `json:"nonce,omitempty"`     // base64 16-byte agent random nonce
+	MAC      string `json:"mac,omitempty"`       // base64 HMAC-SHA256
+	Error    string `json:"error,omitempty"`
+}
+
+// HostInfo is sent immediately over the encrypted channel after handshake.
+type HostInfo struct {
+	DeviceID       string        `json:"device_id"`
+	Hostname       string        `json:"hostname"`
+	OS             string        `json:"os"`
+	Arch           string        `json:"arch"`
+	Privileged     bool          `json:"privileged"`
+	PrivilegeLabel string        `json:"privilege_label"`
+	Displays       []DisplayInfo `json:"displays"`
+	AgentVersion   string        `json:"agent_version"`
+	DesktopStatus  string        `json:"desktop_status,omitempty"`
+}
+
+// SessionConfig lets the client adjust streaming parameters dynamically.
+type SessionConfig struct {
+	DisplayIndex    int     `json:"display_index"`
+	Quality         int     `json:"quality"` // 25..95
+	MaxFPS          int     `json:"max_fps"` // 1..60
+	Scale           float64 `json:"scale"`   // 0.25..1.0
+	PauseVideo      bool    `json:"pause_video"`
+	RequestKeyframe bool    `json:"request_keyframe"`
+}
+
+// InputEvent represents mouse, keyboard, or privileged OS action.
+type InputEvent struct {
+	Kind      string        `json:"kind"` // mouse_move, mouse_down, mouse_up, mouse_wheel, key_down, key_up, action
+	X         float64       `json:"x,omitempty"`
+	Y         float64       `json:"y,omitempty"`
+	Button    int           `json:"button,omitempty"` // 0=left, 1=middle, 2=right
+	DX        float64       `json:"dx,omitempty"`
+	DY        float64       `json:"dy,omitempty"`
+	Code      string        `json:"code,omitempty"` // DOM KeyboardEvent.code (e.g. "KeyA", "ControlLeft")
+	Key       string        `json:"key,omitempty"`
+	Modifiers InputModState `json:"modifiers,omitempty"`
+	Action    string        `json:"action,omitempty"` // ctrl_alt_del, lock_screen, task_manager, release_all
+}
+
+type InputModState struct {
+	Ctrl  bool `json:"ctrl"`
+	Alt   bool `json:"alt"`
+	Shift bool `json:"shift"`
+	Meta  bool `json:"meta"`
+}
+
+type ClipboardMsg struct {
+	Text string `json:"text"`
+}
+
+type TermOpenMsg struct {
+	ID    string `json:"id"`
+	Cols  int    `json:"cols"`
+	Rows  int    `json:"rows"`
+	Shell string `json:"shell,omitempty"`
+}
+
+type TermDataMsg struct {
+	ID   string `json:"id"`
+	Data string `json:"data"` // base64
+}
+
+type TermResizeMsg struct {
+	ID   string `json:"id"`
+	Cols int    `json:"cols"`
+	Rows int    `json:"rows"`
+}
+
+type TermCloseMsg struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type FileEntry struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"is_dir"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"mod_time"`
+	Mode    string `json:"mode,omitempty"`
+}
+
+type FileReq struct {
+	ReqID      string `json:"req_id"`
+	Op         string `json:"op"` // roots, list, mkdir, delete, rename, download, upload_start, upload_chunk, upload_end
+	Path       string `json:"path,omitempty"`
+	NewPath    string `json:"new_path,omitempty"`
+	TransferID string `json:"transfer_id,omitempty"`
+	Data       string `json:"data,omitempty"` // base64 chunk
+	Offset     int64  `json:"offset,omitempty"`
+}
+
+type FileResp struct {
+	ReqID      string      `json:"req_id"`
+	Op         string      `json:"op"`
+	OK         bool        `json:"ok"`
+	Error      string      `json:"error,omitempty"`
+	Path       string      `json:"path,omitempty"`
+	Entries    []FileEntry `json:"entries,omitempty"`
+	TransferID string      `json:"transfer_id,omitempty"`
+	Data       string      `json:"data,omitempty"` // base64 chunk
+	Offset     int64       `json:"offset,omitempty"`
+	TotalSize  int64       `json:"total_size,omitempty"`
+	EOF        bool        `json:"eof,omitempty"`
+}
+
+type PingPongMsg struct {
+	TS int64 `json:"ts"`
+}
+
+// FrameRect is one dirty tile/region encoded as JPEG or PNG.
+type FrameRect struct {
+	X     uint16
+	Y     uint16
+	W     uint16
+	H     uint16
+	Codec uint8
+	Data  []byte
+}
+
+// FramePacket is a single screen update composed of 1..N dirty rects.
+type FramePacket struct {
+	Seq        uint32
+	Width      uint16
+	Height     uint16
+	DisplayIdx uint8
+	Flags      uint8
+	Rects      []FrameRect
+}
+
+// EncodeFrame serializes FramePacket including the leading MsgFrame byte.
+func EncodeFrame(f *FramePacket) []byte {
+	total := 1 + 4 + 2 + 2 + 1 + 1 + 2
+	for _, r := range f.Rects {
+		total += 2 + 2 + 2 + 2 + 1 + 4 + len(r.Data)
+	}
+	buf := make([]byte, total)
+	off := 0
+	buf[off] = MsgFrame
+	off++
+	binary.BigEndian.PutUint32(buf[off:], f.Seq)
+	off += 4
+	binary.BigEndian.PutUint16(buf[off:], f.Width)
+	off += 2
+	binary.BigEndian.PutUint16(buf[off:], f.Height)
+	off += 2
+	buf[off] = f.DisplayIdx
+	off++
+	buf[off] = f.Flags
+	off++
+	binary.BigEndian.PutUint16(buf[off:], uint16(len(f.Rects)))
+	off += 2
+
+	for _, r := range f.Rects {
+		binary.BigEndian.PutUint16(buf[off:], r.X)
+		off += 2
+		binary.BigEndian.PutUint16(buf[off:], r.Y)
+		off += 2
+		binary.BigEndian.PutUint16(buf[off:], r.W)
+		off += 2
+		binary.BigEndian.PutUint16(buf[off:], r.H)
+		off += 2
+		buf[off] = r.Codec
+		off++
+		binary.BigEndian.PutUint32(buf[off:], uint32(len(r.Data)))
+		off += 4
+		copy(buf[off:], r.Data)
+		off += len(r.Data)
+	}
+	return buf
+}
+
+// DecodeFrame deserializes a FramePacket payload (excluding the leading MsgFrame byte).
+func DecodeFrame(payload []byte) (*FramePacket, error) {
+	if len(payload) < 12 {
+		return nil, errors.New("frame packet too short")
+	}
+	off := 0
+	f := &FramePacket{
+		Seq:        binary.BigEndian.Uint32(payload[off:]),
+		Width:      binary.BigEndian.Uint16(payload[off+4:]),
+		Height:     binary.BigEndian.Uint16(payload[off+6:]),
+		DisplayIdx: payload[off+8],
+		Flags:      payload[off+9],
+	}
+	count := int(binary.BigEndian.Uint16(payload[off+10:]))
+	off += 12
+	f.Rects = make([]FrameRect, 0, count)
+	for i := 0; i < count; i++ {
+		if off+13 > len(payload) {
+			return nil, errors.New("truncated rect header")
+		}
+		r := FrameRect{
+			X:     binary.BigEndian.Uint16(payload[off:]),
+			Y:     binary.BigEndian.Uint16(payload[off+2:]),
+			W:     binary.BigEndian.Uint16(payload[off+4:]),
+			H:     binary.BigEndian.Uint16(payload[off+6:]),
+			Codec: payload[off+8],
+		}
+		dlen := int(binary.BigEndian.Uint32(payload[off+9:]))
+		off += 13
+		if off+dlen > len(payload) {
+			return nil, errors.New("truncated rect data")
+		}
+		r.Data = make([]byte, dlen)
+		copy(r.Data, payload[off:off+dlen])
+		off += dlen
+		f.Rects = append(f.Rects, r)
+	}
+	return f, nil
+}

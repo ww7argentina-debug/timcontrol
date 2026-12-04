@@ -1,0 +1,107 @@
+package session
+
+import (
+	"sync"
+
+	"github.com/timcontrol/timcontrol/internal/capture"
+	"github.com/timcontrol/timcontrol/internal/clipboard"
+	"github.com/timcontrol/timcontrol/internal/input"
+	"github.com/timcontrol/timcontrol/pkg/protocol"
+)
+
+// DesktopBackend abstracts desktop capture, input injection, and clipboard access
+// so both in-process mode and Windows Session-0 Service <-> Active-Session Worker mode share one session engine.
+type DesktopBackend interface {
+	Displays() []protocol.DisplayInfo
+	DesktopStatus() string
+	CaptureFrame(displayIdx int, quality int, scale float64, forceKeyframe bool) (*protocol.FramePacket, error)
+	InjectInput(ev protocol.InputEvent, displayIdx int) error
+	ReadClipboard() (string, error)
+	WriteClipboard(text string) error
+	ResetDiffer()
+	Close() error
+}
+
+// LocalBackend executes capture/input/clipboard directly in the current desktop session.
+type LocalBackend struct {
+	mu       sync.Mutex
+	capturer capture.Capturer
+	injector input.Injector
+	differ   *capture.Differ
+	displays []protocol.DisplayInfo
+}
+
+func NewLocalBackend() (*LocalBackend, error) {
+	capEngine, err := capture.NewCapturer()
+	if err != nil {
+		return nil, err
+	}
+	injEngine, err := input.NewInjector()
+	if err != nil {
+		_ = capEngine.Close()
+		return nil, err
+	}
+	return &LocalBackend{
+		capturer: capEngine,
+		injector: injEngine,
+		differ:   capture.NewDiffer(),
+		displays: capEngine.Displays(),
+	}, nil
+}
+
+func (b *LocalBackend) Displays() []protocol.DisplayInfo {
+	disps := b.capturer.Displays()
+	b.mu.Lock()
+	b.displays = disps
+	b.mu.Unlock()
+	return disps
+}
+
+func (b *LocalBackend) DesktopStatus() string {
+	return b.capturer.DesktopStatus()
+}
+
+func (b *LocalBackend) CaptureFrame(displayIdx int, quality int, scale float64, forceKeyframe bool) (*protocol.FramePacket, error) {
+	img, disp, err := b.capturer.Capture(displayIdx)
+	if err != nil && img == nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	if displayIdx >= 0 && displayIdx < len(b.displays) {
+		b.displays[displayIdx] = disp
+	}
+	b.mu.Unlock()
+	return b.differ.EncodeDiff(img, disp.Index, quality, scale, forceKeyframe)
+}
+
+func (b *LocalBackend) InjectInput(ev protocol.InputEvent, displayIdx int) error {
+	b.mu.Lock()
+	var disp protocol.DisplayInfo
+	if displayIdx >= 0 && displayIdx < len(b.displays) {
+		disp = b.displays[displayIdx]
+	} else if len(b.displays) > 0 {
+		disp = b.displays[0]
+	} else {
+		disp = protocol.DisplayInfo{Width: 1920, Height: 1080}
+	}
+	b.mu.Unlock()
+	return b.injector.Handle(ev, disp)
+}
+
+func (b *LocalBackend) ReadClipboard() (string, error) {
+	return clipboard.Read()
+}
+
+func (b *LocalBackend) WriteClipboard(text string) error {
+	return clipboard.Write(text)
+}
+
+func (b *LocalBackend) ResetDiffer() {
+	b.differ.Reset()
+}
+
+func (b *LocalBackend) Close() error {
+	b.injector.ReleaseAll()
+	_ = b.injector.Close()
+	return b.capturer.Close()
+}

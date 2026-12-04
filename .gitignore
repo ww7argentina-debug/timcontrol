@@ -1,0 +1,37 @@
+# Binaries & build outputs
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.dmg
+*.AppImage
+*.deb
+
+# Go
+*.test
+*.out
+coverage.txt
+
+# Node / Electron
+node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+desktop/.vite/
+
+# Local runtime configs & secrets
+timcontrol-agent.json
+timcontrol-relay.json
+*.key
+*.pem
+*.crt
+.env
+.env.local
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

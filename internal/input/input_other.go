@@ -1,0 +1,12 @@
+//go:build !windows && !linux
+
+package input
+
+import "github.com/timcontrol/timcontrol/pkg/protocol"
+
+type stubInjector struct{}
+
+func NewInjector() (Injector, error)                                       { return &stubInjector{}, nil }
+func (s *stubInjector) Handle(protocol.InputEvent, protocol.DisplayInfo) error { return nil }
+func (s *stubInjector) ReleaseAll()                                         {}
+func (s *stubInjector) Close() error                                        { return nil }
