@@ -83,7 +83,8 @@ html, body, #root {
 }
 
 .sidebar-drag.mac-inset {
-  padding-top: 38px;
+  padding-top: 46px;
+  padding-bottom: 12px;
 }
 
 .brand {

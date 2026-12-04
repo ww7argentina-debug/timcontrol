@@ -44,7 +44,8 @@ function loadManualDevices(): ManualDevice[] {
 }
 
 export const App: React.FC = () => {
-  const isMac = (window.timcontrol?.platform || navigator.platform).toLowerCase().includes('mac');
+  const plat = (window.timcontrol?.platform || navigator.platform || '').toLowerCase();
+  const isMac = plat === 'darwin' || plat.includes('mac');
 
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [manualDevices, setManualDevices] = useState<ManualDevice[]>(loadManualDevices);
