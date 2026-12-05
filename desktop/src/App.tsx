@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
 import { getEnabledRelays, MultiRelayPool, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
-import { AppSettings, ManualDevice, OpenTab, RouteMode } from './types';
+import { AppSettings, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
 import { AddManualModal, PasswordPromptModal, SettingsModal, SettingsTab } from './components/Modals';
@@ -101,6 +101,12 @@ export const App: React.FC = () => {
   const remoteRotateMapRef = useRef<
     Map<string, (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>>
   >(new Map());
+  const remoteSyncRelaysMapRef = useRef<
+    Map<
+      string,
+      (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>
+    >
+  >(new Map());
 
   const handleAgentVersionChange = useCallback((deviceId: string, version: string) => {
     if (!version) return;
@@ -138,12 +144,20 @@ export const App: React.FC = () => {
     (
       deviceId: string,
       connected: boolean,
-      rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null
+      rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null,
+      syncRelaysFn?:
+        | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
+        | null
     ) => {
       if (connected && rotateFn) {
         remoteRotateMapRef.current.set(deviceId, rotateFn);
       } else {
         remoteRotateMapRef.current.delete(deviceId);
+      }
+      if (connected && syncRelaysFn) {
+        remoteSyncRelaysMapRef.current.set(deviceId, syncRelaysFn);
+      } else {
+        remoteSyncRelaysMapRef.current.delete(deviceId);
       }
       setConnectedDeviceIds(Array.from(remoteRotateMapRef.current.keys()));
     },
@@ -341,6 +355,73 @@ export const App: React.FC = () => {
     openDeviceTab(device, routeMode, perDeviceSecret);
   };
 
+  const connectedDeviceSummaries = useMemo(
+    () =>
+      connectedDeviceIds.map((id) => {
+        const found = allDevices.find((d) => d.id === id) || tabs.find((t) => t.device.id === id)?.device;
+        return { id, name: found?.name || id };
+      }),
+    [connectedDeviceIds, allDevices, tabs]
+  );
+
+  const handleSyncRelaysToHosts = useCallback(
+    async (
+      relays: RelayEntry[],
+      targetIds?: string[]
+    ): Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }> => {
+      const payload = relays
+        .filter((r) => r.enabled && r.url.trim())
+        .map((r) => ({ url: r.url.trim(), secret: r.secret }));
+      const ids = targetIds && targetIds.length > 0 ? targetIds : Array.from(remoteSyncRelaysMapRef.current.keys());
+      const succeeded: string[] = [];
+      const failed: Array<{ name: string; error: string }> = [];
+
+      await Promise.all(
+        ids.map(async (id) => {
+          const devName =
+            allDevices.find((d) => d.id === id)?.name ||
+            tabs.find((t) => t.device.id === id)?.device.name ||
+            id;
+          const fn = remoteSyncRelaysMapRef.current.get(id);
+          if (!fn) {
+            failed.push({ name: devName, error: '主机未连接' });
+            return;
+          }
+          try {
+            const res = await fn(payload);
+            if (res.ok) {
+              succeeded.push(devName);
+            } else {
+              failed.push({ name: devName, error: res.error || '同步失败' });
+            }
+          } catch (e) {
+            failed.push({ name: devName, error: e instanceof Error ? e.message : String(e) });
+          }
+        })
+      );
+
+      return { succeeded, failed };
+    },
+    [allDevices, tabs]
+  );
+
+  const handleSyncRelaysToSingleDevice = useCallback(
+    async (device: DeviceInfo) => {
+      if (enabledRelays.length === 0) {
+        setScanHint('尚未启用任何 VPS 中继，请先点「配置」添加中继');
+        return;
+      }
+      setScanHint(`正在将 ${enabledRelays.length} 台中继配置推送至「${device.name}」...`);
+      const { succeeded, failed } = await handleSyncRelaysToHosts(enabledRelays, [device.id]);
+      if (succeeded.length > 0) {
+        setScanHint(`已同步 ${enabledRelays.length} 台中继至「${device.name}」（热加载即时生效）`);
+      } else {
+        setScanHint(`同步中继至「${device.name}」失败：${failed[0]?.error || '未知错误'}`);
+      }
+    },
+    [enabledRelays, handleSyncRelaysToHosts]
+  );
+
   const handleEditDeviceSecret = (device: DeviceInfo) => {
     setPendingConnect({ device, routeMode: 'auto', editOnly: true });
   };
@@ -400,6 +481,7 @@ export const App: React.FC = () => {
         onOpenAddManual={() => setShowAddManual(true)}
         onConnect={handleConnect}
         onEditSecret={handleEditDeviceSecret}
+        onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
       />
@@ -535,6 +617,8 @@ export const App: React.FC = () => {
           settings={settings}
           initialTab={settingsModalTab}
           relayStatusById={relayStatusById}
+          connectedHosts={connectedDeviceSummaries}
+          onSyncRelaysToHosts={handleSyncRelaysToHosts}
           onSave={saveSettings}
           onClose={() => setSettingsModalTab(null)}
         />

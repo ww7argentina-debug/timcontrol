@@ -66,7 +66,10 @@ interface RemoteWorkspaceProps {
   onConnectionChange?: (
     deviceId: string,
     connected: boolean,
-    rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null
+    rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null,
+    syncRelaysFn?:
+      | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
+      | null
   ) => void;
 }
 
@@ -611,17 +614,43 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     []
   );
 
+  const syncRemoteRelays = useCallback(
+    (relays: Array<{ url: string; secret: string }>): Promise<{ ok: boolean; message?: string; error?: string }> => {
+      const sess = sessionRef.current;
+      if (!sess) {
+        return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+      }
+      const reqId = `syncrelay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return new Promise((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingControlRef.current.delete(reqId);
+          resolve({ ok: false, error: '等待远程主机响应超时，请稍后重试' });
+        }, 10000);
+        pendingControlRef.current.set(reqId, (resp) => {
+          clearTimeout(timer);
+          const rawErr = resp.error || '';
+          const friendlyErr = rawErr.includes('unsupported control op')
+            ? '被控端版本较旧，请先点顶部工具栏「升级」升至 v0.6.15 后即可一键同步'
+            : rawErr;
+          resolve({ ok: resp.ok, message: resp.message, error: friendlyErr || undefined });
+        });
+        sess.requestSyncRelays(reqId, relays, true);
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     const devId = deviceRef.current.id;
     if (status === 'connected') {
-      onConnectionChange?.(devId, true, rotateRemoteSecret);
+      onConnectionChange?.(devId, true, rotateRemoteSecret, syncRemoteRelays);
     } else {
-      onConnectionChange?.(devId, false, null);
+      onConnectionChange?.(devId, false, null, null);
     }
     return () => {
-      onConnectionChange?.(devId, false, null);
+      onConnectionChange?.(devId, false, null, null);
     };
-  }, [status, onConnectionChange, rotateRemoteSecret]);
+  }, [status, onConnectionChange, rotateRemoteSecret, syncRemoteRelays]);
 
   useEffect(() => {
     setKeymapMode(settings.macKeymapMode);

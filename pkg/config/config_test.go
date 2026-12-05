@@ -4,11 +4,11 @@ import "testing"
 
 func TestAgentConfigMultiRelays(t *testing.T) {
 	cfg := &AgentConfig{
-		RelayURL:    "wss://jp.example.com:17880/, ws://us.example.com:17880",
-		RelaySecret: "default-sec",
+		RelayURL:    "wss://r1.example.com/, wss://r2.example.com",
+		RelaySecret: "sec-default",
 		Relays: []RelayEndpoint{
-			{URL: "wss://jp.example.com:17880", Secret: "ignored-dup"},
-			{URL: "wss://sg.example.com", Secret: "sg-sec"},
+			{URL: "wss://r2.example.com/", Secret: "sec-dup-ignored"},
+			{URL: "wss://r3.example.com", Secret: "sec-3"},
 		},
 	}
 
@@ -16,26 +16,59 @@ func TestAgentConfigMultiRelays(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("expected 3 unique relays, got %d: %+v", len(got), got)
 	}
-	if got[0].URL != "wss://jp.example.com:17880" || got[0].Secret != "default-sec" {
+	if got[0].URL != "wss://r1.example.com" || got[0].Secret != "sec-default" {
 		t.Fatalf("unexpected relay[0]: %+v", got[0])
 	}
-	if got[1].URL != "ws://us.example.com:17880" || got[1].Secret != "default-sec" {
+	if got[1].URL != "wss://r2.example.com" || got[1].Secret != "sec-default" {
 		t.Fatalf("unexpected relay[1]: %+v", got[1])
 	}
-	if got[2].URL != "wss://sg.example.com" || got[2].Secret != "sg-sec" {
+	if got[2].URL != "wss://r3.example.com" || got[2].Secret != "sec-3" {
 		t.Fatalf("unexpected relay[2]: %+v", got[2])
 	}
 
-	cfg.UpsertRelay("wss://sg.example.com/", "sg-sec-v2")
-	cfg.UpsertRelay("wss://hk.example.com", "hk-sec")
-	got2 := cfg.AllRelays()
-	if len(got2) != 4 {
-		t.Fatalf("expected 4 unique relays after upsert, got %d", len(got2))
+	cfg.UpsertRelay("wss://r4.example.com/", "sec-4")
+	cfg.UpsertRelay("wss://r3.example.com", "sec-3-updated")
+	got = cfg.AllRelays()
+	if len(got) != 4 {
+		t.Fatalf("expected 4 relays after upsert, got %d: %+v", len(got), got)
 	}
-	if got2[2].Secret != "sg-sec-v2" {
-		t.Fatalf("expected updated secret sg-sec-v2, got %q", got2[2].Secret)
+	if got[2].Secret != "sec-3-updated" || got[3].URL != "wss://r4.example.com" {
+		t.Fatalf("unexpected updated relays: %+v", got)
 	}
-	if got2[3].URL != "wss://hk.example.com" || got2[3].Secret != "hk-sec" {
-		t.Fatalf("unexpected relay[3]: %+v", got2[3])
+}
+
+func TestAgentConfigReplaceRelaysPreservesLoopback(t *testing.T) {
+	cfg := &AgentConfig{
+		RelayURL:    "ws://127.0.0.1:17880",
+		RelaySecret: "local-sec",
+		Relays: []RelayEndpoint{
+			{URL: "wss://old-dead.example.com", Secret: "old"},
+		},
+	}
+
+	oldURL, oldSec, oldList := cfg.ReplaceRelays([]RelayEndpoint{
+		{URL: "wss://sg1.example.com/", Secret: "sec-sg1"},
+		{URL: "wss://jp1.example.com", Secret: "sec-jp1"},
+	}, true)
+
+	got := cfg.AllRelays()
+	if len(got) != 3 {
+		t.Fatalf("expected 3 relays (loopback + 2 synced), got %d: %+v", len(got), got)
+	}
+	if got[0].URL != "ws://127.0.0.1:17880" || got[0].Secret != "local-sec" {
+		t.Fatalf("expected loopback preserved first, got %+v", got[0])
+	}
+	if got[1].URL != "wss://sg1.example.com" || got[1].Secret != "sec-sg1" {
+		t.Fatalf("unexpected relay[1]: %+v", got[1])
+	}
+	if got[2].URL != "wss://jp1.example.com" || got[2].Secret != "sec-jp1" {
+		t.Fatalf("unexpected relay[2]: %+v", got[2])
+	}
+
+	// Verify rollback restores original relays cleanly
+	cfg.RestoreRelays(oldURL, oldSec, oldList)
+	restored := cfg.AllRelays()
+	if len(restored) != 2 || restored[1].URL != "wss://old-dead.example.com" {
+		t.Fatalf("expected rollback to restore old relays, got %+v", restored)
 	}
 }

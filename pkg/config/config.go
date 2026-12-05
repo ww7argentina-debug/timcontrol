@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "0.6.14"
+	Version           = "0.6.15"
 	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -39,8 +40,9 @@ type RelayEndpoint struct {
 
 // AgentConfig holds configuration for timcontrol-agent (installed on Windows / Ubuntu targets).
 type AgentConfig struct {
-	mu           sync.RWMutex
-	ConfigPath   string          `json:"-"`
+	mu              sync.RWMutex
+	onRelaysChanged func()          `json:"-"`
+	ConfigPath      string          `json:"-"`
 	DeviceID     string          `json:"device_id"`
 	DeviceName   string          `json:"device_name"`
 	Group        string          `json:"group"`
@@ -120,6 +122,122 @@ func (c *AgentConfig) UpsertRelay(rawURL, secret string) {
 		}
 	}
 	c.Relays = append(c.Relays, RelayEndpoint{URL: u, Secret: secret})
+}
+
+func isLoopbackRelayURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if !strings.Contains(s, "://") {
+		s = "ws://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+// ReplaceRelays replaces the agent's relay list safely, optionally preserving any co-located
+// loopback relay (127.0.0.1/localhost) so a VPS running its own relay keeps zero-hop local registration.
+// Returns the previous values so the caller can roll back if saving to disk fails.
+func (c *AgentConfig) ReplaceRelays(incoming []RelayEndpoint, keepLoopback bool) (oldURL, oldSec string, oldList []RelayEndpoint) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	oldURL = c.RelayURL
+	oldSec = c.RelaySecret
+	oldList = append([]RelayEndpoint(nil), c.Relays...)
+
+	var existing []RelayEndpoint
+	for _, part := range strings.Split(c.RelayURL, ",") {
+		u := strings.TrimRight(strings.TrimSpace(part), "/")
+		if u != "" {
+			existing = append(existing, RelayEndpoint{URL: u, Secret: c.RelaySecret})
+		}
+	}
+	for _, ep := range c.Relays {
+		u := strings.TrimRight(strings.TrimSpace(ep.URL), "/")
+		if u != "" {
+			sec := ep.Secret
+			if sec == "" {
+				sec = c.RelaySecret
+			}
+			existing = append(existing, RelayEndpoint{URL: u, Secret: sec})
+		}
+	}
+
+	var merged []RelayEndpoint
+	seen := make(map[string]int)
+	add := func(rawURL, sec string) {
+		u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+		if u == "" {
+			return
+		}
+		key := strings.ToLower(u)
+		if idx, ok := seen[key]; ok {
+			if sec != "" {
+				merged[idx].Secret = sec
+			}
+			return
+		}
+		seen[key] = len(merged)
+		merged = append(merged, RelayEndpoint{URL: u, Secret: sec})
+	}
+
+	if keepLoopback {
+		for _, ep := range existing {
+			if isLoopbackRelayURL(ep.URL) {
+				add(ep.URL, ep.Secret)
+			}
+		}
+	}
+	for _, ep := range incoming {
+		add(ep.URL, ep.Secret)
+	}
+
+	if len(merged) == 0 {
+		c.RelayURL = ""
+		c.RelaySecret = ""
+		c.Relays = nil
+		return
+	}
+	c.RelayURL = merged[0].URL
+	c.RelaySecret = merged[0].Secret
+	if len(merged) > 1 {
+		c.Relays = merged[1:]
+	} else {
+		c.Relays = nil
+	}
+	return
+}
+
+// RestoreRelays restores relay fields (e.g. rollback on disk save error).
+func (c *AgentConfig) RestoreRelays(oldURL, oldSec string, oldList []RelayEndpoint) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.RelayURL = oldURL
+	c.RelaySecret = oldSec
+	c.Relays = oldList
+}
+
+// SetRelaysChangedCallback registers a hot-reload hook invoked whenever relays are updated remotely.
+func (c *AgentConfig) SetRelaysChangedCallback(fn func()) {
+	c.mu.Lock()
+	c.onRelaysChanged = fn
+	c.mu.Unlock()
+}
+
+// NotifyRelaysChanged invokes the registered hot-reload hook (if any).
+func (c *AgentConfig) NotifyRelaysChanged() {
+	c.mu.RLock()
+	fn := c.onRelaysChanged
+	c.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // GetAccessSecret safely reads the live E2EE access secret.

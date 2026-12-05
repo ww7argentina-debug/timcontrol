@@ -226,15 +226,22 @@ type PingPongMsg struct {
 	TS int64 `json:"ts"`
 }
 
+type RelaySyncItem struct {
+	URL    string `json:"url"`
+	Secret string `json:"secret,omitempty"`
+}
+
 type ControlReq struct {
-	ReqID        string `json:"req_id"`
-	Op           string `json:"op"` // "upgrade", "rotate_secret", "get_display_scale", "set_display_scale"
-	GitHubRepo   string `json:"github_repo,omitempty"`
-	GitHubToken  string `json:"github_token,omitempty"`
-	Force        bool   `json:"force,omitempty"`
-	NewSecret    string `json:"new_secret,omitempty"`
-	DisplayIndex int    `json:"display_index,omitempty"`
-	ScalePercent int    `json:"scale_percent,omitempty"`
+	ReqID        string          `json:"req_id"`
+	Op           string          `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale"
+	GitHubRepo   string          `json:"github_repo,omitempty"`
+	GitHubToken  string          `json:"github_token,omitempty"`
+	Force        bool            `json:"force,omitempty"`
+	NewSecret    string          `json:"new_secret,omitempty"`
+	Relays       []RelaySyncItem `json:"relays,omitempty"`
+	KeepLoopback *bool           `json:"keep_loopback,omitempty"`
+	DisplayIndex int             `json:"display_index,omitempty"`
+	ScalePercent int             `json:"scale_percent,omitempty"`
 }
 
 type ControlResp struct {
@@ -246,6 +253,7 @@ type ControlResp struct {
 	Message          string `json:"message,omitempty"`
 	Error            string `json:"error,omitempty"`
 	Restarting       bool   `json:"restarting,omitempty"`
+	RelayCount       int    `json:"relay_count,omitempty"`
 	DisplayIndex     int    `json:"display_index,omitempty"`
 	ScalePercent     int    `json:"scale_percent,omitempty"`
 	RecommendedScale int    `json:"recommended_scale,omitempty"`

@@ -30,13 +30,26 @@ var directUpgrader = websocket.Upgrader{
 //  1. Direct LAN WebSocket server (ultra-low latency when Mac is at home)
 //  2. LAN UDP discovery beacon (instant auto-discovery on home network)
 //  3. Persistent reverse connection to overseas VPS Relay (reliable access when traveling)
+type activeRelayLoop struct {
+	ep     config.RelayEndpoint
+	cancel context.CancelFunc
+}
+
 type Agent struct {
 	cfg     *config.AgentConfig
 	backend session.DesktopBackend
+
+	relayMu      sync.Mutex
+	relayCtx     context.Context
+	activeRelays map[string]activeRelayLoop
 }
 
 func NewAgent(cfg *config.AgentConfig, backend session.DesktopBackend) *Agent {
-	return &Agent{cfg: cfg, backend: backend}
+	return &Agent{
+		cfg:          cfg,
+		backend:      backend,
+		activeRelays: make(map[string]activeRelayLoop),
+	}
 }
 
 func (a *Agent) deviceInfo() *protocol.DeviceInfo {
@@ -91,12 +104,53 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.cfg.EnableBeacon {
 		go a.serveLANBeacon(ctx)
 	}
-	for _, ep := range relays {
-		go a.relayLoop(ctx, ep)
-	}
+
+	a.relayMu.Lock()
+	a.relayCtx = ctx
+	a.relayMu.Unlock()
+	a.cfg.SetRelaysChangedCallback(a.reconcileRelays)
+	a.reconcileRelays()
 
 	<-ctx.Done()
 	return nil
+}
+
+func (a *Agent) reconcileRelays() {
+	a.relayMu.Lock()
+	defer a.relayMu.Unlock()
+	if a.relayCtx == nil || a.relayCtx.Err() != nil {
+		return
+	}
+
+	desiredList := a.cfg.AllRelays()
+	desired := make(map[string]config.RelayEndpoint, len(desiredList))
+	for _, ep := range desiredList {
+		key := strings.ToLower(strings.TrimRight(strings.TrimSpace(ep.URL), "/"))
+		if key != "" {
+			desired[key] = ep
+		}
+	}
+
+	// Stop removed or secret-changed relay loops
+	for key, running := range a.activeRelays {
+		nextEp, keep := desired[key]
+		if !keep || running.ep.Secret != nextEp.Secret {
+			log.Printf("[agent] stopping relay loop for %s", running.ep.URL)
+			running.cancel()
+			delete(a.activeRelays, key)
+		}
+	}
+
+	// Start newly added or updated relay loops
+	for key, ep := range desired {
+		if _, exists := a.activeRelays[key]; exists {
+			continue
+		}
+		subCtx, cancel := context.WithCancel(a.relayCtx)
+		a.activeRelays[key] = activeRelayLoop{ep: ep, cancel: cancel}
+		log.Printf("[agent] starting relay loop for %s", ep.URL)
+		go a.relayLoop(subCtx, ep)
+	}
 }
 
 func (a *Agent) serveDirectLAN(ctx context.Context) {

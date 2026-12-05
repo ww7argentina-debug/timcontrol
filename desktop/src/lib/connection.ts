@@ -1117,6 +1117,19 @@ export class TimControlSession {
     });
   }
 
+  public requestSyncRelays(
+    reqId: string,
+    relays: Array<{ url: string; secret: string }>,
+    keepLoopback = true
+  ): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'sync_relays',
+      relays,
+      keep_loopback: keepLoopback,
+    });
+  }
+
   public requestAgentUpgrade(githubRepo: string, githubToken: string, force = false): void {
     this.sendJSON(MsgType.ControlReq, {
       req_id: `upg-${Date.now()}`,

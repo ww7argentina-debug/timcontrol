@@ -660,6 +660,54 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			Message: "远程主机访问密钥已同步更新并立即生效",
 		})
 
+	case "sync_relays":
+		if h.cfg == nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "agent config unavailable",
+			})
+			return
+		}
+		incoming := make([]config.RelayEndpoint, 0, len(req.Relays))
+		for _, item := range req.Relays {
+			u := strings.TrimSpace(item.URL)
+			if u == "" {
+				continue
+			}
+			incoming = append(incoming, config.RelayEndpoint{
+				URL:    u,
+				Secret: item.Secret,
+			})
+		}
+		keepLoopback := true
+		if req.KeepLoopback != nil {
+			keepLoopback = *req.KeepLoopback
+		}
+		oldURL, oldSec, oldList := h.cfg.ReplaceRelays(incoming, keepLoopback)
+		if err := h.cfg.Save(); err != nil {
+			h.cfg.RestoreRelays(oldURL, oldSec, oldList)
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "保存中继配置失败: " + err.Error(),
+			})
+			return
+		}
+		h.cfg.NotifyRelaysChanged()
+		total := len(h.cfg.AllRelays())
+		log.Printf("[session:%s] relays synced remotely (%d active endpoints), hot-reloaded in-process", h.transportTag, total)
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:      req.ReqID,
+			Op:         req.Op,
+			OK:         true,
+			Updated:    true,
+			RelayCount: total,
+			Message:    "已同步并热加载 " + strconv.Itoa(total) + " 台中继节点（无需重启服务）",
+		})
+
 	case "get_display_scale":
 		dsc, ok := h.backend.(DisplayScaleController)
 		if !ok {

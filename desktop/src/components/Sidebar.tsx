@@ -42,6 +42,7 @@ interface SidebarProps {
   onOpenAddManual: () => void;
   onConnect: (device: DeviceInfo, mode: RouteMode) => void;
   onEditSecret: (device: DeviceInfo) => void;
+  onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
 }
@@ -67,6 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAddManual,
   onConnect,
   onEditSecret,
+  onSyncRelaysToDevice,
   onOpenRDP,
   onRemoveManual,
 }) => {
@@ -323,6 +325,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {dev.ipv6s && dev.ipv6s.length > 0 && (
                         <span className="badge badge-green">IPv6</span>
                       )}
+                      {dev.relay_endpoints && dev.relay_endpoints.length > 0 && (
+                        <span
+                          className="badge badge-blue"
+                          title={`已在线挂载中继：${dev.relay_endpoints.map((r) => r.name || r.url).join('、')}`}
+                        >
+                          <Globe size={10} />
+                          {dev.relay_endpoints.length === 1
+                            ? `已挂 ${dev.relay_endpoints[0].name || '中继'}`
+                            : `已挂 ${dev.relay_endpoints.length} 中继`}
+                        </span>
+                      )}
                       {dev.source === 'manual' && (
                         <span className="badge badge-muted">手动</span>
                       )}
@@ -434,6 +447,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : '设置此设备密钥'}
                 </span>
               </button>
+
+              {isConnected && hasRelay && onSyncRelaysToDevice && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    onSyncRelaysToDevice(dev);
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  <span>一键同步中继配置到此主机</span>
+                </button>
+              )}
 
               {dev.lan_ips && dev.lan_ips.length > 0 && (
                 <button

@@ -12,6 +12,7 @@ import {
   Monitor,
   Plus,
   RefreshCw,
+  Send,
   Server,
   Shield,
   ShieldCheck,
@@ -35,6 +36,11 @@ interface SettingsModalProps {
   settings: AppSettings;
   initialTab?: SettingsTab;
   relayStatusById?: Record<string, RelayNodeStatus>;
+  connectedHosts?: Array<{ id: string; name: string }>;
+  onSyncRelaysToHosts?: (
+    relays: RelayEntry[],
+    targetIds?: string[]
+  ) => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }>;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -56,16 +62,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   initialTab = 'security',
   relayStatusById = {},
+  connectedHosts = [],
+  onSyncRelaysToHosts,
   onSave,
   onClose,
 }) => {
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.14');
+  const [appVersion, setAppVersion] = useState('0.6.15');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [copiedAccess, setCopiedAccess] = useState(false);
+  const [syncingRelays, setSyncingRelays] = useState(false);
+  const [relaySyncFeedback, setRelaySyncFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(
+    null
+  );
 
   const [updateMsg, setUpdateMsg] = useState('');
   const [updateMsgKind, setUpdateMsgKind] = useState<'info' | 'ok' | 'err'>('info');
@@ -113,6 +125,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ...prev,
       relays: (prev.relays || []).filter((r) => r.id !== id),
     }));
+  };
+
+  const buildCleanedForm = (): AppSettings => {
+    const cleanedRelays = (form.relays || [])
+      .filter((r) => r.url.trim() || r.secret.trim())
+      .map((r, i) => ({
+        ...r,
+        name: r.name.trim() || (i === 0 ? '主中继 VPS' : `备用中继 #${i + 1}`),
+        url: r.url.trim(),
+      }));
+    const firstEnabled = cleanedRelays.find((r) => r.enabled && r.url);
+    return {
+      ...form,
+      relays: cleanedRelays,
+      relayUrl: firstEnabled ? firstEnabled.url : '',
+      relaySecret: firstEnabled ? firstEnabled.secret : '',
+    };
+  };
+
+  const handlePushRelaysToConnected = async () => {
+    if (!onSyncRelaysToHosts || syncingRelays) return;
+    if (connectedHosts.length === 0) {
+      setRelaySyncFeedback({ kind: 'info', text: '当前没有已连接的在线主机，请先在侧边栏连接主机后再点击一键推送。' });
+      return;
+    }
+    const cleaned = buildCleanedForm();
+    onSave(cleaned);
+    setSyncingRelays(true);
+    setRelaySyncFeedback({
+      kind: 'info',
+      text: `正在将已启用的中继配置加密推送到 ${connectedHosts.length} 台已连接主机...`,
+    });
+    try {
+      const res = await onSyncRelaysToHosts(cleaned.relays || []);
+      if (res.failed.length === 0) {
+        setRelaySyncFeedback({
+          kind: 'ok',
+          text: `已同步并热加载至 ${res.succeeded.join('、')}（无需重启，数秒内自动挂载上线）`,
+        });
+      } else if (res.succeeded.length > 0) {
+        const failDetail = res.failed.map((f) => `${f.name}（${f.error}）`).join('；');
+        setRelaySyncFeedback({
+          kind: 'err',
+          text: `部分成功：${res.succeeded.join('、')} 已生效；失败：${failDetail}`,
+        });
+      } else {
+        const failDetail = res.failed.map((f) => `${f.name}（${f.error}）`).join('；');
+        setRelaySyncFeedback({ kind: 'err', text: `同步失败：${failDetail}` });
+      }
+    } finally {
+      setSyncingRelays(false);
+    }
   };
 
   const moveRelayUp = (idx: number) => {
@@ -573,8 +637,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
+                {onSyncRelaysToHosts && (
+                  <div className="settings-group-card relay-sync-card">
+                    <div className="relay-sync-row">
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="settings-group-title" style={{ marginBottom: 3 }}>
+                          <Send size={13} color="#60a5fa" />
+                          <span>一键同步中继到已连接主机</span>
+                        </div>
+                        <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
+                          {connectedHosts.length > 0
+                            ? `当前在线已连接 ${connectedHosts.length} 台：${connectedHosts.map((h) => h.name).join('、')}（免敲命令，热加载即时生效）`
+                            : '先在侧边栏连接你的 Windows / Ubuntu 主机后，点此即可把上方中继列表一键下发，无需手动敲命令。'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary relay-sync-btn"
+                        disabled={syncingRelays || connectedHosts.length === 0}
+                        onClick={() => void handlePushRelaysToConnected()}
+                      >
+                        <RefreshCw size={12} className={syncingRelays ? 'spin' : ''} />
+                        {syncingRelays
+                          ? '同步中...'
+                          : connectedHosts.length > 0
+                          ? `一键同步 (${connectedHosts.length}台)`
+                          : '暂无在线主机'}
+                      </button>
+                    </div>
+                    {relaySyncFeedback && (
+                      <div className={`modal-feedback ${relaySyncFeedback.kind}`} style={{ marginTop: 10 }}>
+                        {relaySyncFeedback.text}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="field-hint" style={{ marginTop: 0, lineHeight: 1.5 }}>
-                  提示：中继密钥仅用于节点认证，中继全程无法解密画面、键鼠与终端内容。被控端同样支持多中继同时注册（在被控机执行 <code>timcontrol-agent --add-relay &lt;新地址&gt; --relay-secret &lt;密钥&gt; --save</code>）。
+                  提示：中继密钥仅用于节点认证，中继全程无法解密画面、键鼠与终端内容；新增或更换中继后，点上方按钮即可一键同步到所有在线被控端。
                 </div>
               </>
             )}
@@ -652,20 +752,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="btn btn-primary"
                 disabled={installing}
                 onClick={() => {
-                  const cleanedRelays = (form.relays || [])
-                    .filter((r) => r.url.trim() || r.secret.trim())
-                    .map((r, i) => ({
-                      ...r,
-                      name: r.name.trim() || (i === 0 ? '主中继 VPS' : `备用中继 #${i + 1}`),
-                      url: r.url.trim(),
-                    }));
-                  const firstEnabled = cleanedRelays.find((r) => r.enabled && r.url);
-                  onSave({
-                    ...form,
-                    relays: cleanedRelays,
-                    relayUrl: firstEnabled ? firstEnabled.url : '',
-                    relaySecret: firstEnabled ? firstEnabled.secret : '',
-                  });
+                  onSave(buildCleanedForm());
                   onClose();
                 }}
               >
