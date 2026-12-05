@@ -393,7 +393,7 @@ do_install_agent() {
   cat >/etc/systemd/system/timcontrol-agent.service <<EOF
 [Unit]
 Description=TimControl Full-Privilege Remote Desktop Agent
-After=network-online.target graphical.target
+After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
@@ -450,6 +450,10 @@ do_upgrade() {
 
   if [[ -x "$AGENT_BIN" ]]; then
     echo "[升级] 正在升级 timcontrol-agent..."
+    if [[ -f /etc/systemd/system/timcontrol-agent.service ]] && grep -q 'graphical.target' /etc/systemd/system/timcontrol-agent.service; then
+      sed -i 's/After=network-online.target graphical.target/After=network-online.target/' /etc/systemd/system/timcontrol-agent.service
+      systemctl daemon-reload 2>/dev/null || true
+    fi
     local extra=()
     [[ "$FORCE" == "1" ]] && extra+=(--force)
     [[ -n "$TOKEN" ]] && extra+=(--github-token "$TOKEN")

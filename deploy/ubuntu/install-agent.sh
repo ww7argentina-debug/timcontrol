@@ -63,7 +63,7 @@ echo "[4/5] 创建 systemd root 服务..."
 cat >/etc/systemd/system/timcontrol-agent.service <<EOF
 [Unit]
 Description=TimControl Full-Privilege Remote Desktop Agent
-After=network-online.target graphical.target
+After=network-online.target
 Wants=network-online.target
 
 [Service]

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/randr"
+	"github.com/jezek/xgb/xfixes"
 	"github.com/jezek/xgb/xproto"
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 )
@@ -31,6 +32,7 @@ type linuxCapturer struct {
 	displays      []protocol.DisplayInfo
 	desktopStatus string
 	randrReady    bool
+	xfixesReady   bool
 }
 
 // NewCapturer creates a pure-Go X11 capturer that auto-discovers active displays
@@ -71,6 +73,12 @@ func (c *linuxCapturer) ensureConnected() error {
 		c.xauthPath = cand.xauth
 		c.connectedUID = cand.uid
 		c.randrReady = randr.Init(conn) == nil
+		c.xfixesReady = false
+		if xfixes.Init(conn) == nil {
+			if _, err := xfixes.QueryVersion(conn, 4, 0).Reply(); err == nil {
+				c.xfixesReady = true
+			}
+		}
 		c.desktopStatus = "X11 " + cand.display
 		c.displays = c.queryDisplaysLocked()
 		// Export the verified active desktop DISPLAY/XAUTHORITY so input (xdotool) & clipboard (xclip) stay aligned.
@@ -78,7 +86,7 @@ func (c *linuxCapturer) ensureConnected() error {
 		if cand.xauth != "" {
 			_ = os.Setenv("XAUTHORITY", cand.xauth)
 		}
-		log.Printf("[capture:linux] connected X11 display=%s uid=%d xauth=%q", cand.display, cand.uid, cand.xauth)
+		log.Printf("[capture:linux] connected X11 display=%s uid=%d xauth=%q xfixes=%v", cand.display, cand.uid, cand.xauth, c.xfixesReady)
 		return nil
 	}
 	c.desktopStatus = "Headless (no X11 display; run setup-headless-desktop.sh)"
@@ -351,7 +359,73 @@ func (c *linuxCapturer) Capture(displayIdx int) (*image.RGBA, protocol.DisplayIn
 			dst[i+3] = 255
 		}
 	}
+	c.drawCursorLocked(img, disp)
 	return img, disp, nil
+}
+
+// drawCursorLocked composites the live X11 mouse cursor bitmap (premultiplied ARGB) onto the captured frame.
+func (c *linuxCapturer) drawCursorLocked(img *image.RGBA, disp protocol.DisplayInfo) {
+	if !c.xfixesReady || c.conn == nil {
+		return
+	}
+	cur, err := xfixes.GetCursorImage(c.conn).Reply()
+	if err != nil || cur == nil || cur.Width == 0 || cur.Height == 0 {
+		return
+	}
+	cw := int(cur.Width)
+	ch := int(cur.Height)
+	if len(cur.CursorImage) < cw*ch {
+		return
+	}
+	startX := int(cur.X) - int(cur.Xhot) - disp.X
+	startY := int(cur.Y) - int(cur.Yhot) - disp.Y
+	for cy := 0; cy < ch; cy++ {
+		dy := startY + cy
+		if dy < 0 || dy >= disp.Height {
+			continue
+		}
+		rowOff := dy * img.Stride
+		curRow := cy * cw
+		for cx := 0; cx < cw; cx++ {
+			dx := startX + cx
+			if dx < 0 || dx >= disp.Width {
+				continue
+			}
+			argb := cur.CursorImage[curRow+cx]
+			a := uint32(argb >> 24)
+			if a == 0 {
+				continue
+			}
+			sr := uint32((argb >> 16) & 0xff)
+			sg := uint32((argb >> 8) & 0xff)
+			sb := uint32(argb & 0xff)
+			off := rowOff + dx*4
+			if a == 255 {
+				img.Pix[off] = uint8(sr)
+				img.Pix[off+1] = uint8(sg)
+				img.Pix[off+2] = uint8(sb)
+				img.Pix[off+3] = 255
+			} else {
+				invA := 255 - a
+				r := sr + (uint32(img.Pix[off])*invA)/255
+				g := sg + (uint32(img.Pix[off+1])*invA)/255
+				b := sb + (uint32(img.Pix[off+2])*invA)/255
+				if r > 255 {
+					r = 255
+				}
+				if g > 255 {
+					g = 255
+				}
+				if b > 255 {
+					b = 255
+				}
+				img.Pix[off] = uint8(r)
+				img.Pix[off+1] = uint8(g)
+				img.Pix[off+2] = uint8(b)
+				img.Pix[off+3] = 255
+			}
+		}
+	}
 }
 
 func (c *linuxCapturer) Close() error {
