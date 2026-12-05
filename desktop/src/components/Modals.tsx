@@ -17,6 +17,7 @@ import {
   Shield,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Trash2,
   Wifi,
   X,
@@ -30,6 +31,44 @@ function generateRandomSecret(bytesLen = 8): string {
   const bytes = new Uint8Array(bytesLen);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function shellSafeArg(val: string): string {
+  if (/^[a-zA-Z0-9._:/-]+$/.test(val)) return val;
+  return `'${val.replace(/'/g, `'\\''`)}'`;
+}
+
+function buildVpsDeployCommand(rawUrl: string, secret: string, repo: string): string {
+  const cleanRepo = (repo || 'ww7argentina-debug/timcontrol').trim();
+  const args: string[] = ['install-vps'];
+  const trimmed = (rawUrl || '').trim();
+  if (trimmed) {
+    try {
+      const normalized = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `wss://${trimmed}`;
+      const u = new URL(normalized);
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      const isIPv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+      const isIPv6 = host.includes(':');
+      const isTLS = u.protocol === 'wss:' || u.protocol === 'https:';
+      if (host && !isIPv4 && !isIPv6) {
+        args.push('--domain', shellSafeArg(host));
+      }
+      if (u.port) {
+        if (isTLS && u.port !== '443') {
+          args.push('--tls-port', shellSafeArg(u.port));
+        } else if (!isTLS && u.port !== '17880') {
+          args.push('--port', shellSafeArg(u.port));
+        }
+      }
+    } catch {
+      // ignore unparseable URL, still produce valid install-vps command
+    }
+  }
+  const sec = (secret || '').trim();
+  if (sec) {
+    args.push('--relay-secret', shellSafeArg(sec));
+  }
+  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- ${args.join(' ')}`;
 }
 
 interface SettingsModalProps {
@@ -70,9 +109,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.15');
+  const [appVersion, setAppVersion] = useState('0.6.16');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
+  const [copiedRelayCmdId, setCopiedRelayCmdId] = useState<string | null>(null);
   const [copiedAccess, setCopiedAccess] = useState(false);
   const [syncingRelays, setSyncingRelays] = useState(false);
   const [relaySyncFeedback, setRelaySyncFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(
@@ -176,6 +216,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     } finally {
       setSyncingRelays(false);
+    }
+  };
+
+  const handleGenerateRelaySecret = (id: string) => {
+    const fresh = generateRandomSecret(16);
+    updateRelayEntry(id, { secret: fresh });
+    setShownRelaySecs((prev) => ({ ...prev, [id]: true }));
+  };
+
+  const handleCopyRelayDeployCmd = async (entry: RelayEntry) => {
+    let sec = entry.secret.trim();
+    if (!sec) {
+      sec = generateRandomSecret(16);
+      updateRelayEntry(entry.id, { secret: sec });
+      setShownRelaySecs((prev) => ({ ...prev, [entry.id]: true }));
+    }
+    const cmd = buildVpsDeployCommand(entry.url, sec, form.githubRepo);
+    try {
+      if (window.timcontrol?.writeClipboard) {
+        await window.timcontrol.writeClipboard(cmd);
+      } else {
+        await navigator.clipboard.writeText(cmd);
+      }
+      setCopiedRelayCmdId(entry.id);
+      window.setTimeout(() => {
+        setCopiedRelayCmdId((cur) => (cur === entry.id ? null : cur));
+      }, 2200);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -614,6 +683,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 />
                                 <button
                                   type="button"
+                                  className="btn btn-sm relay-gen-btn"
+                                  onClick={() => handleGenerateRelaySecret(entry.id)}
+                                  title="随机生成 32 位高强度中继密钥"
+                                >
+                                  <Sparkles size={12} color="#60a5fa" />
+                                  随机
+                                </button>
+                                <button
+                                  type="button"
                                   className="btn btn-sm relay-eye-btn"
                                   onClick={() =>
                                     setShownRelaySecs((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
@@ -626,9 +704,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </div>
                               {entry.enabled && hasUrl && !entry.secret.trim() && (
                                 <div className="field-hint" style={{ color: '#fbbf24', marginTop: 5 }}>
-                                  ⚠ 尚未填写中继密钥（若 VPS 服务端开启了 relay_secret 认证，留空将无法连通）
+                                  ⚠ 尚未填写中继密钥（可点右侧「随机」生成，或直接点下方复制部署命令自动生成）
                                 </div>
                               )}
+                            </div>
+
+                            <div className="relay-deploy-bar">
+                              <span className="relay-deploy-hint">
+                                新 VPS 一键安装（含中继 + 无桌面被控端 + 自动匹配 TLS 证书）
+                              </span>
+                              <button
+                                type="button"
+                                className={`btn btn-sm relay-deploy-btn ${copiedRelayCmdId === entry.id ? 'copied' : ''}`}
+                                onClick={() => void handleCopyRelayDeployCmd(entry)}
+                                title="复制适配此节点域名与密钥的一键部署命令，粘贴到新 Ubuntu VPS 的 root 终端执行即可"
+                              >
+                                {copiedRelayCmdId === entry.id ? (
+                                  <>
+                                    <Check size={12} color="#34d399" />
+                                    已复制命令
+                                  </>
+                                ) : (
+                                  <>
+                                    <Terminal size={12} />
+                                    复制部署命令
+                                  </>
+                                )}
+                              </button>
                             </div>
                           </div>
                         </div>

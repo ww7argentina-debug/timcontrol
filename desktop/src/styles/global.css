@@ -2866,10 +2866,46 @@ select.select-sm {
   color: #fca5a5;
 }
 
+.relay-gen-btn {
+  width: 58px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .relay-eye-btn {
   width: 62px;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.relay-deploy-bar {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.relay-deploy-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.relay-deploy-btn {
+  width: 112px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.relay-deploy-btn.copied {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
 }
 
 .relay-sync-card {

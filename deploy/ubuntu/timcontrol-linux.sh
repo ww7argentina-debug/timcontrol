@@ -852,21 +852,49 @@ do_install_vps() {
   local preferred_url="ws://${pub_ip}:${RELAY_PORT}"
   if [[ -n "$DOMAIN" ]]; then
     preferred_url="wss://${DOMAIN}"
+    [[ "$TLS_PORT" != "443" ]] && preferred_url="wss://${DOMAIN}:${TLS_PORT}"
   fi
 
-  # 3. Auto-detect 443 / Nginx / 1Panel / BT / Caddy / TLS Certs and print tailored config!
-  detect_vps_proxy_and_tls
+  # 3. Auto-enable native TLS right away when --domain is provided, TLS_PORT (443) is free, and an existing cert exists!
+  local auto_tls_enabled="0"
+  if [[ -n "$DOMAIN" ]]; then
+    local sock_tls proc_tls proc_tls_lc
+    sock_tls="$(detect_port_listener "$TLS_PORT")"
+    proc_tls="$(extract_proc_name "$sock_tls")"
+    proc_tls_lc="$(echo "${proc_tls:-}" | tr '[:upper:]' '[:lower:]')"
+    if [[ -z "$sock_tls" || "$proc_tls_lc" == *timcontrol-rela* ]]; then
+      if find_cert_pair_for_domain "$DOMAIN"; then
+        echo ""
+        echo "[Auto-TLS] 检测到 ${TLS_PORT} 端口可用且已有 ${DOMAIN} 证书，自动启用原生 TLS..."
+        do_enable_tls
+        auto_tls_enabled="1"
+      fi
+    fi
+  fi
+
+  if [[ "$auto_tls_enabled" != "1" ]]; then
+    # Auto-detect 443 / Nginx / 1Panel / BT / Caddy / TLS Certs and print tailored config!
+    detect_vps_proxy_and_tls
+  fi
 
   echo ""
   echo "================================================================"
   echo "  ✅ WANG Control VPS 一键部署全部完成！（1C1G 零冗余模式）"
   echo "----------------------------------------------------------------"
   echo "  已装组件         : ${relay_ver} + ${agent_ver}"
-  echo "  中继监听端口     : :${RELAY_PORT} (systemd 开机自启)"
+  if [[ "$auto_tls_enabled" == "1" ]]; then
+    echo "  中继监听         : :${TLS_PORT} (原生 HTTPS/WSS) + 127.0.0.1:${RELAY_PORT} (本地回环)"
+  else
+    echo "  中继监听端口     : :${RELAY_PORT} (systemd 开机自启)"
+  fi
   echo "  中继密钥 (Relay) : ${RELAY_SECRET}"
   if [[ -n "$DOMAIN" ]]; then
-    echo "  中继地址 (推荐)  : wss://${DOMAIN}  （完成上方 443 反代后可用）"
-    echo "  中继地址 (直连)  : ws://${DOMAIN}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
+    if [[ "$auto_tls_enabled" == "1" ]]; then
+      echo "  中继地址 (就绪)  : ${preferred_url}  （原生 TLS 已自动启用，请确认安全组已放行 TCP ${TLS_PORT}）"
+    else
+      echo "  中继地址 (推荐)  : ${preferred_url}  （完成上方 443 反代/证书配置后可用）"
+      echo "  中继地址 (直连)  : ws://${DOMAIN}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
+    fi
   else
     echo "  中继地址 (直连)  : ws://${pub_ip}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
   fi
@@ -875,10 +903,9 @@ do_install_vps() {
   echo "  本 VPS 访问密钥  : ${final_secret}"
   echo "----------------------------------------------------------------"
   echo "  下一步："
-  echo "    1. 在 Mac 端「偏好设置 → VPS 中继」点「添加中继」，填入上方中继地址和 Relay Secret。"
-  echo "    2. 侧边栏出现「${final_name}」后点击连接，填入上方「本 VPS 访问密钥」即可直达 Root 终端！"
-  echo "    3. 若也要把家里的 Ubuntu/Windows 挂到此中继，在家里 Ubuntu 执行："
-  echo "       sudo timcontrol-ctl add-relay --relay ${preferred_url} --relay-secret ${RELAY_SECRET}"
+  echo "    1. 回到 Mac 端「偏好设置 → VPS 中继」点「保存配置」，绿灯亮起后侧边栏自动出现「${final_name}」。"
+  echo "    2. 点击「${final_name}」，填入上方「本 VPS 访问密钥」即可直达 Root 终端！"
+  echo "    3. 在「偏好设置 → VPS 中继」点「一键同步」，家里其他在线主机也会立即挂载此中继！"
   echo "================================================================"
 }
 
