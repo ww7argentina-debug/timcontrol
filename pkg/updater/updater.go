@@ -86,8 +86,31 @@ func FetchLatestRelease(repo, token string) (*ReleaseInfo, error) {
 	return &rel, nil
 }
 
+// CleanOldBackups removes any leftover *.old* backup binaries left behind by previous Windows upgrades.
+func CleanOldBackups(exePath string) {
+	if exePath == "" {
+		return
+	}
+	matches, _ := filepath.Glob(exePath + ".old*")
+	for _, p := range matches {
+		_ = os.Remove(p)
+	}
+}
+
 // SelfUpgrade downloads the latest binary from GitHub Releases and replaces the running executable atomically.
 func SelfUpgrade(component, repo, token string, force bool) (*UpgradeResult, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	return UpgradeExecutableAt(component, exePath, config.Version, repo, token, force)
+}
+
+// UpgradeExecutableAt downloads the latest release binary for component and replaces targetExe safely.
+func UpgradeExecutableAt(component, targetExe, currentVer, repo, token string, force bool) (*UpgradeResult, error) {
 	if repo == "" {
 		repo = config.DefaultGitHubRepo
 	}
@@ -103,9 +126,9 @@ func SelfUpgrade(component, repo, token string, force bool) (*UpgradeResult, err
 		return nil, err
 	}
 
-	curVer := normalizeVer(config.Version)
+	curVer := normalizeVer(currentVer)
 	latestVer := normalizeVer(rel.TagName)
-	if !force && curVer == latestVer {
+	if !force && curVer != "" && curVer == latestVer {
 		return &UpgradeResult{
 			Updated:        false,
 			CurrentVersion: curVer,
@@ -131,31 +154,27 @@ func SelfUpgrade(component, repo, token string, force bool) (*UpgradeResult, err
 		return nil, fmt.Errorf("Release %s 中未找到匹配当前平台的二进制文件: %s", rel.TagName, wantAsset)
 	}
 
-	exePath, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
-		exePath = resolved
-	}
-
-	tmpPath := exePath + ".new"
+	tmpPath := fmt.Sprintf("%s.new.%d", targetExe, time.Now().UnixNano())
 	if err := downloadAsset(downloadURL, token, tmpPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, err
 	}
 
-	if err := replaceBinary(exePath, tmpPath); err != nil {
+	if err := replaceBinary(targetExe, tmpPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, err
 	}
 
+	msg := fmt.Sprintf("已升级到 v%s（%s）", latestVer, wantAsset)
+	if curVer != "" {
+		msg = fmt.Sprintf("已从 v%s 升级到 v%s（%s）", curVer, latestVer, wantAsset)
+	}
 	return &UpgradeResult{
 		Updated:        true,
 		CurrentVersion: curVer,
 		LatestVersion:  latestVer,
 		AssetName:      wantAsset,
-		Message:        fmt.Sprintf("已从 v%s 升级到 v%s（%s）", curVer, latestVer, wantAsset),
+		Message:        msg,
 	}, nil
 }
 
@@ -195,16 +214,24 @@ func downloadAsset(url, token, dstPath string) error {
 
 func replaceBinary(exePath, tmpPath string) error {
 	if runtime.GOOS == "windows" {
-		// On Windows, a running .exe cannot be overwritten directly, but CAN be renamed!
-		oldPath := exePath + ".old"
-		_ = os.Remove(oldPath)
-		if err := os.Rename(exePath, oldPath); err != nil {
-			return fmt.Errorf("重命名旧程序失败（请使用管理员权限）: %w", err)
+		// Sweep unlocked stale backups first, then rename to a UNIQUE timestamped .old.<ns> path!
+		// Using a unique name guarantees os.Rename never fails with "Access is denied" even if an
+		// earlier .old file is still locked by a slow-exiting worker or antivirus scanner.
+		CleanOldBackups(exePath)
+		if _, statErr := os.Stat(exePath); statErr == nil {
+			oldPath := fmt.Sprintf("%s.old.%d", exePath, time.Now().UnixNano())
+			if err := os.Rename(exePath, oldPath); err != nil {
+				return fmt.Errorf("重命名旧程序失败（请使用管理员权限）: %w", err)
+			}
+			if err := os.Rename(tmpPath, exePath); err != nil {
+				_ = os.Rename(oldPath, exePath)
+				return fmt.Errorf("替换新程序失败: %w", err)
+			}
+			_ = os.Remove(oldPath)
+			return nil
 		}
 		if err := os.Rename(tmpPath, exePath); err != nil {
-			// Rollback on failure
-			_ = os.Rename(oldPath, exePath)
-			return fmt.Errorf("替换新程序失败: %w", err)
+			return fmt.Errorf("写入新程序失败: %w", err)
 		}
 		return nil
 	}

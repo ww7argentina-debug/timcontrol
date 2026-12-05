@@ -693,6 +693,7 @@ func doInstall() {
 
 		_ = runHidden("net", "stop", "TimControlAgent")
 		time.Sleep(1500 * time.Millisecond)
+		updater.CleanOldBackups(targetExe)
 
 		if len(embeddedAgent) > 0 {
 			if err := os.WriteFile(targetExe, embeddedAgent, 0755); err != nil {
@@ -886,9 +887,9 @@ func upgradeSetupSelf(repo, token string) (bool, string, error) {
 		return false, latestVer, nil
 	}
 
-	// Atomically swap running Setup Wizard .exe on Windows
-	oldPath := exePath + ".old"
-	_ = os.Remove(oldPath)
+	// Atomically swap running Setup Wizard .exe on Windows using a unique timestamped backup
+	updater.CleanOldBackups(exePath)
+	oldPath := fmt.Sprintf("%s.old.%d", exePath, time.Now().UnixNano())
 	if err := os.Rename(exePath, oldPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return false, "", fmt.Errorf("替换向导程序失败: %w", err)
@@ -931,19 +932,47 @@ func doUpgrade() {
 			token = cfg.GitHubToken
 		}
 
-		// 1. Upgrade background LocalSystem Windows Service (timcontrol-agent.exe) if installed
+		// 1. Upgrade background LocalSystem Windows Service directly from elevated Setup GUI:
+		// Check latest version first so we don't interrupt a running session if already up to date;
+		// when updating, stop the service first so all locks/workers release, replace cleanly, then start!
 		svcMsg := "后台服务尚未安装（跳过）"
 		targetExe := `C:\Program Files\TimControl\timcontrol-agent.exe`
 		if _, err := os.Stat(targetExe); err == nil {
-			cmd := exec.Command(targetExe, "--config", config.DefaultAgentConfigPath(), "upgrade")
-			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				svcMsg = fmt.Sprintf("后台服务升级失败: %v (%s)", err, strings.TrimSpace(string(out)))
+			installedVer := ""
+			verCmd := exec.Command(targetExe, "--version")
+			verCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			if verOut, err := verCmd.Output(); err == nil {
+				fields := strings.Fields(string(verOut))
+				if len(fields) > 0 {
+					installedVer = strings.TrimPrefix(fields[len(fields)-1], "v")
+				}
+			}
+
+			rel, relErr := updater.FetchLatestRelease(repo, token)
+			if relErr != nil {
+				svcMsg = fmt.Sprintf("后台服务检查更新失败: %v", relErr)
 			} else {
-				svcMsg = strings.TrimSpace(string(out))
-				if svcMsg == "" {
-					svcMsg = "后台服务已升级到最新版本并重启"
+				latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+				if installedVer != "" && installedVer == latestVer {
+					// Still ensure service is running and clean any unlocked stale .old* files
+					updater.CleanOldBackups(targetExe)
+					if !svcRunning {
+						_ = runHidden("net", "start", "TimControlAgent")
+					}
+					svcMsg = fmt.Sprintf("当前已是最新版本 v%s", installedVer)
+				} else {
+					setBusy(true, fmt.Sprintf("正在停止后台服务并升级到 v%s...", latestVer))
+					_ = runHidden("net", "stop", "TimControlAgent")
+					time.Sleep(1500 * time.Millisecond)
+					updater.CleanOldBackups(targetExe)
+
+					res, upErr := updater.UpgradeExecutableAt("agent", targetExe, installedVer, repo, token, true)
+					_ = runHidden("net", "start", "TimControlAgent")
+					if upErr != nil {
+						svcMsg = fmt.Sprintf("后台服务升级失败: %v", upErr)
+					} else if res != nil {
+						svcMsg = res.Message
+					}
 				}
 			}
 		}
@@ -1851,9 +1880,9 @@ func main() {
 		return
 	}
 
-	// Clean up leftover .old binary after a previous Setup Wizard self-upgrade
+	// Clean up leftover .old* backups after previous Setup Wizard self-upgrades
 	if selfExe, err := os.Executable(); err == nil {
-		_ = os.Remove(selfExe + ".old")
+		updater.CleanOldBackups(selfExe)
 	}
 
 	si := gdiplusStartupInput{GdiplusVersion: 1}

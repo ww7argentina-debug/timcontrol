@@ -39,9 +39,9 @@ func main() {
 		return
 	}
 
-	// Clean up any leftover .old binary from a previous Windows in-place self-upgrade
+	// Clean up any leftover .old* backups from previous Windows in-place self-upgrades
 	if selfExe, err := os.Executable(); err == nil {
-		_ = os.Remove(selfExe + ".old")
+		updater.CleanOldBackups(selfExe)
 	}
 
 	if *workerMode {
