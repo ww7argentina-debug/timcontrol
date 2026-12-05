@@ -80,36 +80,37 @@ type linuxInjector struct {
 	uinputPtr     *os.File // Separate pure absolute pointer/tablet device for libinput compatibility
 	uinputKbd     *os.File // Separate pure keyboard device for libinput compatibility
 	pressed       map[uint16]bool
-	loggedErrOnce bool
+	loggedErrCnt  int
 	loggedMoveCnt int
 	loggedActCnt  int
 }
 
 // NewInjector initializes a hybrid Linux injector:
-// - X11 XTest (fixed xproto.WindowNone root for clicks/keys + checked auto-reconnect)
-// - Separate kernel /dev/uinput Virtual Pointer + Virtual Keyboard (works natively on Wayland, X11, GDM, lockscreens)
+// - On X11 Xorg (Ubuntu Desktop, XFCE, Xorg-dummy, Xvfb): uses native XTest (with GetVersion + GrabControl + WindowNone)
+// - On Wayland (or if XTest fails): lazily initializes separate kernel /dev/uinput Virtual Pointer + Virtual Keyboard
 func NewInjector() (Injector, error) {
 	inj := &linuxInjector{
 		pressed: make(map[uint16]bool),
 	}
-	inj.initUInputDevices()
 	_ = inj.ensureX11()
+	if inj.waylandMode || !inj.xtestReady {
+		inj.ensureUInputLocked()
+	}
 	return inj, nil
 }
 
-func (l *linuxInjector) initUInputDevices() {
-	// 1. Pure Virtual Absolute Pointer (matches QEMU usb-tablet without INPUT_PROP_DIRECT so udev sets ID_INPUT_MOUSE=1
-	// and libinput classifies it as a true absolute pointer instead of a touchscreen on BOTH Wayland & X11!)
+func (l *linuxInjector) ensureUInputLocked() {
+	if l.uinputPtr != nil || l.uinputKbd != nil {
+		return
+	}
+	// 1. Pure Virtual Absolute Pointer (for Wayland/Mutter or XTest fallback)
 	if f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
 		fd := int(f.Fd())
 		_ = unix.IoctlSetInt(fd, uiSetEvBit, evSyn)
 		_ = unix.IoctlSetInt(fd, uiSetEvBit, evKey)
 		_ = unix.IoctlSetInt(fd, uiSetEvBit, evAbs)
-		_ = unix.IoctlSetInt(fd, uiSetEvBit, evRel)
 		_ = unix.IoctlSetInt(fd, uiSetAbsBit, absX)
 		_ = unix.IoctlSetInt(fd, uiSetAbsBit, absY)
-		_ = unix.IoctlSetInt(fd, uiSetRelBit, relWheel)
-		_ = unix.IoctlSetInt(fd, uiSetRelBit, relHWheel)
 		_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnLeft)
 		_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnRight)
 		_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnMiddle)
@@ -418,10 +419,10 @@ func (l *linuxInjector) sendXTestChecked(typ byte, detail byte, root xproto.Wind
 		return false
 	}
 	if err := xtest.FakeInputChecked(l.conn, typ, detail, 0, root, rx, ry, 0).Check(); err != nil {
-		if !l.loggedErrOnce {
-			l.loggedErrOnce = true
-			log.Printf("[input:linux] XTest FakeInput(type=%d detail=%d) failed on %s: %v (resetting & falling back to uinput)",
-				typ, detail, l.displayName, err)
+		if l.loggedErrCnt < 5 {
+			l.loggedErrCnt++
+			log.Printf("[input:linux] XTest FakeInput(type=%d detail=%d root=%d rx=%d ry=%d) failed on %s: %v",
+				typ, detail, root, rx, ry, l.displayName, err)
 		}
 		l.resetX11Locked()
 		return false
@@ -435,12 +436,12 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 
 	_ = l.ensureX11()
 
-	// Prefer native kernel /dev/uinput Virtual Pointer + Virtual Keyboard whenever available:
-	// works universally across X11 Xorg (via libinput), Wayland (Mutter/KWin), GDM login & lockscreens!
-	// Fall back to checked XTest automatically when /dev/uinput is unavailable (e.g. unprivileged containers/Xvfb).
-	preferUInputPtr := l.uinputPtr != nil
-	preferUInputKbd := l.uinputKbd != nil
-	useXTest := l.conn != nil && l.xtestReady
+	// On native X11 Xorg (wayland=false), ALWAYS use native XTest (exact pixel coordinates, clicks, wheel & keys,
+	// identical to xdotool/x11vnc/RustDesk). On Wayland (or if XTest fails), lazily activate kernel /dev/uinput.
+	useXTest := l.conn != nil && l.xtestReady && !l.waylandMode
+	if !useXTest {
+		l.ensureUInputLocked()
+	}
 
 	nx := math.Max(0, math.Min(1, ev.X))
 	ny := math.Max(0, math.Min(1, ev.Y))
@@ -449,7 +450,6 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 	px := int16(math.Round(pxF))
 	py := int16(math.Round(pyF))
 
-	// Normalize against total X11 virtual desktop if known (for multi-monitor accuracy), else normalized 0..1
 	absNX, absNY := nx, ny
 	if l.screenW > 1 && l.screenH > 1 && disp.Width > 0 && disp.Height > 0 {
 		absNX = math.Max(0, math.Min(1, pxF/float64(l.screenW-1)))
@@ -458,73 +458,59 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 	absPosX := int32(math.Round(absNX * 65535))
 	absPosY := int32(math.Round(absNY * 65535))
 
-	if ev.Kind == "mouse_move" {
-		if l.loggedMoveCnt < 2 {
-			l.loggedMoveCnt++
-			log.Printf("[input:linux] rx %s nx=%.3f ny=%.3f -> abs=(%d,%d) px=(%d,%d) uinputPtr=%v xtest=%v",
-				ev.Kind, nx, ny, absPosX, absPosY, px, py, preferUInputPtr, useXTest)
-		}
-	} else if l.loggedActCnt < 10 {
-		l.loggedActCnt++
-		log.Printf("[input:linux] rx %s btn=%d code=%q text=%q -> abs=(%d,%d) px=(%d,%d) uinput=(%v,%v) xtest=%v",
-			ev.Kind, ev.Button, ev.Code, ev.Text, absPosX, absPosY, px, py, preferUInputPtr, preferUInputKbd, useXTest)
-	}
-
+	xtestOK := false
 	switch ev.Kind {
 	case "mouse_move":
-		if preferUInputPtr &&
-			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX) &&
-			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY) &&
-			syncUInput(l.uinputPtr) {
-			return nil
+		if useXTest && l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) {
+			xtestOK = true
+		} else {
+			l.ensureUInputLocked()
+			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
+			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
+			syncUInput(l.uinputPtr)
 		}
-		if useXTest {
-			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py)
+		if l.loggedMoveCnt < 3 {
+			l.loggedMoveCnt++
+			ptrInfo := ""
+			if l.conn != nil {
+				if qp, err := xproto.QueryPointer(l.conn, l.root).Reply(); err == nil && qp != nil {
+					ptrInfo = " x11_ptr=(" + strconv.Itoa(int(qp.RootX)) + "," + strconv.Itoa(int(qp.RootY)) + ")"
+				}
+			}
+			log.Printf("[input:linux] rx mouse_move px=(%d,%d) useXTest=%v ok=%v%s", px, py, useXTest, xtestOK, ptrInfo)
 		}
 
 	case "mouse_down":
-		if preferUInputPtr &&
-			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX) &&
-			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY) &&
-			writeUInputEvent(l.uinputPtr, evKey, evdevMouseButton(ev.Button), 1) &&
-			syncUInput(l.uinputPtr) {
-			return nil
+		if useXTest &&
+			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
+			l.sendXTestChecked(xproto.ButtonPress, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0) {
+			xtestOK = true
+		} else {
+			l.ensureUInputLocked()
+			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
+			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
+			writeUInputEvent(l.uinputPtr, evKey, evdevMouseButton(ev.Button), 1)
+			syncUInput(l.uinputPtr)
 		}
-		if useXTest {
-			_ = l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
-				l.sendXTestChecked(xproto.ButtonPress, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0)
+		if l.loggedActCnt < 10 {
+			l.loggedActCnt++
+			log.Printf("[input:linux] rx mouse_down btn=%d px=(%d,%d) useXTest=%v ok=%v", ev.Button, px, py, useXTest, xtestOK)
 		}
 
 	case "mouse_up":
-		if preferUInputPtr &&
-			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX) &&
-			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY) &&
-			writeUInputEvent(l.uinputPtr, evKey, evdevMouseButton(ev.Button), 0) &&
-			syncUInput(l.uinputPtr) {
-			return nil
-		}
-		if useXTest {
-			_ = l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
-				l.sendXTestChecked(xproto.ButtonRelease, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0)
+		if useXTest &&
+			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
+			l.sendXTestChecked(xproto.ButtonRelease, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0) {
+			xtestOK = true
+		} else {
+			l.ensureUInputLocked()
+			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
+			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
+			writeUInputEvent(l.uinputPtr, evKey, evdevMouseButton(ev.Button), 0)
+			syncUInput(l.uinputPtr)
 		}
 
 	case "mouse_wheel":
-		if preferUInputPtr {
-			ok := true
-			if ev.DY < 0 {
-				ok = writeUInputEvent(l.uinputPtr, evRel, relWheel, 1)
-			} else if ev.DY > 0 {
-				ok = writeUInputEvent(l.uinputPtr, evRel, relWheel, -1)
-			}
-			if ok && ev.DX < 0 {
-				ok = writeUInputEvent(l.uinputPtr, evRel, relHWheel, -1)
-			} else if ok && ev.DX > 0 {
-				ok = writeUInputEvent(l.uinputPtr, evRel, relHWheel, 1)
-			}
-			if ok && syncUInput(l.uinputPtr) {
-				return nil
-			}
-		}
 		if useXTest {
 			ok := true
 			if ev.DY < 0 {
@@ -535,30 +521,51 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 					l.sendXTestChecked(xproto.ButtonRelease, 5, xproto.WindowNone, 0, 0)
 			}
 			if ok && ev.DX < 0 {
-				_ = l.sendXTestChecked(xproto.ButtonPress, 6, xproto.WindowNone, 0, 0) &&
+				ok = l.sendXTestChecked(xproto.ButtonPress, 6, xproto.WindowNone, 0, 0) &&
 					l.sendXTestChecked(xproto.ButtonRelease, 6, xproto.WindowNone, 0, 0)
 			} else if ok && ev.DX > 0 {
-				_ = l.sendXTestChecked(xproto.ButtonPress, 7, xproto.WindowNone, 0, 0) &&
+				ok = l.sendXTestChecked(xproto.ButtonPress, 7, xproto.WindowNone, 0, 0) &&
 					l.sendXTestChecked(xproto.ButtonRelease, 7, xproto.WindowNone, 0, 0)
 			}
+			if ok {
+				return nil
+			}
 		}
+		l.ensureUInputLocked()
+		if ev.DY < 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relWheel, 1)
+		} else if ev.DY > 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relWheel, -1)
+		}
+		if ev.DX < 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relHWheel, -1)
+		} else if ev.DX > 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relHWheel, 1)
+		}
+		syncUInput(l.uinputPtr)
 
 	case "key_down":
 		if kc, ok := domCodeToEvdev[ev.Code]; ok {
-			if !(preferUInputKbd && writeUInputEvent(l.uinputKbd, evKey, kc, 1) && syncUInput(l.uinputKbd)) {
-				if useXTest {
-					l.sendXTestChecked(xproto.KeyPress, byte(kc+8), xproto.WindowNone, 0, 0)
-				}
+			if useXTest && l.sendXTestChecked(xproto.KeyPress, byte(kc+8), xproto.WindowNone, 0, 0) {
+				xtestOK = true
+			} else {
+				l.ensureUInputLocked()
+				writeUInputEvent(l.uinputKbd, evKey, kc, 1)
+				syncUInput(l.uinputKbd)
 			}
 			l.pressed[kc] = true
+			if l.loggedActCnt < 10 {
+				l.loggedActCnt++
+				log.Printf("[input:linux] rx key_down code=%q x11kc=%d useXTest=%v ok=%v", ev.Code, kc+8, useXTest, xtestOK)
+			}
 		}
 
 	case "key_up":
 		if kc, ok := domCodeToEvdev[ev.Code]; ok {
-			if !(preferUInputKbd && writeUInputEvent(l.uinputKbd, evKey, kc, 0) && syncUInput(l.uinputKbd)) {
-				if useXTest {
-					l.sendXTestChecked(xproto.KeyRelease, byte(kc+8), xproto.WindowNone, 0, 0)
-				}
+			if !(useXTest && l.sendXTestChecked(xproto.KeyRelease, byte(kc+8), xproto.WindowNone, 0, 0)) {
+				l.ensureUInputLocked()
+				writeUInputEvent(l.uinputKbd, evKey, kc, 0)
+				syncUInput(l.uinputKbd)
 			}
 			delete(l.pressed, kc)
 		}
@@ -591,18 +598,17 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 }
 
 func (l *linuxInjector) releaseAllLocked() {
-	preferUInputKbd := l.uinputKbd != nil
-	useXTest := l.conn != nil && l.xtestReady
-	releasedAny := false
+	useXTest := l.conn != nil && l.xtestReady && !l.waylandMode
+	releasedUInput := false
 	for kc := range l.pressed {
-		if preferUInputKbd && writeUInputEvent(l.uinputKbd, evKey, kc, 0) {
-			releasedAny = true
-		} else if useXTest {
-			l.sendXTestChecked(xproto.KeyRelease, byte(kc+8), xproto.WindowNone, 0, 0)
+		if useXTest && l.sendXTestChecked(xproto.KeyRelease, byte(kc+8), xproto.WindowNone, 0, 0) {
+			// released via XTest
+		} else if l.uinputKbd != nil && writeUInputEvent(l.uinputKbd, evKey, kc, 0) {
+			releasedUInput = true
 		}
 		delete(l.pressed, kc)
 	}
-	if releasedAny {
+	if releasedUInput {
 		syncUInput(l.uinputKbd)
 	}
 }
