@@ -275,7 +275,7 @@ export const App: React.FC = () => {
         group: m.group,
         os: m.os,
         arch: 'amd64',
-        version: '-',
+        version: '',
         lan_ips: [m.host],
         lan_port: m.port,
         privileged: true,

@@ -1,5 +1,7 @@
 export function normalizeVersion(v?: string): string {
-  return (v || '').trim().replace(/^v/i, '');
+  const cleaned = (v || '').trim().replace(/^v/i, '');
+  if (!/^\d/.test(cleaned)) return '';
+  return cleaned;
 }
 
 /**

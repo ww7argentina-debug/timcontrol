@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpCircle,
   Globe,
@@ -69,21 +70,71 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenRDP,
   onRemoveManual,
 }) => {
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{
+    deviceId: string;
+    anchorX: number;
+    anchorY: number;
+    triggerTop?: number;
+    alignRight?: boolean;
+  } | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; flipped: boolean } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const activeMenuDevice = useMemo(
+    () => (menuState ? devices.find((d) => d.id === menuState.deviceId) || null : null),
+    [menuState, devices]
+  );
+
+  useLayoutEffect(() => {
+    if (!menuState || !activeMenuDevice) {
+      setMenuPos(null);
+      return;
+    }
+    const el = menuRef.current;
+    const w = el ? el.offsetWidth : 212;
+    const h = el ? el.offsetHeight : 180;
+    const margin = 8;
+
+    let left = menuState.alignRight ? menuState.anchorX - w : menuState.anchorX;
+    left = Math.max(margin, Math.min(left, window.innerWidth - w - margin));
+
+    let top = menuState.anchorY;
+    let flipped = false;
+    if (top + h > window.innerHeight - margin) {
+      const aboveAnchor = menuState.triggerTop ?? menuState.anchorY;
+      top = aboveAnchor - h;
+      flipped = true;
+    }
+    top = Math.max(margin, Math.min(top, window.innerHeight - h - margin));
+
+    setMenuPos({ top, left, flipped });
+  }, [menuState, activeMenuDevice]);
 
   useEffect(() => {
-    if (!openMenuId) return;
-    const close = () => setOpenMenuId(null);
+    if (!menuState) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (menuRef.current && target && menuRef.current.contains(target)) return;
+      if (target?.closest?.('[data-card-menu-trigger="true"]')) return;
+      setMenuState(null);
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenuId(null);
+      if (e.key === 'Escape') setMenuState(null);
     };
-    window.addEventListener('click', close);
+    const close = () => setMenuState(null);
+    const listEl = listRef.current;
+    window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    listEl?.addEventListener('scroll', close, { passive: true });
     return () => {
-      window.removeEventListener('click', close);
+      window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', close);
+      listEl?.removeEventListener('scroll', close);
     };
-  }, [openMenuId]);
+  }, [menuState]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, DeviceInfo[]>();
@@ -173,7 +224,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      <div className="sidebar-list">
+      <div className="sidebar-list" ref={listRef}>
         {grouped.length === 0 ? (
           <div style={{ padding: '28px 12px', textAlign: 'center', color: 'var(--text-muted)', lineHeight: 1.6 }}>
             <RefreshCw size={22} style={{ marginBottom: 8, opacity: 0.5 }} />
@@ -193,7 +244,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
                 const hasAnyKey = hasDeviceKey || hasDefaultSecret;
                 const isConnected = connectedDeviceIds.includes(dev.id);
-                const menuOpen = openMenuId === dev.id;
+                const menuOpen = menuState?.deviceId === dev.id;
                 const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
                 const compareTarget = normalizeVersion(latestReleaseVersion || appVersion);
                 const agentOutdated = Boolean(agentVer && compareTarget && isVersionOlder(agentVer, compareTarget));
@@ -211,7 +262,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      setOpenMenuId(dev.id);
+                      setMenuState({
+                        deviceId: dev.id,
+                        anchorX: e.clientX,
+                        anchorY: e.clientY,
+                      });
                     }}
                   >
                     <div className="device-card-top">
@@ -291,97 +346,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <button
                         className="btn btn-sm"
                         style={{ padding: '4px 8px' }}
+                        data-card-menu-trigger="true"
                         title="修改密钥、远程改密与高级连接选项（也支持右键卡片打开）"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setOpenMenuId(menuOpen ? null : dev.id);
+                          if (menuOpen) {
+                            setMenuState(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setMenuState({
+                            deviceId: dev.id,
+                            anchorX: rect.right,
+                            anchorY: rect.bottom + 6,
+                            triggerTop: rect.top - 6,
+                            alignRight: true,
+                          });
                         }}
                       >
                         <MoreHorizontal size={14} />
                       </button>
                     </div>
-
-                    {menuOpen && (
-                      <div
-                        className="card-menu-popover"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          className="card-menu-item"
-                          onClick={() => {
-                            setOpenMenuId(null);
-                            onEditSecret(dev);
-                          }}
-                        >
-                          <KeyRound size={13} />
-                          <span>
-                            {isConnected
-                              ? '查看 / 远程同步改密'
-                              : hasAnyKey
-                              ? '查看 / 修改设备密钥'
-                              : '设置此设备密钥'}
-                          </span>
-                        </button>
-
-                        {dev.lan_ips && dev.lan_ips.length > 0 && (
-                          <button
-                            className="card-menu-item"
-                            onClick={() => {
-                              setOpenMenuId(null);
-                              onConnect(dev, 'lan');
-                            }}
-                          >
-                            <Wifi size={13} />
-                            <span>强制仅局域网直连 (LAN)</span>
-                          </button>
-                        )}
-
-                        {(hasRelay || dev.source === 'relay') && (
-                          <button
-                            className="card-menu-item"
-                            onClick={() => {
-                              setOpenMenuId(null);
-                              onConnect(dev, 'relay');
-                            }}
-                          >
-                            <Globe size={13} />
-                            <span>强制走海外 VPS 中继</span>
-                          </button>
-                        )}
-
-                        {dev.lan_ips && dev.lan_ips.length > 0 && dev.os === 'windows' && (
-                          <>
-                            <div className="card-menu-divider" />
-                            <button
-                              className="card-menu-item"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                onOpenRDP(dev);
-                              }}
-                            >
-                              <Monitor size={13} />
-                              <span>应急微软 RDP (3389)</span>
-                            </button>
-                          </>
-                        )}
-
-                        {dev.source === 'manual' && (
-                          <>
-                            <div className="card-menu-divider" />
-                            <button
-                              className="card-menu-item danger"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                onRemoveManual(dev.id);
-                              }}
-                            >
-                              <Trash2 size={13} />
-                              <span>删除此手动主机</span>
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -417,6 +402,100 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
       </div>
+      {activeMenuDevice &&
+        (() => {
+          const dev = activeMenuDevice;
+          const isConnected = connectedDeviceIds.includes(dev.id);
+          const hasAnyKey = Boolean(savedSecretIds[dev.id] || dev.access_secret || hasDefaultSecret);
+          return createPortal(
+            <div
+              ref={menuRef}
+              className={`card-menu-popover ${menuPos?.flipped ? 'flipped' : ''}`}
+              style={{
+                top: menuPos ? menuPos.top : -9999,
+                left: menuPos ? menuPos.left : -9999,
+                visibility: menuPos ? 'visible' : 'hidden',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                className="card-menu-item"
+                onClick={() => {
+                  setMenuState(null);
+                  onEditSecret(dev);
+                }}
+              >
+                <KeyRound size={13} />
+                <span>
+                  {isConnected
+                    ? '查看 / 远程同步改密'
+                    : hasAnyKey
+                    ? '查看 / 修改设备密钥'
+                    : '设置此设备密钥'}
+                </span>
+              </button>
+
+              {dev.lan_ips && dev.lan_ips.length > 0 && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    onConnect(dev, 'lan');
+                  }}
+                >
+                  <Wifi size={13} />
+                  <span>强制仅局域网直连 (LAN)</span>
+                </button>
+              )}
+
+              {(hasRelay || dev.source === 'relay') && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    onConnect(dev, 'relay');
+                  }}
+                >
+                  <Globe size={13} />
+                  <span>强制走海外 VPS 中继</span>
+                </button>
+              )}
+
+              {dev.lan_ips && dev.lan_ips.length > 0 && dev.os === 'windows' && (
+                <>
+                  <div className="card-menu-divider" />
+                  <button
+                    className="card-menu-item"
+                    onClick={() => {
+                      setMenuState(null);
+                      onOpenRDP(dev);
+                    }}
+                  >
+                    <Monitor size={13} />
+                    <span>应急微软 RDP (3389)</span>
+                  </button>
+                </>
+              )}
+
+              {dev.source === 'manual' && (
+                <>
+                  <div className="card-menu-divider" />
+                  <button
+                    className="card-menu-item danger"
+                    onClick={() => {
+                      setMenuState(null);
+                      onRemoveManual(dev.id);
+                    }}
+                  >
+                    <Trash2 size={13} />
+                    <span>删除此手动主机</span>
+                  </button>
+                </>
+              )}
+            </div>,
+            document.body
+          );
+        })()}
     </aside>
   );
 };
