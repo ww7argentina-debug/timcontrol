@@ -35,7 +35,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 620,
     backgroundColor: '#0b0f17',
-    title: 'TimControl',
+    title: 'WANG Control',
     icon: path.join(__dirname, '../dist/icon.png'),
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
     trafficLightPosition: isMac ? { x: 16, y: 15 } : undefined,
@@ -673,7 +673,7 @@ app.whenReady().then(() => {
         );
         relauncher.unref();
         setTimeout(() => app.quit(), 250);
-        return { ok: true, message: '已安装最新版本，正在重启 TimControl...' };
+        return { ok: true, message: '已安装最新版本，正在重启 WANG Control...' };
       }
 
       // Windows portable client: download to Downloads folder and reveal

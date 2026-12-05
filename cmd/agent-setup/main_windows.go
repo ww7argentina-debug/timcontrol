@@ -758,8 +758,8 @@ func doInstall() {
 			ipHint = ips[0]
 		}
 		showMsg(
-			"TIM control 安装成功！",
-			fmt.Sprintf("已成功注册为 LocalSystem 开机自启全权限服务（支持 UAC / 锁屏 / Ctrl+Alt+Del）！\n\n本机 IP：%s（端口 17890）\n连接密码：%s\n\n现在在你的 Mac 上打开 TIM control，点「扫描局域网」即可直接连接！", ipHint, secret),
+			"WANG Control 安装成功！",
+			fmt.Sprintf("已成功注册为 LocalSystem 开机自启全权限服务（支持 UAC / 锁屏 / Ctrl+Alt+Del）！\n\n本机 IP：%s（端口 17890）\n连接密码：%s\n\n现在在你的 Mac 上打开 WANG Control，点「扫描局域网」即可直接连接！", ipHint, secret),
 			mbOK|mbIconInformation,
 		)
 	}()
@@ -779,8 +779,9 @@ func fileSHA256(path string) (string, error) {
 }
 
 func createStartMenuShortcut(targetExe string) {
-	lnk := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`
-	ps := fmt.Sprintf(`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='TIM control Windows 被控端管理';$s.Save()`, lnk, targetExe, filepath.Dir(targetExe))
+	_ = os.Remove(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`)
+	lnk := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\WANG Control.lnk`
+	ps := fmt.Sprintf(`$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.Description='WANG Control Windows 被控端管理';$s.Save()`, lnk, targetExe, filepath.Dir(targetExe))
 	_ = runHidden("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps)
 }
 
@@ -1000,10 +1001,10 @@ func doUpgrade() {
 }
 
 func doUninstall() {
-	if showMsg("确认卸载", "确定要停止并卸载 TIM control Windows 全权限服务吗？", mbYesNo|mbIconQuestion) != idYes {
+	if showMsg("确认卸载", "确定要停止并卸载 WANG Control Windows 全权限服务吗？", mbYesNo|mbIconQuestion) != idYes {
 		return
 	}
-	setBusy(true, "正在停止并卸载 TIM control 服务...")
+	setBusy(true, "正在停止并卸载 WANG Control 服务...")
 
 	go func() {
 		defer func() {
@@ -1023,8 +1024,9 @@ func doUninstall() {
 		_ = setAutoStart(false)
 		autoStartOn = false
 		_ = os.Remove(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`)
+		_ = os.Remove(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\WANG Control.lnk`)
 		_ = os.RemoveAll(`C:\Program Files\TimControl`)
-		showMsg("卸载完成", "TIM control 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\TimControl\\agent.json。", mbOK|mbIconInformation)
+		showMsg("卸载完成", "WANG Control 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\TimControl\\agent.json。", mbOK|mbIconInformation)
 	}()
 }
 
@@ -1231,13 +1233,13 @@ func hideToTray(showBalloon bool) {
 	nid.UCallbackMessage = wmTrayCallback
 	nid.HIcon = hAppIcon
 	nid.UFlags = nifMessage | nifIcon | nifTip
-	copyUTF16Fixed(nid.SzTip[:], fmt.Sprintf("TIM control (%s) — 点击恢复窗口", lanIPText))
+	copyUTF16Fixed(nid.SzTip[:], fmt.Sprintf("WANG Control (%s) — 点击恢复窗口", lanIPText))
 
 	if showBalloon && !trayHintShown {
 		trayHintShown = true
 		nid.UFlags |= nifInfo
 		nid.DwInfoFlags = niifInfo
-		copyUTF16Fixed(nid.SzInfoTitle[:], "TIM control 已最小化到托盘")
+		copyUTF16Fixed(nid.SzInfoTitle[:], "WANG Control 已最小化到托盘")
 		copyUTF16Fixed(nid.SzInfo[:], "后台全权限被控服务持续运行中，点击右下角托盘图标可随时恢复管理窗口。")
 	}
 
@@ -1285,7 +1287,7 @@ func showTrayMenu() {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	procAppendMenuW.Call(hMenu, mfString, trayMenuShow, uintptr(unsafe.Pointer(utf16Ptr("显示 TIM control 窗口"))))
+	procAppendMenuW.Call(hMenu, mfString, trayMenuShow, uintptr(unsafe.Pointer(utf16Ptr("显示 WANG Control 窗口"))))
 	procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	procAppendMenuW.Call(hMenu, mfString, trayMenuCopyIP, uintptr(unsafe.Pointer(utf16Ptr("复制本机 IP ("+strings.Split(lanIPText, ":")[0]+")"))))
 	procAppendMenuW.Call(hMenu, mfString, trayMenuCopyPW, uintptr(unsafe.Pointer(utf16Ptr("复制连接密码"))))
@@ -1420,7 +1422,7 @@ func paintWindow(hwnd uintptr) {
 
 		// 3. Brand Header Icon + Pill
 		drawBrandIcon(g, dip(24), dip(58), dip(44))
-		gdipFillRoundRectBorder(g, colPillBg, colPillEdge, dip(202), dip(62), dip(158), dip(22), dip(11), maxInt(1, dip(1)))
+		gdipFillRoundRectBorder(g, colPillBg, colPillEdge, dip(242), dip(62), dip(158), dip(22), dip(11), maxInt(1, dip(1)))
 
 		// 4. Live Service Status Card
 		bdr := maxInt(1, dip(1))
@@ -1544,12 +1546,12 @@ func paintWindow(hwnd uintptr) {
 	}
 
 	// ---------- ClearType Text Layer ----------
-	titleStr := fmt.Sprintf("TIM control — Windows 被控端向导 v%s", config.Version)
+	titleStr := fmt.Sprintf("WANG Control — Windows 被控端向导 v%s", config.Version)
 	drawText(hdcMem, hFontTitlebar, 0xFF94A3B8, titleStr, dip(90), 0, cw-dip(180), dip(42), dtCenter|dtVCenter|dtSingleLine)
 
 	// Brand Header text
-	drawText(hdcMem, hFontBrand, 0xFFF8FAFC, "TIM control", dip(80), dip(57), dip(118), dip(28), dtLeft|dtVCenter|dtSingleLine)
-	drawText(hdcMem, hFontBadge, 0xFF93C5FD, "Windows 全权限被控端", dip(202), dip(62), dip(158), dip(22), dtCenter|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontBrand, 0xFFF8FAFC, "WANG Control", dip(80), dip(57), dip(156), dip(28), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontBadge, 0xFF93C5FD, "Windows 全权限被控端", dip(242), dip(62), dip(158), dip(22), dtCenter|dtVCenter|dtSingleLine)
 	drawText(hdcMem, hFontSub, 0xFF94A3B8, "LocalSystem 系统服务 · 支持 UAC / 锁屏 / 局域网直连 / 海外 VPS 穿透", dip(80), dip(86), dip(572), dip(20), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	// Status Card text
@@ -1930,7 +1932,7 @@ func main() {
 	posX := (int(screenW) - winW) / 2
 	posY := (int(screenH) - winH) / 2
 
-	title := fmt.Sprintf("TIM control Windows 被控端向导 v%s", config.Version)
+	title := fmt.Sprintf("WANG Control Windows 被控端向导 v%s", config.Version)
 	winStyle := uint32(wsPopup | wsSysMenu | wsMinimizeBox | wsClipChildren)
 	if !startMinimized {
 		winStyle |= wsVisible

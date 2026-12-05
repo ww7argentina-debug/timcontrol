@@ -95,10 +95,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="brand">
           <img
             src="./icon.png"
-            alt="TIM control"
+            alt="WANG Control"
             style={{ width: 32, height: 32, borderRadius: 7, display: 'block' }}
           />
-          <span>TIM control</span>
+          <span>WANG Control</span>
         </div>
         <button className="btn btn-icon no-drag" title="偏好设置（密钥、键位与软件更新）" onClick={() => onOpenSettings('security')}>
           <Settings size={15} />

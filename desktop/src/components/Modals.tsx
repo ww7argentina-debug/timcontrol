@@ -171,10 +171,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <aside className="settings-nav">
           <div>
             <div className="settings-nav-brand">
-              <img src="./icon.png" alt="TIM control" className="settings-nav-logo" />
+              <img src="./icon.png" alt="WANG Control" className="settings-nav-logo" />
               <div>
                 <div className="settings-nav-title">偏好设置</div>
-                <div className="settings-nav-sub">TIM control</div>
+                <div className="settings-nav-sub">WANG Control</div>
               </div>
             </div>
 
@@ -409,10 +409,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <>
                 <div className="update-hero-card">
                   <div className="update-hero-left">
-                    <img src="./icon.png" alt="TIM control" className="update-hero-icon" />
+                    <img src="./icon.png" alt="WANG Control" className="update-hero-icon" />
                     <div>
                       <div className="update-hero-name">
-                        <span>TIM control</span>
+                        <span>WANG Control</span>
                         <span className="badge badge-blue">v{appVersion}</span>
                       </div>
                       <div className="update-hero-sub">
