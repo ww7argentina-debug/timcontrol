@@ -2837,3 +2837,106 @@ select.select-sm {
   justify-content: center;
   flex-shrink: 0;
 }
+
+/* Searchable Group Combobox inside AddManualModal */
+.group-combobox {
+  position: relative;
+}
+
+.field input.group-combobox-input {
+  padding-right: 32px;
+}
+
+.group-combobox-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, transform 0.16s ease;
+}
+
+.group-combobox-toggle:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.group-combobox-toggle.open svg {
+  transform: rotate(180deg);
+}
+
+.group-combobox-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  max-height: 184px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.97);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: popoverIn 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.group-combobox-option {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.group-combobox-option:hover {
+  background: rgba(59, 130, 246, 0.2);
+  color: #fff;
+}
+
+.group-combobox-option.selected {
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+  font-weight: 500;
+}
+
+.group-combobox-option.create {
+  justify-content: flex-start;
+  color: #60a5fa;
+  font-weight: 500;
+}
+
+.group-combobox-option.create:hover {
+  background: rgba(59, 130, 246, 0.24);
+  color: #bfdbfe;
+}
+
+.group-combobox-option-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

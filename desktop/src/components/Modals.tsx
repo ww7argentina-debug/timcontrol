@@ -3,6 +3,7 @@ import {
   ArrowUp,
   ArrowUpCircle,
   Check,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
@@ -61,7 +62,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.10');
+  const [appVersion, setAppVersion] = useState('0.6.11');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [copiedAccess, setCopiedAccess] = useState(false);
@@ -671,18 +672,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 };
 
 interface AddManualModalProps {
+  existingGroups: string[];
   onAdd: (dev: ManualDevice) => void;
   onClose: () => void;
 }
 
-export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }) => {
+export const AddManualModal: React.FC<AddManualModalProps> = ({ existingGroups, onAdd, onClose }) => {
+  const normalizedGroups = React.useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const g of existingGroups) {
+      const t = (g || '').trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      out.push(t);
+    }
+    if (out.length === 0) out.push('Home LAN');
+    return out;
+  }, [existingGroups]);
+
   const [name, setName] = useState('家庭主机');
-  const [group, setGroup] = useState('Home LAN');
+  const [group, setGroup] = useState(normalizedGroups[0] || 'Home LAN');
+  const [groupOpen, setGroupOpen] = useState(false);
+  const [groupFiltering, setGroupFiltering] = useState(false);
+  const groupBoxRef = React.useRef<HTMLDivElement | null>(null);
   const [host, setHost] = useState('');
   const [port, setPort] = useState(17890);
   const [os, setOs] = useState('windows');
   const [accessSecret, setAccessSecret] = useState('');
   const [showSec, setShowSec] = useState(false);
+
+  useEffect(() => {
+    if (!groupOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (groupBoxRef.current && groupBoxRef.current.contains(e.target as Node)) return;
+      setGroupOpen(false);
+      setGroupFiltering(false);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    return () => window.removeEventListener('mousedown', onMouseDown);
+  }, [groupOpen]);
+
+  const trimmedGroup = group.trim();
+  const matchedGroups = React.useMemo(() => {
+    if (!groupFiltering || !trimmedGroup) return normalizedGroups;
+    const q = trimmedGroup.toLowerCase();
+    return normalizedGroups.filter((g) => g.toLowerCase().includes(q));
+  }, [normalizedGroups, groupFiltering, trimmedGroup]);
+
+  const exactGroupExists = Boolean(
+    trimmedGroup && normalizedGroups.some((g) => g.toLowerCase() === trimmedGroup.toLowerCase())
+  );
 
   const submit = () => {
     if (!host.trim()) return;
@@ -723,8 +763,81 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 Unraid-Win11 / 海外VPS" />
             </div>
             <div className="field" style={{ flex: 1 }}>
-              <label>设备分组</label>
-              <input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Home LAN / Unraid VM" />
+              <label>设备分组（可选已有或输入新建）</label>
+              <div className="group-combobox" ref={groupBoxRef}>
+                <input
+                  className="group-combobox-input"
+                  value={group}
+                  onFocus={() => {
+                    setGroupOpen(true);
+                    setGroupFiltering(false);
+                  }}
+                  onChange={(e) => {
+                    setGroup(e.target.value);
+                    setGroupOpen(true);
+                    setGroupFiltering(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && groupOpen) {
+                      e.stopPropagation();
+                      setGroupOpen(false);
+                      setGroupFiltering(false);
+                    }
+                  }}
+                  placeholder="选择已有分组或输入新建"
+                />
+                <button
+                  type="button"
+                  className={`group-combobox-toggle ${groupOpen ? 'open' : ''}`}
+                  tabIndex={-1}
+                  title={groupOpen ? '收起分组列表' : '选择已有分组'}
+                  onClick={() => {
+                    setGroupOpen((v) => !v);
+                    setGroupFiltering(false);
+                  }}
+                >
+                  <ChevronDown size={14} />
+                </button>
+                {groupOpen && (
+                  <div className="group-combobox-menu">
+                    {matchedGroups.map((g) => {
+                      const selected = g.toLowerCase() === trimmedGroup.toLowerCase();
+                      return (
+                        <button
+                          key={g}
+                          type="button"
+                          className={`group-combobox-option ${selected ? 'selected' : ''}`}
+                          onClick={() => {
+                            setGroup(g);
+                            setGroupOpen(false);
+                            setGroupFiltering(false);
+                          }}
+                        >
+                          <span className="group-combobox-option-text">{g}</span>
+                          {selected && <Check size={13} color="#60a5fa" style={{ flexShrink: 0 }} />}
+                        </button>
+                      );
+                    })}
+                    {trimmedGroup && !exactGroupExists && (
+                      <>
+                        {matchedGroups.length > 0 && <div className="card-menu-divider" />}
+                        <button
+                          type="button"
+                          className="group-combobox-option create"
+                          onClick={() => {
+                            setGroup(trimmedGroup);
+                            setGroupOpen(false);
+                            setGroupFiltering(false);
+                          }}
+                        >
+                          <Plus size={13} style={{ flexShrink: 0 }} />
+                          <span className="group-combobox-option-text">新建分组「{trimmedGroup}」</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 

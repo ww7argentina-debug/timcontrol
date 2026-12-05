@@ -363,7 +363,7 @@ detect_vps_proxy_and_tls() {
   for base in /etc/letsencrypt/live /www/server/panel/vhost/cert /etc/nginx/ssl /etc/nginx/certs /root/.acme.sh; do
     if [[ -d "$base" ]]; then
       for d in "$base"/*; do
-        [[ -e "$d" ]] || continue
+        [[ -d "$d" ]] || continue
         local bname
         bname="$(basename "$d")"
         [[ "$bname" == "README" || "$bname" == "acme.sh" || "$bname" == "account.conf" || "$bname" == "ca" || "$bname" == "deploy" || "$bname" == "dnsapi" || "$bname" == "notify" || "$bname" == "http.header" ]] && continue

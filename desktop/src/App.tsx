@@ -289,6 +289,18 @@ export const App: React.FC = () => {
     return Array.from(byId.values());
   }, [relayDevices, lanDevices, manualDevices]);
 
+  const existingGroups = useMemo<string[]>(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const d of allDevices) {
+      const g = (d.group || '').trim();
+      if (!g || seen.has(g.toLowerCase())) continue;
+      seen.add(g.toLowerCase());
+      out.push(g);
+    }
+    return out;
+  }, [allDevices]);
+
   const openDeviceTab = (device: DeviceInfo, routeMode: RouteMode, secret: string) => {
     const existing = tabs.find((t) => t.device.id === device.id && t.routeMode === routeMode);
     if (existing) {
@@ -523,6 +535,7 @@ export const App: React.FC = () => {
 
       {showAddManual && (
         <AddManualModal
+          existingGroups={existingGroups}
           onAdd={addManualDevice}
           onClose={() => setShowAddManual(false)}
         />
