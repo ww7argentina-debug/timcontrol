@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   ArrowUpCircle,
   CheckCircle2,
   ClipboardCopy,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
 import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
+import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
 import {
@@ -36,6 +38,7 @@ import {
 import { AppSettings, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
+import { SettingsTab } from './Modals';
 
 interface RemoteWorkspaceProps {
   tab: OpenTab;
@@ -46,6 +49,11 @@ interface RemoteWorkspaceProps {
   onToggleFullscreenPin: () => void;
   sidebarHidden: boolean;
   onToggleSidebar: () => void;
+  appVersion: string;
+  latestReleaseVersion: string;
+  onLatestVersionFound?: (ver: string) => void;
+  onAgentVersionChange?: (deviceId: string, version: string) => void;
+  onOpenSettings?: (tab: SettingsTab) => void;
   settings: AppSettings;
   onChangeView: (view: 'desktop' | 'terminal' | 'files') => void;
   onConnectionChange?: (
@@ -107,6 +115,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onToggleFullscreenPin,
   sidebarHidden,
   onToggleSidebar,
+  appVersion,
+  latestReleaseVersion,
+  onLatestVersionFound,
+  onAgentVersionChange,
+  onOpenSettings,
   settings,
   onChangeView,
   onConnectionChange,
@@ -126,6 +139,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [probingPing, setProbingPing] = useState(false);
   const [upgradingAgent, setUpgradingAgent] = useState(false);
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
+  const [checkingLatestRelease, setCheckingLatestRelease] = useState(false);
+  const [modalLatestRelease, setModalLatestRelease] = useState('');
   const [fsHover, setFsHover] = useState(false);
   const [fsFocusWithin, setFsFocusWithin] = useState(false);
   const [dragOverDesktop, setDragOverDesktop] = useState(false);
@@ -336,7 +351,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             }
           }
         },
-        onHostInfo: (info) => setHostInfo(info),
+        onHostInfo: (info) => {
+          setHostInfo(info);
+          if (info.agent_version) {
+            onAgentVersionChange?.(deviceRef.current.id, info.agent_version);
+          }
+        },
         onFrame: (pkt) => {
           void paintFrame(pkt);
         },
@@ -713,7 +733,33 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
-  const handleConfirmUpgrade = () => {
+  useEffect(() => {
+    if (!showUpgradeConfirm || !window.timcontrol?.checkUpdate) return;
+    let cancelled = false;
+    setCheckingLatestRelease(true);
+    void window.timcontrol
+      .checkUpdate({
+        repo: settings.githubRepo || 'ww7argentina-debug/timcontrol',
+        token: settings.githubToken || '',
+      })
+      .then((res) => {
+        if (!cancelled && res?.latestVersion) {
+          setModalLatestRelease(res.latestVersion);
+          onLatestVersionFound?.(res.latestVersion);
+        }
+      })
+      .catch(() => {
+        // Keep cached latestReleaseVersion if offline or rate-limited
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingLatestRelease(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showUpgradeConfirm, settings.githubRepo, settings.githubToken, onLatestVersionFound]);
+
+  const handleConfirmUpgrade = (force = false) => {
     setShowUpgradeConfirm(false);
     if (!sessionRef.current) return;
     setUpgradingAgent(true);
@@ -727,7 +773,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     );
     sessionRef.current.requestAgentUpgrade(
       settings.githubRepo || 'ww7argentina-debug/timcontrol',
-      settings.githubToken || ''
+      settings.githubToken || '',
+      force
     );
   };
 
@@ -1093,6 +1140,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       ? 'P2P'
       : '中继';
 
+  const effectiveLatest = normalizeVersion(modalLatestRelease || latestReleaseVersion);
+  const currentAgentVer = normalizeVersion(hostInfo?.agent_version || tab.device.version);
+  const currentClientVer = normalizeVersion(appVersion);
+  const agentCompareRef = effectiveLatest || currentClientVer;
+  const agentNeedsUpgrade = Boolean(currentAgentVer && agentCompareRef && isVersionOlder(currentAgentVer, agentCompareRef));
+  const agentUpToDate = Boolean(currentAgentVer && effectiveLatest && !isVersionOlder(currentAgentVer, effectiveLatest));
+  const clientNeedsUpgrade = Boolean(currentClientVer && effectiveLatest && isVersionOlder(currentClientVer, effectiveLatest));
+
   return (
     <div
       ref={rootRef}
@@ -1342,13 +1397,18 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           )}
 
           <button
-            className="btn btn-sm"
-            title={`远程一键升级这台被控机（当前 Agent v${hostInfo?.agent_version || '未知'}）`}
+            className={`btn btn-sm btn-with-dot ${agentNeedsUpgrade && !upgradingAgent ? 'has-update' : ''}`}
+            title={
+              agentNeedsUpgrade
+                ? `被控端 v${currentAgentVer} 落后于 v${agentCompareRef}，点击一键远程升级`
+                : `远程一键升级被控端（被控端 v${currentAgentVer || '未知'}${currentClientVer ? ` · 本机客户端 v${currentClientVer}` : ''}）`
+            }
             disabled={status !== 'connected' || upgradingAgent}
             onClick={() => setShowUpgradeConfirm(true)}
           >
             <ArrowUpCircle size={12} className={upgradingAgent ? 'spin' : ''} />
             {upgradingAgent ? '升级中' : '升级'}
+            {agentNeedsUpgrade && !upgradingAgent && <span className="toolbar-notify-dot" />}
           </button>
 
           <button
@@ -1366,8 +1426,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
       {showUpgradeConfirm && (
         <div className="modal-backdrop" onClick={() => setShowUpgradeConfirm(false)}>
-          <div className="modal-card" style={{ width: 410 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-title" style={{ marginBottom: 10 }}>
+          <div className="modal-card" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-title" style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
                 <span className="settings-nav-icon green">
                   <ArrowUpCircle size={14} />
@@ -1378,19 +1438,72 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 <X size={14} />
               </button>
             </div>
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-              确定从 GitHub（<code style={{ color: '#93c5fd' }}>{settings.githubRepo || 'ww7argentina-debug/timcontrol'}</code>）远程升级主机 <strong style={{ color: 'var(--text-primary)' }}>{tab.device.name}</strong> 的被控端服务吗？
-              {hostInfo?.agent_version && (
-                <div style={{ marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}>
-                  当前被控端版本：v{hostInfo.agent_version} · 升级完成后服务将自动重启并在数秒内无缝重连。
+
+            <div className="ver-compare-card">
+              <div className="ver-compare-row">
+                <span className="ver-compare-label">被控端（{tab.device.name}）</span>
+                <div className="ver-compare-vals">
+                  <span className="ver-chip muted">v{currentAgentVer || '未知'}</span>
+                  {checkingLatestRelease && !effectiveLatest ? (
+                    <span className="ver-status-muted">查询最新版...</span>
+                  ) : effectiveLatest ? (
+                    agentUpToDate ? (
+                      <span className="ver-chip ok">已是最新</span>
+                    ) : (
+                      <>
+                        <ArrowRight size={12} color="var(--text-muted)" />
+                        <span className="ver-chip target">v{effectiveLatest}</span>
+                      </>
+                    )
+                  ) : null}
                 </div>
-              )}
+              </div>
+
+              <div className="ver-compare-divider" />
+
+              <div className="ver-compare-row">
+                <span className="ver-compare-label">本机{isMac ? ' Mac ' : ''}客户端</span>
+                <div className="ver-compare-vals">
+                  <span className="ver-chip muted">v{currentClientVer || '未知'}</span>
+                  {effectiveLatest && (
+                    clientNeedsUpgrade ? (
+                      <button
+                        type="button"
+                        className="ver-chip action"
+                        onClick={() => {
+                          setShowUpgradeConfirm(false);
+                          onOpenSettings?.('update');
+                        }}
+                      >
+                        可更新 v{effectiveLatest}
+                      </button>
+                    ) : (
+                      <span className="ver-chip ok">已是最新</span>
+                    )
+                  )}
+                </div>
+              </div>
             </div>
+
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6, marginTop: 12 }}>
+              将从 GitHub（<code style={{ color: '#93c5fd' }}>{settings.githubRepo || 'ww7argentina-debug/timcontrol'}</code>）拉取发布包。
+              {agentUpToDate
+                ? '当前被控端已是最新版本，如需修复异常仍可点击「强制重装」。'
+                : '升级完成后被控端服务将自动重启并在数秒内无缝重连。'}
+            </div>
+
             <div className="modal-footer">
               <button className="btn" onClick={() => setShowUpgradeConfirm(false)}>取消</button>
-              <button className="btn btn-primary" onClick={handleConfirmUpgrade}>
+              <button
+                className="btn btn-primary"
+                onClick={() => handleConfirmUpgrade(agentUpToDate)}
+              >
                 <ArrowUpCircle size={13} />
-                立即远程升级
+                {agentUpToDate
+                  ? '强制重装'
+                  : effectiveLatest
+                  ? `立即升级到 v${effectiveLatest}`
+                  : '立即远程升级'}
               </button>
             </div>
           </div>

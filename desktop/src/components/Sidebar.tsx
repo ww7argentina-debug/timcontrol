@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpCircle,
   Globe,
   KeyRound,
   Laptop,
@@ -15,12 +16,16 @@ import {
   Wifi,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
+import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { RouteMode } from '../types';
 import { SettingsTab } from './Modals';
 
 interface SidebarProps {
   isMac: boolean;
   collapsed: boolean;
+  appVersion: string;
+  latestReleaseVersion: string;
+  liveAgentVersions: Record<string, string>;
   devices: DeviceInfo[];
   savedSecretIds: Record<string, string>;
   hasDefaultSecret: boolean;
@@ -43,6 +48,9 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   isMac,
   collapsed,
+  appVersion,
+  latestReleaseVersion,
+  liveAgentVersions,
   devices,
   savedSecretIds,
   hasDefaultSecret,
@@ -186,6 +194,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const hasAnyKey = hasDeviceKey || hasDefaultSecret;
                 const isConnected = connectedDeviceIds.includes(dev.id);
                 const menuOpen = openMenuId === dev.id;
+                const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
+                const compareTarget = normalizeVersion(latestReleaseVersion || appVersion);
+                const agentOutdated = Boolean(agentVer && compareTarget && isVersionOlder(agentVer, compareTarget));
                 return (
                   <div
                     key={dev.id}
@@ -220,6 +231,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span>{dev.os}/{dev.arch}</span>
                       {dev.lan_ips && dev.lan_ips[0] && (
                         <span>· {dev.lan_ips[0]}</span>
+                      )}
+                      {agentVer && (
+                        <span
+                          className={`badge ${agentOutdated ? 'badge-amber' : 'badge-muted'}`}
+                          style={{ fontVariantNumeric: 'tabular-nums' }}
+                          title={
+                            agentOutdated
+                              ? `被控端 v${agentVer} 落后于最新版 v${compareTarget}，连接后可点击工具栏「升级」远程更新`
+                              : `被控端 Agent v${agentVer}`
+                          }
+                        >
+                          v{agentVer}{agentOutdated ? ' ↑' : ''}
+                        </span>
                       )}
                       {hasDeviceKey ? (
                         <span className="badge badge-green" title="已为此设备保存独立访问密钥">
@@ -353,6 +377,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
               })}
             </div>
           ))
+        )}
+      </div>
+
+      <div className="sidebar-footer">
+        <span className="sidebar-version-label" title="当前本机客户端版本">
+          WANG Control {appVersion ? `v${normalizeVersion(appVersion)}` : ''}
+        </span>
+        {latestReleaseVersion && appVersion && isVersionOlder(appVersion, latestReleaseVersion) ? (
+          <button
+            type="button"
+            className="sidebar-update-pill"
+            title={`发现新版客户端 v${normalizeVersion(latestReleaseVersion)}，点击前往软件更新`}
+            onClick={() => onOpenSettings('update')}
+          >
+            <span className="sidebar-update-dot" />
+            <span>发现 v{normalizeVersion(latestReleaseVersion)}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="sidebar-footer-link"
+            title="打开软件更新检查最新版本"
+            onClick={() => onOpenSettings('update')}
+          >
+            <ArrowUpCircle size={11} />
+            <span>检查更新</span>
+          </button>
         )}
       </div>
       </div>

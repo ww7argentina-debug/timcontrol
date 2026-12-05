@@ -81,9 +81,44 @@ export const App: React.FC = () => {
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [fullscreenBarPinned, setFullscreenBarPinned] = useState(false);
   const [connectedDeviceIds, setConnectedDeviceIds] = useState<string[]>([]);
+  const [appVersion, setAppVersion] = useState<string>('');
+  const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>('');
+  const [liveAgentVersions, setLiveAgentVersions] = useState<Record<string, string>>({});
   const remoteRotateMapRef = useRef<
     Map<string, (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>>
   >(new Map());
+
+  const handleAgentVersionChange = useCallback((deviceId: string, version: string) => {
+    if (!version) return;
+    setLiveAgentVersions((prev) => (prev[deviceId] === version ? prev : { ...prev, [deviceId]: version }));
+  }, []);
+
+  useEffect(() => {
+    void window.timcontrol?.getVersion?.().then((v) => {
+      if (v) setAppVersion(v);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!window.timcontrol?.checkUpdate) return;
+    let cancelled = false;
+    void window.timcontrol
+      .checkUpdate({
+        repo: settings.githubRepo || 'ww7argentina-debug/timcontrol',
+        token: settings.githubToken || '',
+      })
+      .then((res) => {
+        if (!cancelled && res?.latestVersion) {
+          setLatestReleaseVersion(res.latestVersion);
+        }
+      })
+      .catch(() => {
+        // Silent background check; user can still check manually in Settings or Upgrade modal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.githubRepo, settings.githubToken]);
 
   const handleSessionConnectionChange = useCallback(
     (
@@ -302,6 +337,9 @@ export const App: React.FC = () => {
       <Sidebar
         isMac={isMac && !windowFullscreen}
         collapsed={sidebarHidden}
+        appVersion={appVersion}
+        latestReleaseVersion={latestReleaseVersion}
+        liveAgentVersions={liveAgentVersions}
         devices={allDevices}
         savedSecretIds={deviceSecrets}
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
@@ -433,6 +471,11 @@ export const App: React.FC = () => {
               onToggleFullscreenPin={() => setFullscreenBarPinned((v) => !v)}
               sidebarHidden={sidebarHidden}
               onToggleSidebar={() => setSidebarHidden((v) => !v)}
+              appVersion={appVersion}
+              latestReleaseVersion={latestReleaseVersion}
+              onLatestVersionFound={(v) => setLatestReleaseVersion(v)}
+              onAgentVersionChange={handleAgentVersionChange}
+              onOpenSettings={(tabName) => setSettingsModalTab(tabName)}
               settings={settings}
               onChangeView={(v) => changeTabView(t.tabId, v)}
               onConnectionChange={handleSessionConnectionChange}
