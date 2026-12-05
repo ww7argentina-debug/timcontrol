@@ -3,13 +3,17 @@
 package capture
 
 import (
+	"bytes"
 	"fmt"
 	"image"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/randr"
@@ -22,13 +26,15 @@ type linuxCapturer struct {
 	conn          *xgb.Conn
 	root          xproto.Window
 	displayName   string
+	xauthPath     string
+	connectedUID  uint32
 	displays      []protocol.DisplayInfo
 	desktopStatus string
 	randrReady    bool
 }
 
 // NewCapturer creates a pure-Go X11 capturer that auto-discovers active displays
-// (including GDM/LightDM login screens and headless Xorg-dummy/Xvfb sessions when run as root).
+// (including Ubuntu 24.04 GNOME/GDM, XFCE/LightDM, and headless Xorg-dummy/Xvfb sessions when run as root).
 func NewCapturer() (Capturer, error) {
 	c := &linuxCapturer{
 		desktopStatus: "Initializing X11",
@@ -62,9 +68,17 @@ func (c *linuxCapturer) ensureConnected() error {
 		c.conn = conn
 		c.root = setup.DefaultScreen(conn).Root
 		c.displayName = cand.display
+		c.xauthPath = cand.xauth
+		c.connectedUID = cand.uid
 		c.randrReady = randr.Init(conn) == nil
 		c.desktopStatus = "X11 " + cand.display
 		c.displays = c.queryDisplaysLocked()
+		// Export the verified active desktop DISPLAY/XAUTHORITY so input (xdotool) & clipboard (xclip) stay aligned.
+		_ = os.Setenv("DISPLAY", cand.display)
+		if cand.xauth != "" {
+			_ = os.Setenv("XAUTHORITY", cand.xauth)
+		}
+		log.Printf("[capture:linux] connected X11 display=%s uid=%d xauth=%q", cand.display, cand.uid, cand.xauth)
 		return nil
 	}
 	c.desktopStatus = "Headless (no X11 display; run setup-headless-desktop.sh)"
@@ -78,27 +92,104 @@ func (c *linuxCapturer) ensureConnected() error {
 type x11Candidate struct {
 	display string
 	xauth   string
+	uid     uint32
+	pid     int
+}
+
+// discoverDesktopSessionEnv scans running desktop compositor/session processes in /proc
+// (e.g. gnome-shell, xfce4-session, plasmashell) to obtain the exact logged-in user's DISPLAY & XAUTHORITY.
+// Real logged-in user sessions (UID >= 1000) are always prioritized above GDM/LightDM greeters (UID < 1000).
+func discoverDesktopSessionEnv() []x11Candidate {
+	procs, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	wantNames := map[string]bool{
+		"gnome-shell":   true,
+		"gnome-session": true,
+		"xfce4-session": true,
+		"plasmashell":   true,
+		"mate-session":  true,
+		"cinnamon":      true,
+		"lxsession":     true,
+		"openbox":       true,
+	}
+	var out []x11Candidate
+	for _, p := range procs {
+		if !p.IsDir() || len(p.Name()) == 0 || p.Name()[0] < '0' || p.Name()[0] > '9' {
+			continue
+		}
+		pid, err := strconv.Atoi(p.Name())
+		if err != nil {
+			continue
+		}
+		procDir := filepath.Join("/proc", p.Name())
+		commBytes, err := os.ReadFile(filepath.Join(procDir, "comm"))
+		if err != nil {
+			continue
+		}
+		comm := strings.TrimSpace(string(commBytes))
+		if !wantNames[comm] {
+			continue
+		}
+		var uid uint32
+		if fi, err := os.Stat(procDir); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				uid = st.Uid
+			}
+		}
+		envBytes, err := os.ReadFile(filepath.Join(procDir, "environ"))
+		if err != nil {
+			continue
+		}
+		var disp, xauth string
+		for _, kv := range bytes.Split(envBytes, []byte{0}) {
+			s := string(kv)
+			if strings.HasPrefix(s, "DISPLAY=") {
+				disp = strings.TrimPrefix(s, "DISPLAY=")
+			} else if strings.HasPrefix(s, "XAUTHORITY=") {
+				xauth = strings.TrimPrefix(s, "XAUTHORITY=")
+			}
+		}
+		if disp != "" {
+			out = append(out, x11Candidate{display: disp, xauth: xauth, uid: uid, pid: pid})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		hi := out[i].uid >= 1000
+		hj := out[j].uid >= 1000
+		if hi != hj {
+			return hi
+		}
+		return out[i].pid > out[j].pid
+	})
+	return out
 }
 
 func discoverX11Displays() []x11Candidate {
 	var out []x11Candidate
 	seen := make(map[string]struct{})
-	add := func(disp, auth string) {
+	add := func(disp, auth string, uid uint32) {
 		key := disp + "|" + auth
 		if _, ok := seen[key]; ok {
 			return
 		}
 		seen[key] = struct{}{}
-		out = append(out, x11Candidate{display: disp, xauth: auth})
+		out = append(out, x11Candidate{display: disp, xauth: auth, uid: uid})
+	}
+
+	// 1. Highest priority: active logged-in desktop session discovered from /proc (UID >= 1000 first)
+	for _, c := range discoverDesktopSessionEnv() {
+		add(c.display, c.xauth, c.uid)
 	}
 
 	envDisp := os.Getenv("DISPLAY")
 	envAuth := os.Getenv("XAUTHORITY")
 	if envDisp != "" {
-		add(envDisp, envAuth)
+		add(envDisp, envAuth, 0)
 	}
 
-	// Find active X11 unix sockets
+	// 2. Active X11 unix sockets (prefer higher display numbers like :1 user session before :0 GDM greeter)
 	var displays []string
 	if entries, err := os.ReadDir("/tmp/.X11-unix"); err == nil {
 		for _, e := range entries {
@@ -107,18 +198,19 @@ func discoverX11Displays() []x11Candidate {
 			}
 		}
 	}
-	sort.Strings(displays)
+	sort.Sort(sort.Reverse(sort.StringSlice(displays)))
 	if len(displays) == 0 {
-		displays = []string{":0", ":1", ":99"}
+		displays = []string{":1", ":0", ":99"}
 	}
 
-	// Collect candidate Xauthority files (user sessions, GDM, LightDM, root)
+	// 3. Candidate Xauthority files (user sessions first, then GDM/LightDM/root)
 	var auths []string
 	globs := []string{
 		"/run/user/*/gdm/Xauthority",
+		"/run/user/*/.mutter-Xwaylandauth.*",
+		"/home/*/.Xauthority",
 		"/run/gdm3/auth-for-*/database",
 		"/var/run/lightdm/root/*",
-		"/home/*/.Xauthority",
 		"/root/.Xauthority",
 		"/tmp/xauth_*",
 	}
@@ -129,10 +221,10 @@ func discoverX11Displays() []x11Candidate {
 	}
 
 	for _, d := range displays {
-		add(d, "")
 		for _, a := range auths {
-			add(d, a)
+			add(d, a, 0)
 		}
+		add(d, "", 0)
 	}
 	return out
 }
@@ -183,6 +275,16 @@ func (c *linuxCapturer) queryDisplaysLocked() []protocol.DisplayInfo {
 func (c *linuxCapturer) Displays() []protocol.DisplayInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// If we initially connected to GDM greeter (uid < 1000) before user login, auto-upgrade to the logged-in user session!
+	if c.conn != nil && c.connectedUID < 1000 {
+		for _, sess := range discoverDesktopSessionEnv() {
+			if sess.uid >= 1000 && (sess.display != c.displayName || sess.xauth != c.xauthPath) {
+				c.conn.Close()
+				c.conn = nil
+				break
+			}
+		}
+	}
 	if c.conn == nil {
 		_ = c.ensureConnected()
 	} else {

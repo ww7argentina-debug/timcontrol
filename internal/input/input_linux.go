@@ -3,14 +3,19 @@
 package input
 
 import (
+	"bytes"
 	"encoding/binary"
+	"log"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/jezek/xgb"
@@ -22,35 +27,35 @@ import (
 
 // Linux kernel uinput ioctl constants (architecture-independent on x86_64/arm64 Linux).
 const (
-	uiSetEvBit    = 0x40045564
-	uiSetKeyBit   = 0x40045565
-	uiSetRelBit   = 0x40045566
-	uiSetAbsBit   = 0x40045567
-	uiDevCreate   = 0x5501
-	uiDevDestroy  = 0x5502
-	evSyn         = 0x00
-	evKey         = 0x01
-	evRel         = 0x02
-	evAbs         = 0x03
-	synReport     = 0x00
-	relWheel      = 0x08
-	relHWheel     = 0x06
-	absX          = 0x00
-	absY          = 0x01
-	btnLeft       = 0x110
-	btnRight      = 0x111
-	btnMiddle     = 0x112
-	busVirtual    = 0x06
+	uiSetEvBit   = 0x40045564
+	uiSetKeyBit  = 0x40045565
+	uiSetRelBit  = 0x40045566
+	uiSetAbsBit  = 0x40045567
+	uiDevCreate  = 0x5501
+	uiDevDestroy = 0x5502
+	evSyn        = 0x00
+	evKey        = 0x01
+	evRel        = 0x02
+	evAbs        = 0x03
+	synReport    = 0x00
+	relWheel     = 0x08
+	relHWheel    = 0x06
+	absX         = 0x00
+	absY         = 0x01
+	btnLeft      = 0x110
+	btnRight     = 0x111
+	btnMiddle    = 0x112
+	busUSB       = 0x03
 )
 
 type uinputUserDev struct {
-	Name       [80]byte
-	ID         struct{ BusType, Vendor, Product, Version uint16 }
-	FFEffects  uint32
-	AbsMax     [64]int32
-	AbsMin     [64]int32
-	AbsFuzz    [64]int32
-	AbsFlat    [64]int32
+	Name      [80]byte
+	ID        struct{ BusType, Vendor, Product, Version uint16 }
+	FFEffects uint32
+	AbsMax    [64]int32
+	AbsMin    [64]int32
+	AbsFuzz   [64]int32
+	AbsFlat   [64]int32
 }
 
 type linuxInputEvent struct {
@@ -62,82 +67,256 @@ type linuxInputEvent struct {
 }
 
 type linuxInjector struct {
-	mu         sync.Mutex
-	conn       *xgb.Conn
-	root       xproto.Window
-	xtestReady bool
-	uinputFile *os.File
-	pressed    map[uint16]bool
+	mu           sync.Mutex
+	conn         *xgb.Conn
+	root         xproto.Window
+	displayName  string
+	xauthPath    string
+	xtestReady   bool
+	waylandMode  bool
+	lastProbeAt  time.Time
+	uinputPtr    *os.File // Separate pure absolute pointer/tablet device for libinput compatibility
+	uinputKbd    *os.File // Separate pure keyboard device for libinput compatibility
+	pressed      map[uint16]bool
+	loggedErrOnce bool
 }
 
 // NewInjector initializes a hybrid Linux injector:
-// - X11 XTest (works on Ubuntu Desktop, GDM, Xorg-dummy, AND Xvfb with exact coordinates)
-// - Kernel /dev/uinput fallback (works on Wayland, TTY, and lockscreens when running as root)
+// - X11 XTest (fixed xproto.WindowNone root for clicks/keys + checked auto-reconnect)
+// - Separate kernel /dev/uinput Virtual Pointer + Virtual Keyboard (works natively on Wayland, X11, GDM, lockscreens)
 func NewInjector() (Injector, error) {
 	inj := &linuxInjector{
 		pressed: make(map[uint16]bool),
 	}
+	inj.initUInputDevices()
 	_ = inj.ensureX11()
-	inj.initUInput()
 	return inj, nil
 }
 
-func (l *linuxInjector) initUInput() {
-	f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return
-	}
-	fd := int(f.Fd())
-	_ = unix.IoctlSetInt(fd, uiSetEvBit, evSyn)
-	_ = unix.IoctlSetInt(fd, uiSetEvBit, evKey)
-	_ = unix.IoctlSetInt(fd, uiSetEvBit, evAbs)
-	_ = unix.IoctlSetInt(fd, uiSetEvBit, evRel)
-	_ = unix.IoctlSetInt(fd, uiSetAbsBit, absX)
-	_ = unix.IoctlSetInt(fd, uiSetAbsBit, absY)
-	_ = unix.IoctlSetInt(fd, uiSetRelBit, relWheel)
-	_ = unix.IoctlSetInt(fd, uiSetRelBit, relHWheel)
-	_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnLeft)
-	_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnRight)
-	_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnMiddle)
-	for kc := 1; kc <= 248; kc++ {
-		_ = unix.IoctlSetInt(fd, uiSetKeyBit, kc)
+func (l *linuxInjector) initUInputDevices() {
+	// 1. Pure Virtual Absolute Pointer (matches QEMU usb-tablet without INPUT_PROP_DIRECT so udev sets ID_INPUT_MOUSE=1
+	// and libinput classifies it as a true absolute pointer instead of a touchscreen on BOTH Wayland & X11!)
+	if f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+		fd := int(f.Fd())
+		_ = unix.IoctlSetInt(fd, uiSetEvBit, evSyn)
+		_ = unix.IoctlSetInt(fd, uiSetEvBit, evKey)
+		_ = unix.IoctlSetInt(fd, uiSetEvBit, evAbs)
+		_ = unix.IoctlSetInt(fd, uiSetEvBit, evRel)
+		_ = unix.IoctlSetInt(fd, uiSetAbsBit, absX)
+		_ = unix.IoctlSetInt(fd, uiSetAbsBit, absY)
+		_ = unix.IoctlSetInt(fd, uiSetRelBit, relWheel)
+		_ = unix.IoctlSetInt(fd, uiSetRelBit, relHWheel)
+		_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnLeft)
+		_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnRight)
+		_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnMiddle)
+
+		var dev uinputUserDev
+		copy(dev.Name[:], "TimControl Virtual Pointer")
+		dev.ID.BusType = busUSB
+		dev.ID.Vendor = 0x1234
+		dev.ID.Product = 0x5678
+		dev.ID.Version = 2
+		dev.AbsMin[absX] = 0
+		dev.AbsMax[absX] = 65535
+		dev.AbsMin[absY] = 0
+		dev.AbsMax[absY] = 65535
+
+		raw := unsafe.Slice((*byte)(unsafe.Pointer(&dev)), unsafe.Sizeof(dev))
+		if _, err := f.Write(raw); err == nil {
+			if _, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), uiDevCreate, 0); errno == 0 {
+				l.uinputPtr = f
+			} else {
+				log.Printf("[input:linux] uinput pointer UI_DEV_CREATE failed: %v", errno)
+				_ = f.Close()
+			}
+		} else {
+			log.Printf("[input:linux] uinput pointer write dev failed: %v", err)
+			_ = f.Close()
+		}
+	} else {
+		log.Printf("[input:linux] /dev/uinput unavailable for pointer: %v", err)
 	}
 
-	var dev uinputUserDev
-	copy(dev.Name[:], "TimControl Virtual Input")
-	dev.ID.BusType = busVirtual
-	dev.ID.Vendor = 0x1234
-	dev.ID.Product = 0x5678
-	dev.ID.Version = 1
-	dev.AbsMin[absX] = 0
-	dev.AbsMax[absX] = 65535
-	dev.AbsMin[absY] = 0
-	dev.AbsMax[absY] = 65535
+	// 2. Pure Virtual Keyboard (separated from pointer so udev/libinput cleanly assigns ID_INPUT_KEYBOARD=1)
+	if f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+		fd := int(f.Fd())
+		_ = unix.IoctlSetInt(fd, uiSetEvBit, evSyn)
+		_ = unix.IoctlSetInt(fd, uiSetEvBit, evKey)
+		for kc := 1; kc <= 248; kc++ {
+			_ = unix.IoctlSetInt(fd, uiSetKeyBit, kc)
+		}
 
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&dev)), unsafe.Sizeof(dev))
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		return
+		var dev uinputUserDev
+		copy(dev.Name[:], "TimControl Virtual Keyboard")
+		dev.ID.BusType = busUSB
+		dev.ID.Vendor = 0x1234
+		dev.ID.Product = 0x5679
+		dev.ID.Version = 2
+
+		raw := unsafe.Slice((*byte)(unsafe.Pointer(&dev)), unsafe.Sizeof(dev))
+		if _, err := f.Write(raw); err == nil {
+			if _, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), uiDevCreate, 0); errno == 0 {
+				l.uinputKbd = f
+			} else {
+				log.Printf("[input:linux] uinput keyboard UI_DEV_CREATE failed: %v", errno)
+				_ = f.Close()
+			}
+		} else {
+			log.Printf("[input:linux] uinput keyboard write dev failed: %v", err)
+			_ = f.Close()
+		}
 	}
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), uiDevCreate, 0); errno != 0 {
-		_ = f.Close()
-		return
-	}
-	l.uinputFile = f
+	log.Printf("[input:linux] uinput initialized (ptr=%v kbd=%v)", l.uinputPtr != nil, l.uinputKbd != nil)
 }
 
-func (l *linuxInjector) ensureX11() error {
-	if l.conn != nil && l.xtestReady {
+type desktopEnvProbe struct {
+	display   string
+	xauth     string
+	isWayland bool
+	uid       uint32
+	pid       int
+}
+
+func probeActiveDesktopEnv() []desktopEnvProbe {
+	procs, err := os.ReadDir("/proc")
+	if err != nil {
 		return nil
 	}
+	wantNames := map[string]bool{
+		"gnome-shell":   true,
+		"gnome-session": true,
+		"xfce4-session": true,
+		"plasmashell":   true,
+		"mate-session":  true,
+		"cinnamon":      true,
+		"lxsession":     true,
+		"openbox":       true,
+	}
+	var out []desktopEnvProbe
+	for _, p := range procs {
+		if !p.IsDir() || len(p.Name()) == 0 || p.Name()[0] < '0' || p.Name()[0] > '9' {
+			continue
+		}
+		pid, err := strconv.Atoi(p.Name())
+		if err != nil {
+			continue
+		}
+		procDir := filepath.Join("/proc", p.Name())
+		commBytes, err := os.ReadFile(filepath.Join(procDir, "comm"))
+		if err != nil {
+			continue
+		}
+		comm := strings.TrimSpace(string(commBytes))
+		if !wantNames[comm] {
+			continue
+		}
+		var uid uint32
+		if fi, err := os.Stat(procDir); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				uid = st.Uid
+			}
+		}
+		envBytes, err := os.ReadFile(filepath.Join(procDir, "environ"))
+		if err != nil {
+			continue
+		}
+		var disp, xauth, sessType, waylandDisp string
+		for _, kv := range bytes.Split(envBytes, []byte{0}) {
+			s := string(kv)
+			if strings.HasPrefix(s, "DISPLAY=") {
+				disp = strings.TrimPrefix(s, "DISPLAY=")
+			} else if strings.HasPrefix(s, "XAUTHORITY=") {
+				xauth = strings.TrimPrefix(s, "XAUTHORITY=")
+			} else if strings.HasPrefix(s, "XDG_SESSION_TYPE=") {
+				sessType = strings.TrimPrefix(s, "XDG_SESSION_TYPE=")
+			} else if strings.HasPrefix(s, "WAYLAND_DISPLAY=") {
+				waylandDisp = strings.TrimPrefix(s, "WAYLAND_DISPLAY=")
+			}
+		}
+		if disp != "" || waylandDisp != "" {
+			out = append(out, desktopEnvProbe{
+				display:   disp,
+				xauth:     xauth,
+				isWayland: strings.EqualFold(sessType, "wayland") || waylandDisp != "",
+				uid:       uid,
+				pid:       pid,
+			})
+		}
+	}
+	// Real logged-in user sessions (UID >= 1000) ALWAYS beat GDM/LightDM greeters (UID < 1000)
+	sort.Slice(out, func(i, j int) bool {
+		hi := out[i].uid >= 1000
+		hj := out[j].uid >= 1000
+		if hi != hj {
+			return hi
+		}
+		return out[i].pid > out[j].pid
+	})
+	return out
+}
+
+func (l *linuxInjector) resetX11Locked() {
 	if l.conn != nil {
 		l.conn.Close()
 		l.conn = nil
 	}
-	displays := []string{}
-	if env := os.Getenv("DISPLAY"); env != "" {
-		displays = append(displays, env)
+	l.xtestReady = false
+	l.displayName = ""
+	l.xauthPath = ""
+}
+
+func (l *linuxInjector) ensureX11() error {
+	// Throttle /proc + X11 probes so 60Hz mouse movement never blocks on filesystem scans.
+	if !l.lastProbeAt.IsZero() && time.Since(l.lastProbeAt) < 3*time.Second {
+		return nil
 	}
+	l.lastProbeAt = time.Now()
+
+	probes := probeActiveDesktopEnv()
+	if len(probes) > 0 {
+		l.waylandMode = probes[0].isWayland
+	} else {
+		l.waylandMode = false
+	}
+
+	if l.conn != nil && l.xtestReady {
+		wantDisp := os.Getenv("DISPLAY")
+		if len(probes) > 0 && probes[0].display != "" {
+			wantDisp = probes[0].display
+		}
+		if wantDisp == "" || wantDisp == l.displayName {
+			return nil
+		}
+		// Active display changed (e.g. GDM :0 -> User :1)! Reconnect cleanly.
+		l.resetX11Locked()
+	}
+
+	type cand struct{ disp, auth string }
+	var cands []cand
+	seen := make(map[string]bool)
+	add := func(d, a string) {
+		if d == "" {
+			return
+		}
+		k := d + "|" + a
+		if !seen[k] {
+			seen[k] = true
+			cands = append(cands, cand{d, a})
+		}
+	}
+
+	// 1. Prefer the exact active logged-in desktop session (UID >= 1000 first)
+	for _, p := range probes {
+		if p.display != "" {
+			add(p.display, p.xauth)
+		}
+	}
+	if d := os.Getenv("DISPLAY"); d != "" {
+		add(d, os.Getenv("XAUTHORITY"))
+	}
+
+	// 2. Fallback scan of /tmp/.X11-unix (higher display numbers first so :1 user session beats :0 GDM)
+	var displays []string
 	if entries, err := os.ReadDir("/tmp/.X11-unix"); err == nil {
 		for _, e := range entries {
 			if strings.HasPrefix(e.Name(), "X") {
@@ -145,53 +324,65 @@ func (l *linuxInjector) ensureX11() error {
 			}
 		}
 	}
-	sort.Strings(displays)
+	sort.Sort(sort.Reverse(sort.StringSlice(displays)))
 	if len(displays) == 0 {
-		displays = []string{":0", ":1", ":99"}
+		displays = []string{":1", ":0", ":99"}
 	}
 
 	var auths []string
-	if a := os.Getenv("XAUTHORITY"); a != "" {
-		auths = append(auths, a)
-	}
-	auths = append(auths, "")
-	for _, g := range []string{"/run/user/*/gdm/Xauthority", "/run/gdm3/auth-for-*/database", "/var/run/lightdm/root/*", "/home/*/.Xauthority", "/root/.Xauthority"} {
+	for _, g := range []string{
+		"/run/user/*/gdm/Xauthority",
+		"/run/user/*/.mutter-Xwaylandauth.*",
+		"/home/*/.Xauthority",
+		"/run/gdm3/auth-for-*/database",
+		"/var/run/lightdm/root/*",
+		"/root/.Xauthority",
+	} {
 		if m, err := filepath.Glob(g); err == nil {
 			auths = append(auths, m...)
 		}
 	}
+	auths = append(auths, "")
 
 	for _, d := range displays {
 		for _, a := range auths {
-			if a != "" {
-				_ = os.Setenv("XAUTHORITY", a)
-			} else {
-				_ = os.Unsetenv("XAUTHORITY")
-			}
-			conn, err := xgb.NewConnDisplay(d)
-			if err != nil {
-				continue
-			}
-			if err := xtest.Init(conn); err != nil {
-				conn.Close()
-				continue
-			}
-			setup := xproto.Setup(conn)
-			if setup == nil || len(setup.Roots) == 0 {
-				conn.Close()
-				continue
-			}
-			l.conn = conn
-			l.root = setup.DefaultScreen(conn).Root
-			l.xtestReady = true
-			return nil
+			add(d, a)
 		}
+	}
+
+	for _, c := range cands {
+		if c.auth != "" {
+			_ = os.Setenv("XAUTHORITY", c.auth)
+		} else {
+			_ = os.Unsetenv("XAUTHORITY")
+		}
+		conn, err := xgb.NewConnDisplay(c.disp)
+		if err != nil {
+			continue
+		}
+		if err := xtest.Init(conn); err != nil {
+			conn.Close()
+			continue
+		}
+		setup := xproto.Setup(conn)
+		if setup == nil || len(setup.Roots) == 0 {
+			conn.Close()
+			continue
+		}
+		l.conn = conn
+		l.root = setup.DefaultScreen(conn).Root
+		l.displayName = c.disp
+		l.xauthPath = c.auth
+		l.xtestReady = true
+		log.Printf("[input:linux] connected XTest on %s (wayland=%v uinputPtr=%v uinputKbd=%v)",
+			c.disp, l.waylandMode, l.uinputPtr != nil, l.uinputKbd != nil)
+		return nil
 	}
 	return nil
 }
 
-func (l *linuxInjector) emitUInput(typ, code uint16, val int32) {
-	if l.uinputFile == nil {
+func writeUInputEvent(f *os.File, typ, code uint16, val int32) {
+	if f == nil {
 		return
 	}
 	ev := linuxInputEvent{Type: typ, Code: code, Value: val}
@@ -201,11 +392,27 @@ func (l *linuxInjector) emitUInput(typ, code uint16, val int32) {
 	binary.LittleEndian.PutUint16(buf[16:18], ev.Type)
 	binary.LittleEndian.PutUint16(buf[18:20], ev.Code)
 	binary.LittleEndian.PutUint32(buf[20:24], uint32(ev.Value))
-	_, _ = l.uinputFile.Write(buf[:])
+	_, _ = f.Write(buf[:])
 }
 
-func (l *linuxInjector) syncUInput() {
-	l.emitUInput(evSyn, synReport, 0)
+func syncUInput(f *os.File) {
+	writeUInputEvent(f, evSyn, synReport, 0)
+}
+
+func (l *linuxInjector) sendXTestChecked(typ byte, detail byte, root xproto.Window, rx, ry int16) bool {
+	if l.conn == nil || !l.xtestReady {
+		return false
+	}
+	if err := xtest.FakeInputChecked(l.conn, typ, detail, 0, root, rx, ry, 0).Check(); err != nil {
+		if !l.loggedErrOnce {
+			l.loggedErrOnce = true
+			log.Printf("[input:linux] XTest FakeInput(type=%d detail=%d) failed on %s: %v (resetting & falling back to uinput)",
+				typ, detail, l.displayName, err)
+		}
+		l.resetX11Locked()
+		return false
+	}
+	return true
 }
 
 func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo) error {
@@ -213,82 +420,117 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 	defer l.mu.Unlock()
 
 	_ = l.ensureX11()
-	useXTest := l.conn != nil && l.xtestReady
+	// On Wayland, XWayland silently drops XTest events — prefer kernel /dev/uinput devices directly!
+	// On native X11 Xorg (and headless Xvfb/Xorg-dummy), use checked XTest with uinput fallback.
+	useXTest := l.conn != nil && l.xtestReady && !(l.waylandMode && l.uinputPtr != nil && l.uinputKbd != nil)
 
-	px := int16(disp.X + int(math.Round(ev.X*float64(disp.Width))))
-	py := int16(disp.Y + int(math.Round(ev.Y*float64(disp.Height))))
+	nx := math.Max(0, math.Min(1, ev.X))
+	ny := math.Max(0, math.Min(1, ev.Y))
+	px := int16(disp.X + int(math.Round(nx*float64(disp.Width))))
+	py := int16(disp.Y + int(math.Round(ny*float64(disp.Height))))
+	absPosX := int32(math.Round(nx * 65535))
+	absPosY := int32(math.Round(ny * 65535))
 
 	switch ev.Kind {
 	case "mouse_move":
-		if useXTest {
-			xtest.FakeInput(l.conn, xproto.MotionNotify, 0, 0, l.root, px, py, 0)
-		} else {
-			l.emitUInput(evAbs, absX, int32(math.Round(ev.X*65535)))
-			l.emitUInput(evAbs, absY, int32(math.Round(ev.Y*65535)))
-			l.syncUInput()
+		if useXTest && l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) {
+			return nil
 		}
+		writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
+		writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
+		syncUInput(l.uinputPtr)
+
 	case "mouse_down":
-		if useXTest {
-			xtest.FakeInput(l.conn, xproto.MotionNotify, 0, 0, l.root, px, py, 0)
-			xtest.FakeInput(l.conn, xproto.ButtonPress, x11MouseButton(ev.Button), 0, l.root, 0, 0, 0)
-		} else {
-			l.emitUInput(evAbs, absX, int32(math.Round(ev.X*65535)))
-			l.emitUInput(evAbs, absY, int32(math.Round(ev.Y*65535)))
-			l.emitUInput(evKey, evdevMouseButton(ev.Button), 1)
-			l.syncUInput()
+		// Per XTest protocol spec: MotionNotify uses root=l.root, ButtonPress/ButtonRelease MUST use root=xproto.WindowNone (0)!
+		if useXTest &&
+			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
+			l.sendXTestChecked(xproto.ButtonPress, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0) {
+			return nil
 		}
+		writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
+		writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
+		writeUInputEvent(l.uinputPtr, evKey, evdevMouseButton(ev.Button), 1)
+		syncUInput(l.uinputPtr)
+
 	case "mouse_up":
-		if useXTest {
-			xtest.FakeInput(l.conn, xproto.MotionNotify, 0, 0, l.root, px, py, 0)
-			xtest.FakeInput(l.conn, xproto.ButtonRelease, x11MouseButton(ev.Button), 0, l.root, 0, 0, 0)
-		} else {
-			l.emitUInput(evKey, evdevMouseButton(ev.Button), 0)
-			l.syncUInput()
+		if useXTest &&
+			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
+			l.sendXTestChecked(xproto.ButtonRelease, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0) {
+			return nil
 		}
+		writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
+		writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
+		writeUInputEvent(l.uinputPtr, evKey, evdevMouseButton(ev.Button), 0)
+		syncUInput(l.uinputPtr)
+
 	case "mouse_wheel":
 		if useXTest {
+			ok := true
 			if ev.DY < 0 {
-				xtest.FakeInput(l.conn, xproto.ButtonPress, 4, 0, l.root, 0, 0, 0)
-				xtest.FakeInput(l.conn, xproto.ButtonRelease, 4, 0, l.root, 0, 0, 0)
+				ok = l.sendXTestChecked(xproto.ButtonPress, 4, xproto.WindowNone, 0, 0) &&
+					l.sendXTestChecked(xproto.ButtonRelease, 4, xproto.WindowNone, 0, 0)
 			} else if ev.DY > 0 {
-				xtest.FakeInput(l.conn, xproto.ButtonPress, 5, 0, l.root, 0, 0, 0)
-				xtest.FakeInput(l.conn, xproto.ButtonRelease, 5, 0, l.root, 0, 0, 0)
+				ok = l.sendXTestChecked(xproto.ButtonPress, 5, xproto.WindowNone, 0, 0) &&
+					l.sendXTestChecked(xproto.ButtonRelease, 5, xproto.WindowNone, 0, 0)
 			}
-		} else {
-			if ev.DY < 0 {
-				l.emitUInput(evRel, relWheel, 1)
-			} else if ev.DY > 0 {
-				l.emitUInput(evRel, relWheel, -1)
+			if ok && ev.DX < 0 {
+				ok = l.sendXTestChecked(xproto.ButtonPress, 6, xproto.WindowNone, 0, 0) &&
+					l.sendXTestChecked(xproto.ButtonRelease, 6, xproto.WindowNone, 0, 0)
+			} else if ok && ev.DX > 0 {
+				ok = l.sendXTestChecked(xproto.ButtonPress, 7, xproto.WindowNone, 0, 0) &&
+					l.sendXTestChecked(xproto.ButtonRelease, 7, xproto.WindowNone, 0, 0)
 			}
-			l.syncUInput()
+			if ok {
+				return nil
+			}
 		}
+		if ev.DY < 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relWheel, 1)
+		} else if ev.DY > 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relWheel, -1)
+		}
+		if ev.DX < 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relHWheel, -1)
+		} else if ev.DX > 0 {
+			writeUInputEvent(l.uinputPtr, evRel, relHWheel, 1)
+		}
+		syncUInput(l.uinputPtr)
+
 	case "key_down":
 		if kc, ok := domCodeToEvdev[ev.Code]; ok {
-			if useXTest {
-				xtest.FakeInput(l.conn, xproto.KeyPress, byte(kc+8), 0, l.root, 0, 0, 0)
-			} else {
-				l.emitUInput(evKey, kc, 1)
-				l.syncUInput()
+			// Per XTest protocol spec: KeyPress/KeyRelease MUST use root=xproto.WindowNone (0)!
+			if !(useXTest && l.sendXTestChecked(xproto.KeyPress, byte(kc+8), xproto.WindowNone, 0, 0)) {
+				writeUInputEvent(l.uinputKbd, evKey, kc, 1)
+				syncUInput(l.uinputKbd)
 			}
 			l.pressed[kc] = true
 		}
+
 	case "key_up":
 		if kc, ok := domCodeToEvdev[ev.Code]; ok {
-			if useXTest {
-				xtest.FakeInput(l.conn, xproto.KeyRelease, byte(kc+8), 0, l.root, 0, 0, 0)
-			} else {
-				l.emitUInput(evKey, kc, 0)
-				l.syncUInput()
+			if !(useXTest && l.sendXTestChecked(xproto.KeyRelease, byte(kc+8), xproto.WindowNone, 0, 0)) {
+				writeUInputEvent(l.uinputKbd, evKey, kc, 0)
+				syncUInput(l.uinputKbd)
 			}
 			delete(l.pressed, kc)
 		}
+
 	case "text_commit":
 		if ev.Text != "" {
 			if path, err := exec.LookPath("xdotool"); err == nil {
 				cmd := exec.Command(path, "type", "--clearmodifiers", "--delay", "1", ev.Text)
+				env := os.Environ()
+				if l.displayName != "" {
+					env = append(env, "DISPLAY="+l.displayName)
+				}
+				if l.xauthPath != "" {
+					env = append(env, "XAUTHORITY="+l.xauthPath)
+				}
+				cmd.Env = env
 				_ = cmd.Run()
 			}
 		}
+
 	case "action":
 		switch ev.Action {
 		case "lock_screen":
@@ -301,17 +543,15 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 }
 
 func (l *linuxInjector) releaseAllLocked() {
-	useXTest := l.conn != nil && l.xtestReady
+	useXTest := l.conn != nil && l.xtestReady && !(l.waylandMode && l.uinputKbd != nil)
 	for kc := range l.pressed {
-		if useXTest {
-			xtest.FakeInput(l.conn, xproto.KeyRelease, byte(kc+8), 0, l.root, 0, 0, 0)
-		} else {
-			l.emitUInput(evKey, kc, 0)
+		if !(useXTest && l.sendXTestChecked(xproto.KeyRelease, byte(kc+8), xproto.WindowNone, 0, 0)) {
+			writeUInputEvent(l.uinputKbd, evKey, kc, 0)
 		}
 		delete(l.pressed, kc)
 	}
 	if !useXTest {
-		l.syncUInput()
+		syncUInput(l.uinputKbd)
 	}
 }
 
@@ -325,14 +565,16 @@ func (l *linuxInjector) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.releaseAllLocked()
-	if l.conn != nil {
-		l.conn.Close()
-		l.conn = nil
+	l.resetX11Locked()
+	if l.uinputPtr != nil {
+		_, _, _ = unix.Syscall(unix.SYS_IOCTL, l.uinputPtr.Fd(), uiDevDestroy, 0)
+		_ = l.uinputPtr.Close()
+		l.uinputPtr = nil
 	}
-	if l.uinputFile != nil {
-		_, _, _ = unix.Syscall(unix.SYS_IOCTL, l.uinputFile.Fd(), uiDevDestroy, 0)
-		_ = l.uinputFile.Close()
-		l.uinputFile = nil
+	if l.uinputKbd != nil {
+		_, _, _ = unix.Syscall(unix.SYS_IOCTL, l.uinputKbd.Fd(), uiDevDestroy, 0)
+		_ = l.uinputKbd.Close()
+		l.uinputKbd = nil
 	}
 	return nil
 }
