@@ -68,7 +68,10 @@ func Start(shell string, cols, rows int) (Session, error) {
 		rows = 30
 	}
 	cmd := exec.Command(shell, "-l")
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	if fi, err := os.Stat("/root"); err == nil && fi.IsDir() {
+		cmd.Dir = "/root"
+	}
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "HOME=/root")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
 		Rows: uint16(rows),
 		Cols: uint16(cols),

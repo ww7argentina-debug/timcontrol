@@ -8,9 +8,11 @@ import (
 
 	"github.com/timcontrol/timcontrol/internal/session"
 	"github.com/timcontrol/timcontrol/pkg/config"
+	"github.com/timcontrol/timcontrol/pkg/updater"
 )
 
 func runPlatformAgent(ctx context.Context, cfg *config.AgentConfig) error {
+	updater.RepairLinuxSystemdUnit()
 	backend, err := session.NewLocalBackend()
 	if err != nil {
 		return err

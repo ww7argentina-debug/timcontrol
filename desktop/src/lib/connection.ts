@@ -454,6 +454,28 @@ async function dialWebRTCP2P(
   }
 }
 
+function formatDirectErrorFriendly(raw: string, hostLabel?: string): string {
+  const cleaned = (raw || '')
+    .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+    .replace(/^ws-open['"]:\s*/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim();
+  const target = hostLabel ? `（${hostLabel}）` : '';
+  if (/ECONNREFUSED/i.test(cleaned)) {
+    return `目标主机已开机，但被控端服务未启动或正在重启中${target}`;
+  }
+  if (/EHOSTUNREACH|ENETUNREACH/i.test(cleaned)) {
+    return `无法访问局域网主机${target} — 若在 macOS 上，请到「系统设置 → 隐私与安全性 → 本地网络」重新开关一次 WANG Control`;
+  }
+  if (/ETIMEDOUT|连接超时|timeout/i.test(cleaned)) {
+    return `连接局域网主机超时${target}，主机可能正在关机/重启或被防火墙拦截`;
+  }
+  if (/ECONNRESET|socket hang up|连接被关闭/i.test(cleaned)) {
+    return `被控端连接已重置${target}，服务可能正在重启`;
+  }
+  return cleaned ? `局域网直连失败：${cleaned}` : `暂时无法连接到目标主机${target}`;
+}
+
 async function openDirectWS(url: string, timeoutMs: number): Promise<ClientTransport> {
   // Prefer Electron Main-Process native Node WebSocket for direct LAN/IPv6 connections:
   // bypasses macOS System Proxy (Clash/Surge/Mihomo) and Chromium Helper Local Network restrictions.
@@ -464,7 +486,7 @@ async function openDirectWS(url: string, timeoutMs: number): Promise<ClientTrans
       return new IPCWSClientTransport(id);
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
-      const cleaned = raw.replace(/^Error invoking remote method [^:]+:\s*(Error:\s*)?/i, '');
+      const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '');
       throw new Error(cleaned);
     }
   }
@@ -641,7 +663,7 @@ export class TimControlSession {
       } catch (e) {
         lastDirectErr = e instanceof Error ? e.message : String(e);
         if (routeMode === 'lan') {
-          throw new Error(`局域网直连失败 (${lastDirectErr})`);
+          throw new Error(formatDirectErrorFriendly(lastDirectErr, `${lanIPs[0]}:${port}`));
         }
       }
     }
@@ -663,11 +685,8 @@ export class TimControlSession {
     }
 
     if (!relayUrl) {
-      let detail = lastDirectErr ? `（${lastDirectErr}）` : '';
-      if (lastDirectErr.includes('EHOSTUNREACH')) {
-        detail += ' — 提示：macOS「本地网络」权限可能拦截了局域网访问，请到 系统设置→隐私与安全性→本地网络 开关一次 TimControl';
-      }
-      throw new Error(`直连失败${detail}，且尚未配置海外 VPS 中继/信令服务器地址`);
+      const hostHint = lanIPs[0] ? `${lanIPs[0]}:${port}` : ipv6s[0] ? `[${ipv6s[0]}]:${port}` : undefined;
+      throw new Error(formatDirectErrorFriendly(lastDirectErr, hostHint));
     }
 
     // Stage 3: WebRTC P2P NAT Traversal Direct
