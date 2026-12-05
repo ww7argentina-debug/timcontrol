@@ -228,7 +228,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
       });
       await sendUploadReqAndWait({ op: 'upload_start', path: remotePath, transfer_id: tid });
 
-      const chunkSize = 256 * 1024;
+      const chunkSize = 1024 * 1024;
       let offset = 0;
       while (offset < file.size) {
         const slice = file.slice(offset, offset + chunkSize);

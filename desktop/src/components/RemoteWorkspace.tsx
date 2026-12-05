@@ -63,10 +63,21 @@ function formatBytes(bytes: number): string {
 }
 
 function formatSpeed(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '计算中...';
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '计算中';
   if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
   if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatETA(remainingBytes: number, bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 1024 || remainingBytes <= 0) return '计算中...';
+  const secs = Math.max(1, Math.round(remainingBytes / bytesPerSec));
+  if (secs < 60) return `剩余 ${secs}秒`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  if (mins < 60) return `剩余 ${mins}分${String(rem).padStart(2, '0')}秒`;
+  const hrs = Math.floor(mins / 60);
+  return `剩余 ${hrs}小时${mins % 60}分`;
 }
 
 function folderBaseName(dirPath: string): string {
@@ -122,7 +133,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     meta?: string;
     detail?: string;
     pct?: number;
+    isTransfer?: boolean;
+    fileIndex?: number;
+    fileCount?: number;
+    doneBytes?: number;
+    totalBytes?: number;
+    speed?: string;
+    eta?: string;
   } | null>(null);
+  const dropAbortRef = useRef(false);
 
   const fullscreen = isWindowFullscreen || domFullscreen;
   const isFloatingFs = fullscreen && tab.activeView === 'desktop';
@@ -730,7 +749,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const showTimedDropToast = (
-    toast: { kind: 'uploading' | 'done' | 'error'; title: string; meta?: string; detail?: string; pct?: number },
+    toast: {
+      kind: 'uploading' | 'done' | 'error';
+      title: string;
+      meta?: string;
+      detail?: string;
+      pct?: number;
+      isTransfer?: boolean;
+      fileIndex?: number;
+      fileCount?: number;
+      doneBytes?: number;
+      totalBytes?: number;
+      speed?: string;
+      eta?: string;
+    },
     autoHideMs = 0
   ) => {
     if (dropToastTimerRef.current) {
@@ -884,26 +916,37 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
 
     try {
+      dropAbortRef.current = false;
       const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
       showTimedDropToast({
         kind: 'uploading',
-        title: '正在识别落点文件夹...',
-        meta: `共 ${files.length} 个文件 · ${formatBytes(totalBytes)}`,
+        isTransfer: true,
+        title: '正在识别目标文件夹',
+        fileIndex: 1,
+        fileCount: files.length,
+        doneBytes: 0,
+        totalBytes,
+        speed: '准备中',
+        eta: '计算中...',
+        detail: files[0].name,
         pct: 0,
       });
 
       const target = await resolveDropTarget(dropX, dropY, onCanvas);
+      if (dropAbortRef.current) return;
       const targetDir = target.path;
       const targetLabel =
         target.kind === 'folder' ? `文件夹「${folderBaseName(targetDir)}」` : '远程桌面';
       const isWin = (hostInfo?.os || tab.device.os) === 'windows' || targetDir.includes('\\');
       const sep = isWin ? '\\' : '/';
-      const chunkSize = 256 * 1024;
+      // 1 MB chunks cut per-chunk RTT stalls by 4x on LAN Wi-Fi while staying well under the 32 MB WS limit
+      const chunkSize = 1024 * 1024;
       const startedAt = performance.now();
       let completedBytes = 0;
       let uploaded = 0;
 
       for (let i = 0; i < files.length; i++) {
+        if (dropAbortRef.current) break;
         const file = files[i];
         const destPath = targetDir.endsWith(sep) ? targetDir + file.name : targetDir + sep + file.name;
         const tid = `drop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -912,10 +955,19 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           totalBytes > 0
             ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
             : Math.round((i / files.length) * 100);
+        const startElapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        const curSpeedNum = completedBytes > 0 ? completedBytes / startElapsed : 0;
+
         showTimedDropToast({
           kind: 'uploading',
-          title: `正在复制到${targetLabel}`,
-          meta: `${formatBytes(completedBytes)} / ${formatBytes(totalBytes)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
+          isTransfer: true,
+          title: `复制到${targetLabel}`,
+          fileIndex: i + 1,
+          fileCount: files.length,
+          doneBytes: completedBytes,
+          totalBytes,
+          speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
+          eta: curSpeedNum > 0 ? formatETA(totalBytes - completedBytes, curSpeedNum) : '计算中...',
           detail: file.name,
           pct: startPct,
         });
@@ -926,6 +978,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         }
 
         for (let off = 0; off < file.size; off += chunkSize) {
+          if (dropAbortRef.current) {
+            await sendDropFileReq({ op: 'upload_end', transfer_id: tid });
+            break;
+          }
           const slice = file.slice(off, Math.min(file.size, off + chunkSize));
           const buf = new Uint8Array(await slice.arrayBuffer());
           const chunkResp = await sendDropFileReq({
@@ -942,18 +998,25 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             totalBytes > 0
               ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
               : Math.round(((i + 1) / files.length) * 100);
-          const filePct = file.size > 0 ? Math.min(100, Math.round((fileDone / file.size) * 100)) : 100;
           const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-          const speedStr = formatSpeed(overallDone / elapsedSec);
+          const bytesPerSec = overallDone / elapsedSec;
 
           showTimedDropToast({
             kind: 'uploading',
-            title: `正在复制到${targetLabel}`,
-            meta: `${formatBytes(overallDone)} / ${formatBytes(totalBytes)} · ${speedStr}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
-            detail: files.length > 1 ? `当前：${file.name} (${filePct}%)` : file.name,
+            isTransfer: true,
+            title: `复制到${targetLabel}`,
+            fileIndex: i + 1,
+            fileCount: files.length,
+            doneBytes: overallDone,
+            totalBytes,
+            speed: formatSpeed(bytesPerSec),
+            eta: formatETA(totalBytes - overallDone, bytesPerSec),
+            detail: file.name,
             pct: totalPct,
           });
         }
+
+        if (dropAbortRef.current) break;
 
         const endResp = await sendDropFileReq({ op: 'upload_end', transfer_id: tid });
         if (!endResp.ok) {
@@ -963,19 +1026,44 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         uploaded += 1;
       }
 
+      if (dropAbortRef.current) {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            isTransfer: true,
+            title: '已取消文件复制',
+            fileIndex: uploaded,
+            fileCount: files.length,
+            doneBytes: completedBytes,
+            totalBytes,
+            speed: '已停止',
+            eta: `已完成 ${uploaded}/${files.length} 个`,
+            detail: targetDir,
+          },
+          3500
+        );
+        return;
+      }
+
       const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-      const avgSpeed = totalBytes > 0 ? ` · 均速 ${formatSpeed(totalBytes / elapsedSec)}` : '';
+      const avgSpeed = totalBytes > 0 ? formatSpeed(totalBytes / elapsedSec) : '完成';
       const summary =
         uploaded === 1
-          ? `已复制「${files[0].name}」到${targetLabel}`
-          : `已复制 ${uploaded} 个文件到${targetLabel}`;
+          ? `已复制到${targetLabel}`
+          : `全部 ${uploaded} 个文件已复制到${targetLabel}`;
       const extra = skippedDirs > 0 ? `（跳过 ${skippedDirs} 个文件夹）` : '';
       showTimedDropToast(
         {
           kind: 'done',
+          isTransfer: true,
           title: summary + extra,
-          meta: `${formatBytes(totalBytes)}${avgSpeed}`,
-          detail: targetDir,
+          fileIndex: uploaded,
+          fileCount: uploaded,
+          doneBytes: totalBytes,
+          totalBytes,
+          speed: `均速 ${avgSpeed}`,
+          eta: `耗时 ${elapsedSec.toFixed(1)}s`,
+          detail: uploaded === 1 ? `${files[0].name} → ${targetDir}` : targetDir,
           pct: 100,
         },
         5200
@@ -984,7 +1072,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       showTimedDropToast(
         {
           kind: 'error',
-          title: '拖拽发送文件失败',
+          isTransfer: true,
+          title: '拖拽复制文件失败',
           detail: err instanceof Error ? err.message : String(err),
         },
         6000
@@ -1413,37 +1502,95 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       />
 
       {dropToast && (
-        <div className={`drop-toast ${dropToast.kind}`}>
-          <div className="drop-toast-row">
-            {dropToast.kind === 'uploading' ? (
-              <RefreshCw size={15} className="spin" color="#60a5fa" style={{ flexShrink: 0 }} />
-            ) : dropToast.kind === 'done' ? (
-              <CheckCircle2 size={15} color="#34d399" style={{ flexShrink: 0 }} />
-            ) : (
-              <ShieldAlert size={15} color="#f87171" style={{ flexShrink: 0 }} />
-            )}
-            <div className="drop-toast-text">
-              <div className="drop-toast-head">
-                <span className="drop-toast-title">{dropToast.title}</span>
-                {typeof dropToast.pct === 'number' && (
-                  <span className={`badge ${dropToast.kind === 'done' ? 'badge-green' : 'badge-blue'}`}>
-                    总进度 {dropToast.pct}%
-                  </span>
+        dropToast.isTransfer ? (
+          <div className={`transfer-card ${dropToast.kind}`}>
+            <div className="transfer-card-top">
+              <div className={`transfer-icon-box ${dropToast.kind}`}>
+                {dropToast.kind === 'uploading' ? (
+                  <Upload size={16} />
+                ) : dropToast.kind === 'done' ? (
+                  <CheckCircle2 size={17} />
+                ) : (
+                  <ShieldAlert size={17} />
                 )}
               </div>
-              {dropToast.meta && <div className="drop-toast-meta">{dropToast.meta}</div>}
-              {dropToast.detail && <div className="drop-toast-detail">{dropToast.detail}</div>}
+
+              <div className="transfer-card-info">
+                <div className="transfer-card-title">{dropToast.title}</div>
+                <div className="transfer-card-sub">
+                  {typeof dropToast.fileIndex === 'number' && typeof dropToast.fileCount === 'number' && dropToast.fileCount > 1 && (
+                    <span className="transfer-count-pill">
+                      {dropToast.fileIndex} / {dropToast.fileCount}
+                    </span>
+                  )}
+                  <span className="transfer-filename" title={dropToast.detail}>
+                    {dropToast.detail || '准备中...'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="transfer-card-right">
+                {typeof dropToast.pct === 'number' && (
+                  <span className={`transfer-pct ${dropToast.kind}`}>
+                    {dropToast.pct}%
+                  </span>
+                )}
+                {dropToast.kind === 'uploading' && (
+                  <button
+                    type="button"
+                    className="transfer-cancel-btn"
+                    title="取消本次复制"
+                    onClick={() => {
+                      dropAbortRef.current = true;
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {typeof dropToast.pct === 'number' && dropToast.kind !== 'error' && (
+              <div className="transfer-progress-track">
+                <div
+                  className={`transfer-progress-fill ${dropToast.kind}`}
+                  style={{ width: `${Math.max(2, dropToast.pct)}%` }}
+                />
+              </div>
+            )}
+
+            {(typeof dropToast.totalBytes === 'number' || dropToast.speed || dropToast.eta) && (
+              <div className="transfer-card-stats">
+                <span className="transfer-stat-bytes">
+                  {typeof dropToast.doneBytes === 'number' && typeof dropToast.totalBytes === 'number'
+                    ? `${formatBytes(dropToast.doneBytes)} / ${formatBytes(dropToast.totalBytes)}`
+                    : ''}
+                </span>
+                <span className="transfer-stat-speed">{dropToast.speed || ''}</span>
+                <span className="transfer-stat-eta">{dropToast.eta || ''}</span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className={`drop-toast ${dropToast.kind}`}>
+            <div className="drop-toast-row">
+              {dropToast.kind === 'uploading' ? (
+                <RefreshCw size={15} className="spin" color="#60a5fa" style={{ flexShrink: 0 }} />
+              ) : dropToast.kind === 'done' ? (
+                <CheckCircle2 size={15} color="#34d399" style={{ flexShrink: 0 }} />
+              ) : (
+                <ShieldAlert size={15} color="#f87171" style={{ flexShrink: 0 }} />
+              )}
+              <div className="drop-toast-text">
+                <div className="drop-toast-head">
+                  <span className="drop-toast-title">{dropToast.title}</span>
+                </div>
+                {dropToast.meta && <div className="drop-toast-meta">{dropToast.meta}</div>}
+                {dropToast.detail && <div className="drop-toast-detail">{dropToast.detail}</div>}
+              </div>
             </div>
           </div>
-          {typeof dropToast.pct === 'number' && dropToast.kind !== 'error' && (
-            <div className="drop-toast-bar">
-              <div
-                className={`drop-toast-bar-fill ${dropToast.kind === 'done' ? 'done' : ''}`}
-                style={{ width: `${dropToast.pct}%` }}
-              />
-            </div>
-          )}
-        </div>
+        )
       )}
     </div>
   );
