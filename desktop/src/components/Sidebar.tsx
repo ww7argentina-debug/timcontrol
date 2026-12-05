@@ -5,6 +5,7 @@ import {
   Laptop,
   Monitor,
   MoreHorizontal,
+  PanelLeftClose,
   Plus,
   Radio,
   RefreshCw,
@@ -19,6 +20,7 @@ import { SettingsTab } from './Modals';
 
 interface SidebarProps {
   isMac: boolean;
+  collapsed: boolean;
   devices: DeviceInfo[];
   savedSecretIds: Record<string, string>;
   hasDefaultSecret: boolean;
@@ -28,6 +30,7 @@ interface SidebarProps {
   relayStatusText: string;
   scanningLan: boolean;
   scanHint?: string;
+  onCollapse: () => void;
   onScanLan: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onOpenAddManual: () => void;
@@ -39,6 +42,7 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   isMac,
+  collapsed,
   devices,
   savedSecretIds,
   hasDefaultSecret,
@@ -48,6 +52,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   relayStatusText,
   scanningLan,
   scanHint,
+  onCollapse,
   onScanLan,
   onOpenSettings,
   onOpenAddManual,
@@ -90,20 +95,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="sidebar">
-      <div className={`sidebar-drag ${isMac ? 'mac-inset' : ''}`}>
-        <div className="brand">
-          <img
-            src="./icon.png"
-            alt="WANG Control"
-            style={{ width: 32, height: 32, borderRadius: 7, display: 'block' }}
-          />
-          <span>WANG Control</span>
+    <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-hidden={collapsed}>
+      <div className="sidebar-inner">
+        <div className={`sidebar-drag ${isMac ? 'mac-inset' : ''}`}>
+          <div className="brand">
+            <img
+              src="./icon.png"
+              alt="WANG Control"
+              style={{ width: 32, height: 32, borderRadius: 7, display: 'block' }}
+            />
+            <span>WANG Control</span>
+          </div>
+          <div className="sidebar-header-actions no-drag">
+            <button
+              type="button"
+              className="btn btn-icon"
+              title="偏好设置（密钥、键位与软件更新）"
+              onClick={() => onOpenSettings('security')}
+            >
+              <Settings size={15} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-icon"
+              title="收起左侧边栏"
+              aria-label="收起左侧边栏"
+              onClick={onCollapse}
+            >
+              <PanelLeftClose size={15} />
+            </button>
+          </div>
         </div>
-        <button className="btn btn-icon no-drag" title="偏好设置（密钥、键位与软件更新）" onClick={() => onOpenSettings('security')}>
-          <Settings size={15} />
-        </button>
-      </div>
 
       <div className="relay-banner">
         <div className="relay-status" title={relayStatusText}>
@@ -332,6 +354,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ))
         )}
+      </div>
       </div>
     </aside>
   );

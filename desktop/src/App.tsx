@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Monitor, Terminal, Wifi, X } from 'lucide-react';
+import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
 import { RelaySubscriber } from './lib/relayClient';
 import { AppSettings, ManualDevice, OpenTab, RouteMode } from './types';
@@ -299,31 +299,42 @@ export const App: React.FC = () => {
 
   return (
     <div className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''}`}>
-      {!sidebarHidden && (
-        <Sidebar
-          isMac={isMac && !windowFullscreen}
-          devices={allDevices}
-          savedSecretIds={deviceSecrets}
-          hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
-          connectedDeviceIds={connectedDeviceIds}
-          hasRelay={Boolean(settings.relayUrl.trim())}
-          relayConnected={relayConnected}
-          relayStatusText={relayStatusText}
-          scanningLan={scanningLan}
-          scanHint={scanHint}
-          onScanLan={() => void scanLan()}
-          onOpenSettings={(tab = 'security') => setSettingsModalTab(tab)}
-          onOpenAddManual={() => setShowAddManual(true)}
-          onConnect={handleConnect}
-          onEditSecret={handleEditDeviceSecret}
-          onOpenRDP={(dev) => void handleOpenRDP(dev)}
-          onRemoveManual={removeManualDevice}
-        />
-      )}
+      <Sidebar
+        isMac={isMac && !windowFullscreen}
+        collapsed={sidebarHidden}
+        devices={allDevices}
+        savedSecretIds={deviceSecrets}
+        hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
+        connectedDeviceIds={connectedDeviceIds}
+        hasRelay={Boolean(settings.relayUrl.trim())}
+        relayConnected={relayConnected}
+        relayStatusText={relayStatusText}
+        scanningLan={scanningLan}
+        scanHint={scanHint}
+        onCollapse={() => setSidebarHidden(true)}
+        onScanLan={() => void scanLan()}
+        onOpenSettings={(tab = 'security') => setSettingsModalTab(tab)}
+        onOpenAddManual={() => setShowAddManual(true)}
+        onConnect={handleConnect}
+        onEditSecret={handleEditDeviceSecret}
+        onOpenRDP={(dev) => void handleOpenRDP(dev)}
+        onRemoveManual={removeManualDevice}
+      />
 
       <main className="main-area">
         {tabs.length > 0 && !hideTabBarInFs && (
-          <div className={`tab-bar ${windowFullscreen ? 'no-drag' : ''}`}>
+          <div className={`tab-bar ${windowFullscreen ? 'no-drag' : ''} ${sidebarHidden && isMac && !windowFullscreen ? 'mac-inset-left' : ''}`}>
+            {sidebarHidden && (
+              <button
+                type="button"
+                className="btn btn-icon btn-sidebar-expand no-drag"
+                title="展开左侧设备边栏"
+                aria-label="展开左侧设备边栏"
+                onClick={() => setSidebarHidden(false)}
+              >
+                <PanelLeftOpen size={14} />
+              </button>
+            )}
             {tabs.map((t) => (
               <div
                 key={t.tabId}
@@ -350,6 +361,27 @@ export const App: React.FC = () => {
 
         {tabs.length === 0 ? (
           <div className="welcome">
+            {sidebarHidden && (
+              <div className={`welcome-topbar ${isMac && !windowFullscreen ? 'mac-inset-left' : ''}`}>
+                <button
+                  type="button"
+                  className="btn btn-icon no-drag"
+                  title="展开左侧设备边栏"
+                  aria-label="展开左侧设备边栏"
+                  onClick={() => setSidebarHidden(false)}
+                >
+                  <PanelLeftOpen size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon no-drag"
+                  title="偏好设置（密钥、键位与软件更新）"
+                  onClick={() => setSettingsModalTab('security')}
+                >
+                  <Settings size={15} />
+                </button>
+              </div>
+            )}
             <div className="welcome-hero">
               <img
                 src="./icon.png"

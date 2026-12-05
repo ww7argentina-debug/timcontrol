@@ -9,7 +9,8 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
-  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   PinOff,
   RefreshCw,
@@ -1137,7 +1138,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             title={sidebarHidden ? '展开左侧设备列表' : '收起左侧设备列表（更大画面）'}
             onClick={onToggleSidebar}
           >
-            <PanelLeft size={13} />
+            {sidebarHidden ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
           </button>
           {isFloatingFs && (
             <span className="badge badge-muted" style={{ fontWeight: 600 }}>
