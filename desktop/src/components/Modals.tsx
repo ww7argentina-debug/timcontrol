@@ -20,7 +20,6 @@ import {
   Sparkles,
   Terminal,
   Trash2,
-  Wifi,
   X,
 } from 'lucide-react';
 import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
@@ -145,7 +144,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.19');
+  const [appVersion, setAppVersion] = useState('0.6.20');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -382,7 +381,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
     relay: {
       title: '中转 VPS 管理',
-      subtitle: '配置 1 台或多台公网中转 VPS：外出跨网自动穿透与容灾，在家仍优先局域网直连',
+      subtitle:
+        enabledRelayCount > 0
+          ? '在家优先局域网零延迟直连，外出自动按下方优先级连接并故障切换'
+          : '仅局域网使用时无需配置；添加 1 台或多台公网 VPS 即可外出穿透与自动容灾',
     },
     update: {
       title: '软件更新',
@@ -458,8 +460,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Right Detail Pane */}
         <section className="settings-pane">
           <header className="settings-pane-header">
-            <div>
-              <div className="settings-pane-title">{paneMeta[activeTab].title}</div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div className="settings-pane-title">{paneMeta[activeTab].title}</div>
+                {activeTab === 'relay' && (
+                  enabledRelayCount > 1 ? (
+                    <span className="badge badge-green" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      多节点容灾 · {enabledRelayCount} 台
+                    </span>
+                  ) : enabledRelayCount === 1 ? (
+                    <span className="badge badge-green">双通道已启用</span>
+                  ) : (
+                    <span className="badge badge-blue">纯局域网直连</span>
+                  )
+                )}
+              </div>
               <div className="settings-pane-sub">{paneMeta[activeTab].subtitle}</div>
             </div>
             <button className="btn btn-icon" onClick={onClose} disabled={installing} title="关闭">
@@ -520,7 +535,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       随机生成默认密钥
                     </button>
                     <span className="field-hint" style={{ margin: 0 }}>
-                      未单独设密钥的设备默认使用此密钥，中继无法解密画面或按键
+                      可在首次连接新设备时一键填入复用，中转服务器全程无法解密画面或按键
                     </span>
                   </div>
                 </div>
@@ -568,34 +583,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'relay' && (
               <>
-                <div className={`relay-mode-banner ${enabledRelayCount > 0 ? 'configured' : ''}`}>
-                  {enabledRelayCount > 0 ? (
-                    <>
-                      <Globe size={15} color="#34d399" style={{ flexShrink: 0, marginTop: 2 }} />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="relay-mode-title">
-                          {enabledRelayCount > 1
-                            ? `多中继高可用已启用（已启用 ${enabledRelayCount} 台 · 局域网优先 + 自动容灾）`
-                            : '双通道模式已启用（局域网优先 + 外出穿透）'}
-                        </div>
-                        <div className="relay-mode-sub">
-                          在家仍直连内网低延迟通道，外出或跨网时按下方优先级自动连接在线中继，主节点故障秒切备用节点。
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <Wifi size={15} color="#60a5fa" style={{ flexShrink: 0, marginTop: 2 }} />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="relay-mode-title">当前为纯局域网直连模式</div>
-                        <div className="relay-mode-sub">
-                          可配置 1 台或多台海外/公网 VPS 中继；保存后本机同时订阅所有启用的中继，并自动聚合设备列表。
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-
                 <div className="relay-list-toolbar">
                   <span className="relay-list-caption">
                     中转 VPS 列表（点击展开详情 · 按优先级自动容灾）
