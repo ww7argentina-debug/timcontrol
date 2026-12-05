@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -227,6 +228,13 @@ func (h *Handler) sendHostInfo() {
 		DesktopStatus:  h.backend.DesktopStatus(),
 		H264Available:  h264OK,
 		H264Encoder:    h264Name,
+	}
+	if dsc, ok := h.backend.(DisplayScaleController); ok {
+		if scInfo, err := dsc.GetDisplayScale(0); err == nil && scInfo.Current > 0 {
+			info.DisplayScale = scInfo.Current
+			info.RecommendedScale = scInfo.Recommended
+			info.AvailableScales = scInfo.Available
+		}
 	}
 	_ = h.sendJSON(protocol.MsgHostInfo, info)
 }
@@ -646,6 +654,73 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			OK:      true,
 			Updated: true,
 			Message: "远程主机访问密钥已同步更新并立即生效",
+		})
+
+	case "get_display_scale":
+		dsc, ok := h.backend.(DisplayScaleController)
+		if !ok {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "当前系统暂不支持远程调节系统显示缩放",
+			})
+			return
+		}
+		scInfo, err := dsc.GetDisplayScale(req.DisplayIndex)
+		if err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:            req.ReqID,
+			Op:               req.Op,
+			OK:               true,
+			DisplayIndex:     scInfo.DisplayIndex,
+			ScalePercent:     scInfo.Current,
+			RecommendedScale: scInfo.Recommended,
+			AvailableScales:  scInfo.Available,
+		})
+
+	case "set_display_scale":
+		dsc, ok := h.backend.(DisplayScaleController)
+		if !ok {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "当前系统暂不支持远程调节系统显示缩放",
+			})
+			return
+		}
+		scInfo, err := dsc.SetDisplayScale(req.DisplayIndex, req.ScalePercent)
+		if err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+		h.backend.ResetDiffer()
+		h.forceKey.Store(true)
+		log.Printf("[session:%s] display %d Windows DPI scale changed to %d%%", h.transportTag, scInfo.DisplayIndex, scInfo.Current)
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:            req.ReqID,
+			Op:               req.Op,
+			OK:               true,
+			Updated:          true,
+			DisplayIndex:     scInfo.DisplayIndex,
+			ScalePercent:     scInfo.Current,
+			RecommendedScale: scInfo.Recommended,
+			AvailableScales:  scInfo.Available,
+			Message:          "Windows 显示缩放已切换为 " + strconv.Itoa(scInfo.Current) + "%",
 		})
 	default:
 		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{

@@ -3,11 +3,27 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 )
+
+func TestGetWindowsDisplayScale(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows only")
+	}
+	info, err := GetWindowsDisplayScale(0)
+	if err != nil {
+		t.Fatalf("GetWindowsDisplayScale(0) failed: %v", err)
+	}
+	if info.Current < 100 || len(info.Available) == 0 {
+		t.Fatalf("unexpected DPI info: %+v", info)
+	}
+	t.Logf("LIVE Windows 11 Display 0 DPI -> dev=%s current=%d%% recommended=%d%% available=%v",
+		info.DeviceName, info.Current, info.Recommended, info.Available)
+}
 
 func TestActiveDesktopDir(t *testing.T) {
 	dir := activeDesktopDir()

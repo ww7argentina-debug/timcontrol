@@ -75,6 +75,9 @@ export interface HostInfo {
   desktop_status?: string;
   h264_available?: boolean;
   h264_encoder?: string;
+  display_scale?: number;
+  recommended_scale?: number;
+  available_scales?: number[];
 }
 
 export interface SessionConfig {
@@ -140,6 +143,10 @@ export interface ControlResp {
   message?: string;
   error?: string;
   restarting?: boolean;
+  display_index?: number;
+  scale_percent?: number;
+  recommended_scale?: number;
+  available_scales?: number[];
 }
 
 export interface FrameRect {

@@ -119,6 +119,32 @@ func runDesktopWorker(addr, token string) error {
 		info, _ := session.InspectWindowAtPoint(px, py)
 		_ = json.NewEncoder(w).Encode(info)
 	}))
+	mux.HandleFunc("/display-scale", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var req struct {
+				DisplayIndex int `json:"display_index"`
+				ScalePercent int `json:"scale_percent"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			info, err := session.SetWindowsDisplayScale(req.DisplayIndex, req.ScalePercent)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(info)
+			return
+		}
+		dispIdx, _ := strconv.Atoi(r.URL.Query().Get("display"))
+		info, err := session.GetWindowsDisplayScale(dispIdx)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(info)
+	}))
 
 	log.Printf("[worker] desktop session worker listening on %s", addr)
 	return http.ListenAndServe(addr, mux)
@@ -422,6 +448,44 @@ func (b *SessionWorkerBackend) WindowAtPoint(px, py int) (session.WindowAtPointI
 	var info session.WindowAtPointInfo
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return session.WindowAtPointInfo{}, err
+	}
+	return info, nil
+}
+
+func (b *SessionWorkerBackend) GetDisplayScale(displayIdx int) (session.DisplayScaleInfo, error) {
+	resp, err := b.doReq(http.MethodGet, fmt.Sprintf("/display-scale?display=%d", displayIdx), nil)
+	if err != nil {
+		return session.DisplayScaleInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return session.DisplayScaleInfo{}, fmt.Errorf("%s", bytes.TrimSpace(body))
+	}
+	var info session.DisplayScaleInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return session.DisplayScaleInfo{}, err
+	}
+	return info, nil
+}
+
+func (b *SessionWorkerBackend) SetDisplayScale(displayIdx int, scalePct int) (session.DisplayScaleInfo, error) {
+	payload, _ := json.Marshal(map[string]any{
+		"display_index": displayIdx,
+		"scale_percent": scalePct,
+	})
+	resp, err := b.doReq(http.MethodPost, "/display-scale", bytes.NewReader(payload))
+	if err != nil {
+		return session.DisplayScaleInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return session.DisplayScaleInfo{}, fmt.Errorf("%s", bytes.TrimSpace(body))
+	}
+	var info session.DisplayScaleInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return session.DisplayScaleInfo{}, err
 	}
 	return info, nil
 }

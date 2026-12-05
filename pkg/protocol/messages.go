@@ -115,8 +115,11 @@ type HostInfo struct {
 	Displays       []DisplayInfo `json:"displays"`
 	AgentVersion   string        `json:"agent_version"`
 	DesktopStatus  string        `json:"desktop_status,omitempty"`
-	H264Available  bool          `json:"h264_available"`
-	H264Encoder    string        `json:"h264_encoder,omitempty"`
+	H264Available    bool          `json:"h264_available"`
+	H264Encoder      string        `json:"h264_encoder,omitempty"`
+	DisplayScale     int           `json:"display_scale,omitempty"`     // Live OS DPI scale % (e.g. 200)
+	RecommendedScale int           `json:"recommended_scale,omitempty"` // OS recommended DPI scale % (e.g. 150)
+	AvailableScales  []int         `json:"available_scales,omitempty"`  // Supported OS DPI scale list
 }
 
 // SessionConfig lets the client adjust streaming parameters dynamically.
@@ -224,23 +227,29 @@ type PingPongMsg struct {
 }
 
 type ControlReq struct {
-	ReqID       string `json:"req_id"`
-	Op          string `json:"op"` // "upgrade", "rotate_secret"
-	GitHubRepo  string `json:"github_repo,omitempty"`
-	GitHubToken string `json:"github_token,omitempty"`
-	Force       bool   `json:"force,omitempty"`
-	NewSecret   string `json:"new_secret,omitempty"`
+	ReqID        string `json:"req_id"`
+	Op           string `json:"op"` // "upgrade", "rotate_secret", "get_display_scale", "set_display_scale"
+	GitHubRepo   string `json:"github_repo,omitempty"`
+	GitHubToken  string `json:"github_token,omitempty"`
+	Force        bool   `json:"force,omitempty"`
+	NewSecret    string `json:"new_secret,omitempty"`
+	DisplayIndex int    `json:"display_index,omitempty"`
+	ScalePercent int    `json:"scale_percent,omitempty"`
 }
 
 type ControlResp struct {
-	ReqID      string `json:"req_id"`
-	Op         string `json:"op"`
-	OK         bool   `json:"ok"`
-	Updated    bool   `json:"updated,omitempty"`
-	Version    string `json:"version,omitempty"`
-	Message    string `json:"message,omitempty"`
-	Error      string `json:"error,omitempty"`
-	Restarting bool   `json:"restarting,omitempty"`
+	ReqID            string `json:"req_id"`
+	Op               string `json:"op"`
+	OK               bool   `json:"ok"`
+	Updated          bool   `json:"updated,omitempty"`
+	Version          string `json:"version,omitempty"`
+	Message          string `json:"message,omitempty"`
+	Error            string `json:"error,omitempty"`
+	Restarting       bool   `json:"restarting,omitempty"`
+	DisplayIndex     int    `json:"display_index,omitempty"`
+	ScalePercent     int    `json:"scale_percent,omitempty"`
+	RecommendedScale int    `json:"recommended_scale,omitempty"`
+	AvailableScales  []int  `json:"available_scales,omitempty"`
 }
 
 // FrameRect is one dirty tile/region encoded as JPEG or PNG.

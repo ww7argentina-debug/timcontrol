@@ -1022,4 +1022,21 @@ export class TimControlSession {
       force,
     });
   }
+
+  public requestGetDisplayScale(reqId: string, displayIndex: number): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'get_display_scale',
+      display_index: displayIndex,
+    });
+  }
+
+  public requestSetDisplayScale(reqId: string, displayIndex: number, scalePercent: number): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'set_display_scale',
+      display_index: displayIndex,
+      scale_percent: scalePercent,
+    });
+  }
 }

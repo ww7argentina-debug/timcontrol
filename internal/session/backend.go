@@ -31,6 +31,13 @@ type WindowInspector interface {
 	WindowAtPoint(px, py int) (WindowAtPointInfo, error)
 }
 
+// DisplayScaleController is implemented by desktop backends that can query and change
+// live OS display DPI scaling (e.g. Windows 10/11 100%..350%).
+type DisplayScaleController interface {
+	GetDisplayScale(displayIdx int) (DisplayScaleInfo, error)
+	SetDisplayScale(displayIdx int, scalePct int) (DisplayScaleInfo, error)
+}
+
 // DesktopBackend abstracts desktop capture, input injection, and clipboard access
 // so both in-process mode and Windows Session-0 Service <-> Active-Session Worker mode share one session engine.
 type DesktopBackend interface {
@@ -160,6 +167,14 @@ func (b *LocalBackend) ResetDiffer() {
 
 func (b *LocalBackend) WindowAtPoint(px, py int) (WindowAtPointInfo, error) {
 	return InspectWindowAtPoint(px, py)
+}
+
+func (b *LocalBackend) GetDisplayScale(displayIdx int) (DisplayScaleInfo, error) {
+	return GetWindowsDisplayScale(displayIdx)
+}
+
+func (b *LocalBackend) SetDisplayScale(displayIdx int, scalePct int) (DisplayScaleInfo, error) {
+	return SetWindowsDisplayScale(displayIdx, scalePct)
 }
 
 func (b *LocalBackend) Close() error {

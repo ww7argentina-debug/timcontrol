@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpCircle,
@@ -11,15 +11,12 @@ import {
   Lock,
   Maximize2,
   Minimize2,
-  Minus,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
   PinOff,
-  Plus,
   RefreshCw,
-  RotateCcw,
   ShieldAlert,
   Terminal as TerminalIcon,
   Upload,
@@ -70,8 +67,6 @@ interface RemoteWorkspaceProps {
 }
 
 type QualityPreset = 'lan-fast' | 'lan-4k' | 'smooth' | 'travel';
-type ZoomMode = 'fit' | 'actual' | 'custom';
-const ZOOM_PRESETS = [1.25, 1.5, 2.0, 2.5];
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -151,14 +146,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [modalLatestRelease, setModalLatestRelease] = useState('');
   const [fsHover, setFsHover] = useState(false);
   const [fsFocusWithin, setFsFocusWithin] = useState(false);
-  const [zoomMode, setZoomMode] = useState<ZoomMode>('fit');
-  const [zoomScale, setZoomScale] = useState<number>(1);
-  const [showZoomMenu, setShowZoomMenu] = useState(false);
-  const [zoomMenuPos, setZoomMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [canvasDims, setCanvasDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [altHeld, setAltHeld] = useState(false);
-  const [isPanning, setIsPanning] = useState(false);
+  const [winScalePct, setWinScalePct] = useState<number>(0);
+  const [winRecScalePct, setWinRecScalePct] = useState<number>(0);
+  const [winAvailScales, setWinAvailScales] = useState<number[]>([]);
+  const [applyingScale, setApplyingScale] = useState(false);
+  const [showScaleMenu, setShowScaleMenu] = useState(false);
+  const [scaleMenuPos, setScaleMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [dragOverDesktop, setDragOverDesktop] = useState(false);
   const [dropToast, setDropToast] = useState<{
     kind: 'uploading' | 'done' | 'error';
@@ -226,16 +219,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const zoomBtnRef = useRef<HTMLButtonElement | null>(null);
-  const zoomMenuRef = useRef<HTMLDivElement | null>(null);
-  const pendingScrollFocusRef = useRef<{ relX: number; relY: number; fx: number; fy: number } | null>(null);
-  const panDragRef = useRef<{ startX: number; startY: number; startScrollLeft: number; startScrollTop: number } | null>(null);
-  const zoomStateRef = useRef<{ mode: ZoomMode; scale: number; fitW: number; srcW: number }>({
-    mode: 'fit',
-    scale: 1,
-    fitW: 1,
-    srcW: 1,
-  });
+  const scaleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const scaleMenuRef = useRef<HTMLDivElement | null>(null);
   const imeInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -297,9 +282,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       if (canvas.width !== pkt.width || canvas.height !== pkt.height) {
         canvas.width = pkt.width;
         canvas.height = pkt.height;
-        setCanvasDims((prev) =>
-          prev.w === pkt.width && prev.h === pkt.height ? prev : { w: pkt.width, h: pkt.height }
-        );
       }
       const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
       if (ctx) {
@@ -324,7 +306,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         if (canvas.width !== w || canvas.height !== h) {
           canvas.width = w;
           canvas.height = h;
-          setCanvasDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
         }
         const ctx = canvas.getContext('2d');
         if (ctx) {
@@ -385,6 +366,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           setHostInfo(info);
           if (info.agent_version) {
             onAgentVersionChange?.(deviceRef.current.id, info.agent_version);
+          }
+          if (info.display_scale && info.display_scale > 0) {
+            setWinScalePct(info.display_scale);
+          }
+          if (info.recommended_scale && info.recommended_scale > 0) {
+            setWinRecScalePct(info.recommended_scale);
+          }
+          if (info.available_scales && info.available_scales.length > 0) {
+            setWinAvailScales(info.available_scales);
           }
         },
         onFrame: (pkt) => {
@@ -578,185 +568,90 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     };
   }, [visible, status, syncLocalClipboardToRemote]);
 
-  // Observe desktop viewport size so zoom calculations stay exact across window resizes & sidebar toggles
-  useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const sync = () => {
-      const w = vp.clientWidth;
-      const h = vp.clientHeight;
-      setViewportSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-    };
-    sync();
-    const ro = new ResizeObserver(sync);
-    ro.observe(vp);
-    return () => ro.disconnect();
-  }, [visible, tab.activeView]);
+  const queryRemoteDisplayScale = useCallback((dispIndex: number) => {
+    const sess = sessionRef.current;
+    if (!sess) return;
+    const reqId = `dpi-get-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const timer = window.setTimeout(() => {
+      pendingControlRef.current.delete(reqId);
+    }, 5000);
+    pendingControlRef.current.set(reqId, (resp) => {
+      clearTimeout(timer);
+      if (resp.ok && resp.scale_percent && resp.scale_percent > 0) {
+        setWinScalePct(resp.scale_percent);
+        if (resp.recommended_scale) setWinRecScalePct(resp.recommended_scale);
+        if (resp.available_scales && resp.available_scales.length > 0) {
+          setWinAvailScales(resp.available_scales);
+        }
+      }
+    });
+    sess.requestGetDisplayScale(reqId, dispIndex);
+  }, []);
 
-  const srcCanvasW = canvasDims.w || hostInfo?.displays?.[displayIdx]?.width || 1920;
-  const srcCanvasH = canvasDims.h || hostInfo?.displays?.[displayIdx]?.height || 1080;
-  const fitRatio =
-    viewportSize.w > 0 && viewportSize.h > 0
-      ? Math.min(viewportSize.w / Math.max(1, srcCanvasW), viewportSize.h / Math.max(1, srcCanvasH))
-      : 1;
-  const fitCanvasW = Math.max(1, Math.round(srcCanvasW * fitRatio));
-  const fitCanvasH = Math.max(1, Math.round(srcCanvasH * fitRatio));
-  const isZoomed = zoomMode !== 'fit';
-
-  zoomStateRef.current = {
-    mode: zoomMode,
-    scale: zoomScale,
-    fitW: fitCanvasW,
-    srcW: srcCanvasW,
+  const handleSelectDisplayScale = (pct: number) => {
+    const sess = sessionRef.current;
+    if (!sess || status !== 'connected' || applyingScale) return;
+    setShowScaleMenu(false);
+    if (pct === winScalePct) {
+      refocusDesktop();
+      return;
+    }
+    setApplyingScale(true);
+    const reqId = `dpi-set-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const timer = window.setTimeout(() => {
+      pendingControlRef.current.delete(reqId);
+      setApplyingScale(false);
+      showTimedDropToast({ kind: 'error', title: '切换系统缩放超时，请重试' }, 3000);
+    }, 6000);
+    pendingControlRef.current.set(reqId, (resp) => {
+      clearTimeout(timer);
+      setApplyingScale(false);
+      if (resp.ok) {
+        if (resp.scale_percent && resp.scale_percent > 0) setWinScalePct(resp.scale_percent);
+        if (resp.recommended_scale) setWinRecScalePct(resp.recommended_scale);
+        if (resp.available_scales && resp.available_scales.length > 0) {
+          setWinAvailScales(resp.available_scales);
+        }
+        showTimedDropToast(
+          {
+            kind: 'done',
+            title: resp.message || `Windows 显示缩放已切换为 ${pct}%`,
+          },
+          2200
+        );
+      } else {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            title: '调节系统显示缩放失败',
+            detail: resp.error || '请确认被控端已更新至最新版',
+          },
+          4200
+        );
+      }
+      refocusDesktop();
+    });
+    sess.requestSetDisplayScale(reqId, displayIdx, pct);
   };
 
-  const applyZoom = useCallback(
-    (nextMode: ZoomMode, nextScale = 1, focalX?: number, focalY?: number) => {
-      const vp = viewportRef.current;
-      const canvas = canvasRef.current;
-      if (nextMode === 'custom' && nextScale <= 1.02) {
-        nextMode = 'fit';
-        nextScale = 1;
-      }
-      if (nextMode === 'custom') {
-        nextScale = Math.max(1.05, Math.min(4.0, Math.round(nextScale * 100) / 100));
-      }
-      if (vp && canvas && nextMode !== 'fit') {
-        const vpRect = vp.getBoundingClientRect();
-        const cRect = canvas.getBoundingClientRect();
-        const fx = focalX !== undefined ? focalX : vpRect.width / 2;
-        const fy = focalY !== undefined ? focalY : vpRect.height / 2;
-        const relX = Math.max(0, Math.min(1, (vpRect.left + fx - cRect.left) / Math.max(1, cRect.width)));
-        const relY = Math.max(0, Math.min(1, (vpRect.top + fy - cRect.top) / Math.max(1, cRect.height)));
-        pendingScrollFocusRef.current = { relX, relY, fx, fy };
-      } else {
-        pendingScrollFocusRef.current = null;
-      }
-      setZoomMode(nextMode);
-      setZoomScale(nextMode === 'custom' ? nextScale : 1);
-    },
-    []
-  );
-
-  // Restore exact cursor/center focal point right after DOM updates canvas dimensions (zero jump!)
-  useLayoutEffect(() => {
-    const vp = viewportRef.current;
-    const canvas = canvasRef.current;
-    if (!vp) return;
-    if (zoomMode === 'fit') {
-      vp.scrollLeft = 0;
-      vp.scrollTop = 0;
-      pendingScrollFocusRef.current = null;
-      return;
-    }
-    const focus = pendingScrollFocusRef.current;
-    if (!focus || !canvas) return;
-    pendingScrollFocusRef.current = null;
-    const vpRect = vp.getBoundingClientRect();
-    const cRect = canvas.getBoundingClientRect();
-    const canvasLeftInScroll = cRect.left - vpRect.left + vp.scrollLeft;
-    const canvasTopInScroll = cRect.top - vpRect.top + vp.scrollTop;
-    vp.scrollLeft = Math.max(0, Math.round(canvasLeftInScroll + focus.relX * cRect.width - focus.fx));
-    vp.scrollTop = Math.max(0, Math.round(canvasTopInScroll + focus.relY * cRect.height - focus.fy));
-  }, [zoomMode, zoomScale, canvasDims, viewportSize]);
-
-  // Non-passive wheel listener: handles Mac trackpad pinch-to-zoom (ctrlKey) & Option+scroll pan cleanly without leaking to Windows
+  // Refresh live Windows display DPI when switching monitors
   useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const onNativeWheel = (e: WheelEvent) => {
-      if (tab.activeView !== 'desktop') return;
-      const zs = zoomStateRef.current;
-      if (e.ctrlKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        const curScale =
-          zs.mode === 'fit'
-            ? 1.0
-            : zs.mode === 'actual'
-            ? Math.max(1.0, zs.srcW / Math.max(1, zs.fitW))
-            : zs.scale;
-        const factor = Math.exp(-e.deltaY * 0.01);
-        const nextScale = Math.max(1.0, Math.min(4.0, curScale * factor));
-        const vpRect = vp.getBoundingClientRect();
-        const fx = e.clientX - vpRect.left;
-        const fy = e.clientY - vpRect.top;
-        if (nextScale <= 1.02) {
-          applyZoom('fit', 1, fx, fy);
-        } else {
-          applyZoom('custom', nextScale, fx, fy);
-        }
-        return;
-      }
-      if (zs.mode !== 'fit' && e.altKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        vp.scrollLeft += e.deltaX;
-        vp.scrollTop += e.deltaY;
-      }
-    };
-    vp.addEventListener('wheel', onNativeWheel, { passive: false });
-    return () => vp.removeEventListener('wheel', onNativeWheel);
-  }, [tab.activeView, applyZoom]);
+    if (status !== 'connected') return;
+    const isWin = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'windows';
+    if (!isWin) return;
+    queryRemoteDisplayScale(displayIdx);
+  }, [status, displayIdx, hostInfo?.os, tab.device.os, queryRemoteDisplayScale]);
 
-  // Track Option/Alt key for grab cursor hint when zoomed
+  // Close display scale popover on outside click / Escape
   useEffect(() => {
-    if (!isZoomed) {
-      setAltHeld(false);
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Alt') setAltHeld(true);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Alt') setAltHeld(false);
-    };
-    const onBlur = () => setAltHeld(false);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, [isZoomed]);
-
-  // Window-level smooth pan drag listeners while Option-dragging zoomed canvas
-  useEffect(() => {
-    if (!isPanning) return;
-    const onMove = (e: MouseEvent) => {
-      const drag = panDragRef.current;
-      const vp = viewportRef.current;
-      if (!drag || !vp) return;
-      vp.scrollLeft = drag.startScrollLeft - (e.clientX - drag.startX);
-      vp.scrollTop = drag.startScrollTop - (e.clientY - drag.startY);
-    };
-    const onUp = () => {
-      panDragRef.current = null;
-      setIsPanning(false);
-      sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' });
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', onUp);
-    };
-  }, [isPanning]);
-
-  // Close zoom popover on outside click / Escape
-  useEffect(() => {
-    if (!showZoomMenu) return;
+    if (!showScaleMenu) return;
     const onMouseDown = (e: MouseEvent) => {
       const t = e.target as Node | null;
-      if (zoomMenuRef.current?.contains(t) || zoomBtnRef.current?.contains(t)) return;
-      setShowZoomMenu(false);
+      if (scaleMenuRef.current?.contains(t) || scaleBtnRef.current?.contains(t)) return;
+      setShowScaleMenu(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowZoomMenu(false);
+      if (e.key === 'Escape') setShowScaleMenu(false);
     };
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKeyDown);
@@ -764,7 +659,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [showZoomMenu]);
+  }, [showScaleMenu]);
 
   const computeNormalizedCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -776,7 +671,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (panDragRef.current) return;
     if (status !== 'connected' || !sessionRef.current) return;
     const now = performance.now();
     if (now - lastMoveTsRef.current < 16) return; // cap at ~60Hz
@@ -787,20 +681,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    if (isZoomed && (e.altKey || e.button === 1)) {
-      const vp = viewportRef.current;
-      if (vp) {
-        panDragRef.current = {
-          startX: e.clientX,
-          startY: e.clientY,
-          startScrollLeft: vp.scrollLeft,
-          startScrollTop: vp.scrollTop,
-        };
-        setIsPanning(true);
-        sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' });
-      }
-      return;
-    }
     // Focus hidden Mac IME bridge input so both raw keys and local Chinese IME work seamlessly!
     imeInputRef.current?.focus({ preventScroll: true });
     if (status !== 'connected' || !sessionRef.current) return;
@@ -811,14 +691,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    if (panDragRef.current) return;
     if (status !== 'connected' || !sessionRef.current) return;
     const { x, y } = computeNormalizedCoords(e);
     sessionRef.current.sendInput({ kind: 'mouse_up', button: e.button, x, y });
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (e.ctrlKey || (isZoomed && e.altKey)) return;
     if (status !== 'connected' || !sessionRef.current) return;
     sessionRef.current.sendInput({ kind: 'mouse_wheel', dx: e.deltaX, dy: e.deltaY });
   };
@@ -1365,7 +1243,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const isWinlogon = hostInfo?.desktop_status?.toLowerCase().includes('winlogon');
-  const fsBarOpen = !isFloatingFs || fullscreenBarPinned || fsHover || fsFocusWithin || showZoomMenu;
+  const fsBarOpen = !isFloatingFs || fullscreenBarPinned || fsHover || fsFocusWithin || showScaleMenu;
   const transportShort =
     transport === 'LAN'
       ? 'LAN'
@@ -1383,50 +1261,25 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const agentUpToDate = Boolean(currentAgentVer && effectiveLatest && !isVersionOlder(currentAgentVer, effectiveLatest));
   const clientNeedsUpgrade = Boolean(currentClientVer && effectiveLatest && isVersionOlder(currentClientVer, effectiveLatest));
 
-  const zoomLabel =
-    zoomMode === 'fit' ? '适应' : zoomMode === 'actual' ? '1:1' : `${Math.round(zoomScale * 100)}%`;
+  const isWindowsHost = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'windows';
+  const scaleLabel = winScalePct > 0 ? `${winScalePct}%` : '缩放';
 
-  const currentZoomNumeric =
-    zoomMode === 'fit'
-      ? 1.0
-      : zoomMode === 'actual'
-      ? Math.max(1.0, srcCanvasW / Math.max(1, fitCanvasW))
-      : zoomScale;
-
-  const stepZoom = (delta: number) => {
-    const next = Math.round((currentZoomNumeric + delta) * 100) / 100;
-    if (next <= 1.02) {
-      applyZoom('fit', 1);
-    } else {
-      applyZoom('custom', Math.min(4.0, next));
-    }
-  };
-
-  const toggleZoomMenu = () => {
-    if (showZoomMenu) {
-      setShowZoomMenu(false);
+  const toggleScaleMenu = () => {
+    if (showScaleMenu) {
+      setShowScaleMenu(false);
       return;
     }
-    const rect = zoomBtnRef.current?.getBoundingClientRect();
+    const rect = scaleBtnRef.current?.getBoundingClientRect();
     if (rect) {
-      const menuW = 212;
+      const menuW = 206;
       const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
-      setZoomMenuPos({ top: rect.bottom + 6, left });
+      setScaleMenuPos({ top: rect.bottom + 6, left });
     }
-    setShowZoomMenu(true);
+    setShowScaleMenu(true);
+    if (status === 'connected' && isWindowsHost) {
+      queryRemoteDisplayScale(displayIdx);
+    }
   };
-
-  const canvasZoomStyle: React.CSSProperties | undefined =
-    zoomMode === 'fit'
-      ? undefined
-      : zoomMode === 'actual'
-      ? { width: srcCanvasW, height: srcCanvasH, maxWidth: 'none', maxHeight: 'none' }
-      : {
-          width: Math.max(1, Math.round(fitCanvasW * zoomScale)),
-          height: Math.max(1, Math.round(fitCanvasH * zoomScale)),
-          maxWidth: 'none',
-          maxHeight: 'none',
-        };
 
   return (
     <div
@@ -1586,17 +1439,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 ))}
               </select>
 
-              <button
-                ref={zoomBtnRef}
-                type="button"
-                className={`btn btn-sm zoom-trigger-btn ${isZoomed ? 'btn-primary' : ''}`}
-                onClick={toggleZoomMenu}
-                title="视图缩放（支持触控板双指捏合缩放，放大后按住 ⌥Option 拖拽或滑动滚动条平移）"
-              >
-                <ZoomIn size={12} />
-                <span className="zoom-trigger-label">{zoomLabel}</span>
-                <ChevronDown size={11} style={{ opacity: 0.72 }} />
-              </button>
+              {isWindowsHost && (
+                <button
+                  ref={scaleBtnRef}
+                  type="button"
+                  className={`btn btn-sm zoom-trigger-btn ${showScaleMenu ? 'btn-primary' : ''}`}
+                  disabled={status !== 'connected' || applyingScale}
+                  onClick={toggleScaleMenu}
+                  title={`实时调节 Windows 系统显示缩放（与 Windows 设置 → 显示 → 缩放一致，当前 ${winScalePct > 0 ? `${winScalePct}%` : '检测中'}）`}
+                >
+                  {applyingScale ? <RefreshCw size={12} className="spin" /> : <ZoomIn size={12} />}
+                  <span className="zoom-trigger-label">{scaleLabel}</span>
+                  <ChevronDown size={11} style={{ opacity: 0.72 }} />
+                </button>
+              )}
 
               {hostInfo?.h264_available && WebCodecsH264Decoder.isSupported() && (
                 <button
@@ -1801,94 +1657,50 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         </div>
       )}
 
-      {showZoomMenu && zoomMenuPos && (
+      {showScaleMenu && scaleMenuPos && (
         <div
-          ref={zoomMenuRef}
+          ref={scaleMenuRef}
           className="zoom-popover"
-          style={{ top: zoomMenuPos.top, left: zoomMenuPos.left }}
+          style={{ top: scaleMenuPos.top, left: scaleMenuPos.left }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="zoom-step-bar">
-            <button
-              type="button"
-              className="zoom-step-btn"
-              disabled={!isZoomed}
-              title="缩小 25%"
-              onClick={() => stepZoom(-0.25)}
-            >
-              <Minus size={12} />
-            </button>
-            <span className="zoom-step-readout">{zoomLabel}</span>
-            <button
-              type="button"
-              className="zoom-step-btn"
-              disabled={currentZoomNumeric >= 4.0}
-              title="放大 25%"
-              onClick={() => stepZoom(0.25)}
-            >
-              <Plus size={12} />
-            </button>
+          <div className="zoom-popover-header">
+            <span>Windows 显示缩放</span>
+            {winRecScalePct > 0 && (
+              <span className="zoom-popover-hint">推荐 {winRecScalePct}%</span>
+            )}
           </div>
 
           <div className="zoom-popover-divider" />
 
-          <button
-            type="button"
-            className={`zoom-popover-item ${zoomMode === 'fit' ? 'active' : ''}`}
-            onClick={() => {
-              applyZoom('fit', 1);
-              setShowZoomMenu(false);
-              refocusDesktop();
-            }}
-          >
-            <span>适应窗口</span>
-            <span className="zoom-popover-right">
-              <span className="zoom-popover-hint">Fit</span>
-              {zoomMode === 'fit' && <Check size={12} />}
-            </span>
-          </button>
-
-          {ZOOM_PRESETS.map((z) => {
-            const active = zoomMode === 'custom' && Math.abs(zoomScale - z) < 0.01;
-            return (
-              <button
-                key={z}
-                type="button"
-                className={`zoom-popover-item ${active ? 'active' : ''}`}
-                onClick={() => {
-                  applyZoom('custom', z);
-                  setShowZoomMenu(false);
-                  refocusDesktop();
-                }}
-              >
-                <span>{Math.round(z * 100)}%</span>
-                <span className="zoom-popover-right">
-                  {active && <Check size={12} />}
-                </span>
-              </button>
-            );
-          })}
-
-          <div className="zoom-popover-divider" />
-
-          <button
-            type="button"
-            className={`zoom-popover-item ${zoomMode === 'actual' ? 'active' : ''}`}
-            onClick={() => {
-              applyZoom('actual', 1);
-              setShowZoomMenu(false);
-              refocusDesktop();
-            }}
-          >
-            <span>原始像素 1:1</span>
-            <span className="zoom-popover-right">
-              <span className="zoom-popover-hint">{srcCanvasW}×{srcCanvasH}</span>
-              {zoomMode === 'actual' && <Check size={12} />}
-            </span>
-          </button>
+          {winAvailScales.length > 0 ? (
+            winAvailScales.map((pct) => {
+              const active = pct === winScalePct;
+              const isRec = pct === winRecScalePct;
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  className={`zoom-popover-item ${active ? 'active' : ''}`}
+                  disabled={applyingScale}
+                  onClick={() => handleSelectDisplayScale(pct)}
+                >
+                  <span>{pct}%</span>
+                  <span className="zoom-popover-right">
+                    {isRec && <span className="zoom-popover-hint">推荐</span>}
+                    {active && <Check size={12} />}
+                  </span>
+                </button>
+              );
+            })
+          ) : (
+            <div className="zoom-popover-empty">
+              请先点击工具栏「升级」将 Windows 被控端更新至最新版，即可实时调节系统缩放。
+            </div>
+          )}
 
           <div className="zoom-popover-tip">
-            双指捏合缩放 · 按住 {isMac ? '⌥' : 'Alt'} 拖拽平移
+            实时调整系统 DPI · 画面完整适配不需拖动
           </div>
         </div>
       )}
@@ -1898,57 +1710,55 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         className="desktop-shell"
         style={{ display: tab.activeView === 'desktop' ? 'flex' : 'none' }}
       >
-      <div
-        ref={viewportRef}
-        className={`desktop-viewport ${isZoomed ? 'is-zoomed' : ''} ${dragOverDesktop ? 'drag-over-desktop' : ''}`}
-        tabIndex={0}
-        onKeyDown={handleKeyDown}
-        onKeyUp={handleKeyUp}
-        onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
-        onDragEnter={handleDesktopDragEnter}
-        onDragOver={handleDesktopDragOver}
-        onDragLeave={handleDesktopDragLeave}
-        onDrop={(e) => void handleDesktopDrop(e)}
-      >
-        {/* Invisible Mac Local IME bridge: lets Mac Chinese/Japanese IME commit text directly to Windows/Ubuntu */}
-        <input
-          ref={imeInputRef}
-          type="text"
-          aria-label="Remote IME input bridge"
-          style={{
-            position: 'absolute',
-            left: -9999,
-            top: 0,
-            width: 1,
-            height: 1,
-            opacity: 0,
-            pointerEvents: 'none',
-          }}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={(e) => {
-            composingRef.current = false;
-            const text = e.data || e.currentTarget.value;
-            e.currentTarget.value = '';
-            if (text && status === 'connected' && sessionRef.current) {
-              sessionRef.current.sendInput({ kind: 'text_commit', text });
-            }
-          }}
-          onChange={(e) => {
-            if (!composingRef.current) {
-              e.currentTarget.value = '';
-            }
-          }}
+        <div
+          ref={viewportRef}
+          className={`desktop-viewport ${dragOverDesktop ? 'drag-over-desktop' : ''}`}
+          tabIndex={0}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
-        />
-        <div className={`desktop-stage ${isZoomed ? 'is-zoomed' : ''}`}>
+          onDragEnter={handleDesktopDragEnter}
+          onDragOver={handleDesktopDragOver}
+          onDragLeave={handleDesktopDragLeave}
+          onDrop={(e) => void handleDesktopDrop(e)}
+        >
+          {/* Invisible Mac Local IME bridge: lets Mac Chinese/Japanese IME commit text directly to Windows/Ubuntu */}
+          <input
+            ref={imeInputRef}
+            type="text"
+            aria-label="Remote IME input bridge"
+            style={{
+              position: 'absolute',
+              left: -9999,
+              top: 0,
+              width: 1,
+              height: 1,
+              opacity: 0,
+              pointerEvents: 'none',
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={(e) => {
+              composingRef.current = false;
+              const text = e.data || e.currentTarget.value;
+              e.currentTarget.value = '';
+              if (text && status === 'connected' && sessionRef.current) {
+                sessionRef.current.sendInput({ kind: 'text_commit', text });
+              }
+            }}
+            onChange={(e) => {
+              if (!composingRef.current) {
+                e.currentTarget.value = '';
+              }
+            }}
+            onKeyDown={handleKeyDown}
+            onKeyUp={handleKeyUp}
+            onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
+          />
           <canvas
             ref={canvasRef}
-            className={`desktop-canvas ${isZoomed && altHeld ? (isPanning ? 'panning' : 'pan-ready') : ''}`}
-            style={canvasZoomStyle}
+            className="desktop-canvas"
             onMouseMove={handleMouseMove}
             onMouseDown={handleMouseDown}
             onMouseUp={handleMouseUp}
@@ -1956,27 +1766,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             onContextMenu={(e) => e.preventDefault()}
           />
         </div>
-      </div>
-
-        {isZoomed && status === 'connected' && (
-          <div className="zoom-hud-pill">
-            <span className="zoom-hud-val">{zoomLabel}</span>
-            <span className="zoom-hud-sep" />
-            <span className="zoom-hud-tip">按住 {isMac ? '⌥' : 'Alt'} 拖拽平移</span>
-            <button
-              type="button"
-              className="zoom-hud-reset"
-              title="还原适应窗口"
-              onClick={() => {
-                applyZoom('fit', 1);
-                refocusDesktop();
-              }}
-            >
-              <RotateCcw size={11} />
-              复位
-            </button>
-          </div>
-        )}
 
         {dragOverDesktop && status === 'connected' && (
           <div className="desktop-drop-overlay">

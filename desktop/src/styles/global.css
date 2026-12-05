@@ -942,6 +942,23 @@ select.select-sm {
   font-variant-numeric: tabular-nums;
 }
 
+.zoom-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.zoom-popover-empty {
+  padding: 8px 9px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
 .zoom-popover-divider {
   height: 1px;
   background: rgba(148, 163, 184, 0.12);
