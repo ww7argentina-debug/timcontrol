@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  CheckCircle2,
   Download,
   File,
   Folder,
   FolderPlus,
   HardDrive,
   RefreshCw,
+  ShieldAlert,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { TimControlSession } from '../lib/connection';
 import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
@@ -32,18 +35,45 @@ function formatSize(bytes: number): string {
 }
 
 function formatSpeed(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '计算中...';
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '计算中';
   if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
   if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
+function formatETA(remainingBytes: number, bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 1024 || remainingBytes <= 0) return '计算中...';
+  const secs = Math.max(1, Math.round(remainingBytes / bytesPerSec));
+  if (secs < 60) return `剩余 ${secs}秒`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  if (mins < 60) return `剩余 ${mins}分${String(rem).padStart(2, '0')}秒`;
+  const hrs = Math.floor(mins / 60);
+  return `剩余 ${hrs}小时${mins % 60}分`;
+}
+
+function upsertEntrySorted(list: FileEntry[], nextItem: FileEntry): FileEntry[] {
+  const idx = list.findIndex((it) => it.path.toLowerCase() === nextItem.path.toLowerCase());
+  const next = idx >= 0 ? list.map((it, i) => (i === idx ? nextItem : it)) : [...list, nextItem];
+  next.sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  return next;
+}
+
 interface TransferProgressState {
-  kind: 'uploading' | 'downloading' | 'done';
+  kind: 'uploading' | 'downloading' | 'done' | 'error';
   title: string;
-  meta: string;
+  fileIndex?: number;
+  fileCount?: number;
+  doneBytes: number;
+  totalBytes: number;
+  speed: string;
+  eta: string;
   detail: string;
   pct: number;
+  cancellable?: boolean;
 }
 
 export const FileManager: React.FC<FileManagerProps> = ({
@@ -66,6 +96,9 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const [creatingDir, setCreatingDir] = useState(false);
   const [newDirName, setNewDirName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadAbortRef = useRef(false);
+  const currentPathRef = useRef(currentPath);
+  currentPathRef.current = currentPath;
 
   const downloadsRef = useRef<
     Map<string, { name: string; chunks: Uint8Array[]; bytes: number; startedAt: number }>
@@ -114,7 +147,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
         case 'mkdir':
         case 'delete':
         case 'rename':
-          listDir(currentPath);
+          listDir(currentPathRef.current);
           break;
         case 'download': {
           const tid = resp.transfer_id || '';
@@ -128,10 +161,14 @@ export const FileManager: React.FC<FileManagerProps> = ({
           const total = Math.max(1, resp.total_size || dl.bytes);
           const pct = resp.eof ? 100 : Math.min(99, Math.round((dl.bytes / total) * 100));
           const elapsed = Math.max(0.05, (performance.now() - dl.startedAt) / 1000);
+          const bps = dl.bytes / elapsed;
           setTransfer({
             kind: resp.eof ? 'done' : 'downloading',
-            title: resp.eof ? `下载完成：${dl.name}` : `正在下载文件`,
-            meta: `${formatSize(dl.bytes)} / ${formatSize(resp.total_size || dl.bytes)} · ${formatSpeed(dl.bytes / elapsed)}`,
+            title: resp.eof ? `下载完成` : `正在下载文件`,
+            doneBytes: dl.bytes,
+            totalBytes: resp.total_size || dl.bytes,
+            speed: resp.eof ? `均速 ${formatSpeed(bps)}` : formatSpeed(bps),
+            eta: resp.eof ? `耗时 ${elapsed.toFixed(1)}s` : formatETA(total - dl.bytes, bps),
             detail: dl.name,
             pct,
           });
@@ -151,7 +188,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
       }
     });
     return unsub;
-  }, [registerFileListener, listDir, currentPath]);
+  }, [registerFileListener, listDir]);
 
   useEffect(() => {
     if (active && connected && session && roots.length === 0) {
@@ -163,9 +200,10 @@ export const FileManager: React.FC<FileManagerProps> = ({
     if (!currentPath) return;
     const isWin = remoteOS === 'windows' || currentPath.includes('\\');
     const sep = isWin ? '\\' : '/';
-    const trimmed = currentPath.endsWith(sep) && currentPath.length > (isWin ? 3 : 1)
-      ? currentPath.slice(0, -1)
-      : currentPath;
+    const trimmed =
+      currentPath.endsWith(sep) && currentPath.length > (isWin ? 3 : 1)
+        ? currentPath.slice(0, -1)
+        : currentPath;
     const idx = trimmed.lastIndexOf(sep);
     if (idx < 0) return;
     let parent = trimmed.slice(0, idx);
@@ -187,7 +225,10 @@ export const FileManager: React.FC<FileManagerProps> = ({
     setTransfer({
       kind: 'downloading',
       title: '正在下载文件',
-      meta: `0 B / ${formatSize(entry.size)}`,
+      doneBytes: 0,
+      totalBytes: entry.size,
+      speed: '准备中',
+      eta: '计算中...',
       detail: entry.name,
       pct: 0,
     });
@@ -214,30 +255,43 @@ export const FileManager: React.FC<FileManagerProps> = ({
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
+    const targetDir = currentPath;
     const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
     const startedAt = performance.now();
-    const isWin = remoteOS === 'windows' || currentPath.includes('\\');
+    const isWin = remoteOS === 'windows' || targetDir.includes('\\');
     const useBin = supportsBinaryUpload(agentVersion);
+    uploadAbortRef.current = false;
     let completedBytes = 0;
+    let uploadedCount = 0;
     let lastPaintAt = 0;
     setStatusMsg('');
 
     try {
       for (let i = 0; i < files.length; i++) {
+        if (uploadAbortRef.current) break;
         const file = files[i];
         const tid = `u${Date.now().toString(36)}-${i}`;
         const safeName = sanitizeRemoteFileName(file.name, isWin);
-        const remotePath = joinPath(currentPath, safeName);
+        const remotePath = joinPath(targetDir, safeName);
         const startPct =
           totalBytes > 0
             ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
             : Math.round((i / files.length) * 100);
+        const startElapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        const curSpeedNum = completedBytes > 0 ? completedBytes / startElapsed : 0;
+
         setTransfer({
           kind: 'uploading',
-          title: `正在上传到 ${currentPath}`,
-          meta: `${formatSize(completedBytes)} / ${formatSize(totalBytes)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
+          title: `正在上传到 ${targetDir}`,
+          fileIndex: i + 1,
+          fileCount: files.length,
+          doneBytes: completedBytes,
+          totalBytes,
+          speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
+          eta: curSpeedNum > 0 ? formatETA(totalBytes - completedBytes, curSpeedNum) : '计算中...',
           detail: file.name,
           pct: startPct,
+          cancellable: true,
         });
 
         await streamUploadFile({
@@ -246,7 +300,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
           remotePath,
           transferId: tid,
           useBinary: useBin,
-          shouldAbort: () => false,
+          shouldAbort: () => uploadAbortRef.current,
           sendFileReqTracked: sendUploadReqAndWait,
           registerChunkAck: registerFileChunkAck,
           onBytesConfirmed: (fileDone) => {
@@ -258,33 +312,89 @@ export const FileManager: React.FC<FileManagerProps> = ({
               totalBytes > 0
                 ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
                 : Math.round(((i + 1) / files.length) * 100);
-            const filePct = file.size > 0 ? Math.min(100, Math.round((fileDone / file.size) * 100)) : 100;
             const elapsed = Math.max(0.05, (now - startedAt) / 1000);
+            const bps = overallDone / elapsed;
             setTransfer({
               kind: 'uploading',
-              title: `正在上传到 ${currentPath}`,
-              meta: `${formatSize(overallDone)} / ${formatSize(totalBytes)} · ${formatSpeed(overallDone / elapsed)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
-              detail: files.length > 1 ? `当前：${file.name} (${filePct}%)` : file.name,
+              title: `正在上传到 ${targetDir}`,
+              fileIndex: i + 1,
+              fileCount: files.length,
+              doneBytes: overallDone,
+              totalBytes,
+              speed: formatSpeed(bps),
+              eta: formatETA(totalBytes - overallDone, bps),
+              detail: file.name,
               pct: totalPct,
+              cancellable: true,
             });
           },
         });
+
+        if (uploadAbortRef.current) break;
+
         completedBytes += file.size;
+        uploadedCount += 1;
+
+        // Immediately reveal each finished file in the directory list without waiting for the whole batch!
+        if (currentPathRef.current === targetDir) {
+          const newEntry: FileEntry = {
+            name: safeName,
+            path: remotePath,
+            is_dir: false,
+            size: file.size,
+            mod_time: Math.floor(Date.now() / 1000),
+          };
+          setEntries((prev) => upsertEntrySorted(prev, newEntry));
+        }
+      }
+
+      if (uploadAbortRef.current) {
+        setTransfer({
+          kind: 'error',
+          title: '已取消文件上传',
+          fileIndex: uploadedCount,
+          fileCount: files.length,
+          doneBytes: completedBytes,
+          totalBytes,
+          speed: '已停止',
+          eta: `已完成 ${uploadedCount}/${files.length} 个`,
+          detail: targetDir,
+          pct: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * 100) : 0,
+        });
+        window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 3500);
+        if (currentPathRef.current === targetDir) listDir(targetDir);
+        return;
       }
 
       const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
       setTransfer({
         kind: 'done',
-        title: files.length === 1 ? `上传完成：${files[0].name}` : `全部 ${files.length} 个文件上传完成`,
-        meta: `${formatSize(totalBytes)} · 均速 ${formatSpeed(totalBytes / elapsed)}`,
-        detail: currentPath,
+        title: files.length === 1 ? `上传完成` : `全部 ${files.length} 个文件上传完成`,
+        fileIndex: files.length,
+        fileCount: files.length,
+        doneBytes: totalBytes,
+        totalBytes,
+        speed: `均速 ${formatSpeed(totalBytes / elapsed)}`,
+        eta: `耗时 ${elapsed.toFixed(1)}s`,
+        detail: files.length === 1 ? files[0].name : targetDir,
         pct: 100,
       });
       window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 4000);
-      listDir(currentPath);
+      if (currentPathRef.current === targetDir) {
+        listDir(targetDir);
+      }
     } catch (err) {
-      setTransfer(null);
-      setStatusMsg(`上传失败: ${err instanceof Error ? err.message : String(err)}`);
+      setTransfer({
+        kind: 'error',
+        title: '文件上传失败',
+        doneBytes: completedBytes,
+        totalBytes,
+        speed: '出错',
+        eta: '',
+        detail: err instanceof Error ? err.message : String(err),
+        pct: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * 100) : 0,
+      });
+      window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 6000);
     }
   };
 
@@ -360,7 +470,17 @@ export const FileManager: React.FC<FileManagerProps> = ({
       </div>
 
       {creatingDir && (
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '6px 8px', background: 'var(--bg-panel)', border: '1px solid var(--border-strong)', borderRadius: 8 }}>
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'center',
+            padding: '6px 8px',
+            background: 'var(--bg-panel)',
+            border: '1px solid var(--border-strong)',
+            borderRadius: 8,
+          }}
+        >
           <input
             className="file-path-input"
             autoFocus
@@ -372,34 +492,92 @@ export const FileManager: React.FC<FileManagerProps> = ({
               if (e.key === 'Escape') setCreatingDir(false);
             }}
           />
-          <button className="btn btn-sm btn-primary" onClick={confirmMkdir}>创建</button>
-          <button className="btn btn-sm" onClick={() => setCreatingDir(false)}>取消</button>
+          <button className="btn btn-sm btn-primary" onClick={confirmMkdir}>
+            创建
+          </button>
+          <button className="btn btn-sm" onClick={() => setCreatingDir(false)}>
+            取消
+          </button>
         </div>
       )}
 
       {transfer && (
-        <div className={`file-progress-card ${transfer.kind === 'done' ? 'done' : ''}`}>
-          <div className="drop-toast-head">
-            <span className="drop-toast-title">{transfer.title}</span>
-            <span className={`badge ${transfer.kind === 'done' ? 'badge-green' : 'badge-blue'}`}>
-              总进度 {transfer.pct}%
-            </span>
+        <div className={`file-transfer-card ${transfer.kind}`}>
+          <div className="transfer-card-top">
+            <div className={`transfer-icon-box ${transfer.kind === 'downloading' ? 'uploading' : transfer.kind}`}>
+              {transfer.kind === 'uploading' ? (
+                <Upload size={16} />
+              ) : transfer.kind === 'downloading' ? (
+                <Download size={16} />
+              ) : transfer.kind === 'done' ? (
+                <CheckCircle2 size={17} />
+              ) : (
+                <ShieldAlert size={17} />
+              )}
+            </div>
+
+            <div className="transfer-card-info">
+              <div className="transfer-card-title" title={transfer.title}>
+                {transfer.title}
+              </div>
+              <div className="transfer-card-sub">
+                {typeof transfer.fileIndex === 'number' &&
+                  typeof transfer.fileCount === 'number' &&
+                  transfer.fileCount > 1 && (
+                    <span className="transfer-count-pill">
+                      {transfer.fileIndex} / {transfer.fileCount}
+                    </span>
+                  )}
+                <span className="transfer-filename" title={transfer.detail}>
+                  {transfer.detail || '准备中...'}
+                </span>
+              </div>
+            </div>
+
+            <div className="transfer-card-right">
+              <span className={`transfer-pct ${transfer.kind}`}>{transfer.pct}%</span>
+              {transfer.cancellable && transfer.kind === 'uploading' && (
+                <button
+                  type="button"
+                  className="transfer-cancel-btn"
+                  title="取消本次上传"
+                  onClick={() => {
+                    uploadAbortRef.current = true;
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
           </div>
-          <div className="drop-toast-meta">
-            {transfer.meta}
-            {transfer.detail ? ` · ${transfer.detail}` : ''}
-          </div>
-          <div className="drop-toast-bar">
+
+          <div className="transfer-progress-track">
             <div
-              className={`drop-toast-bar-fill ${transfer.kind === 'done' ? 'done' : ''}`}
-              style={{ width: `${transfer.pct}%` }}
+              className={`transfer-progress-fill ${transfer.kind === 'downloading' ? 'uploading' : transfer.kind}`}
+              style={{ width: `${Math.max(2, transfer.pct)}%` }}
             />
+          </div>
+
+          <div className="transfer-card-stats">
+            <span className="transfer-stat-bytes">
+              {formatSize(transfer.doneBytes)} / {formatSize(transfer.totalBytes)}
+            </span>
+            <span className="transfer-stat-speed">{transfer.speed}</span>
+            <span className="transfer-stat-eta">{transfer.eta}</span>
           </div>
         </div>
       )}
 
       {statusMsg && (
-        <div style={{ fontSize: 12, color: '#60a5fa', padding: '4px 8px', background: 'var(--accent-soft)', borderRadius: 6 }}>
+        <div
+          style={{
+            fontSize: 12,
+            color: '#60a5fa',
+            padding: '4px 8px',
+            background: 'var(--accent-soft)',
+            borderRadius: 6,
+          }}
+        >
           {statusMsg}
         </div>
       )}
@@ -423,9 +601,9 @@ export const FileManager: React.FC<FileManagerProps> = ({
           <thead>
             <tr>
               <th>名称（支持拖拽本地文件到此处直接上传）</th>
-              <th style={{ width: 110 }}>大小</th>
-              <th style={{ width: 160 }}>修改时间</th>
-              <th style={{ width: 130, textAlign: 'right' }}>操作</th>
+              <th style={{ width: 108 }}>大小</th>
+              <th style={{ width: 168 }}>修改时间</th>
+              <th style={{ width: 100, textAlign: 'right' }}>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -451,20 +629,20 @@ export const FileManager: React.FC<FileManagerProps> = ({
                   }}
                   style={{ cursor: 'pointer' }}
                 >
-                  <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <td className="file-name-cell">
+                    <div className="file-name-inner" title={item.name}>
                       {item.is_dir ? (
-                        <Folder size={15} color="#fbbf24" />
+                        <Folder size={15} color="#fbbf24" style={{ flexShrink: 0 }} />
                       ) : (
-                        <File size={15} color="#94a3b8" />
+                        <File size={15} color="#94a3b8" style={{ flexShrink: 0 }} />
                       )}
-                      <span>{item.name}</span>
+                      <span className="file-name-text">{item.name}</span>
                     </div>
                   </td>
-                  <td style={{ color: 'var(--text-secondary)' }}>
+                  <td className="file-num-cell" style={{ color: 'var(--text-secondary)' }}>
                     {item.is_dir ? '文件夹' : formatSize(item.size)}
                   </td>
-                  <td style={{ color: 'var(--text-muted)' }}>
+                  <td className="file-num-cell" style={{ color: 'var(--text-muted)' }}>
                     {item.mod_time ? new Date(item.mod_time * 1000).toLocaleString() : '-'}
                   </td>
                   <td style={{ textAlign: 'right' }}>

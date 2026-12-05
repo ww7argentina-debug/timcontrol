@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	Version           = "0.5.8"
+	Version           = "0.5.9"
 	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890

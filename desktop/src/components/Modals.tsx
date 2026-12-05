@@ -426,6 +426,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm"
+                      style={{ width: 88, justifyContent: 'center' }}
                       onClick={() => void handleCheckUpdate()}
                       disabled={checking || installing}
                     >

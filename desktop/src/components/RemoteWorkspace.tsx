@@ -1452,21 +1452,32 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           {transport && (
             <button
               type="button"
-              className={`badge badge-btn ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
+              className={`badge badge-btn badge-net-pill ${tab.activeView === 'desktop' ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
               disabled={status !== 'connected' || probingPing}
               onClick={() => void handlePingNow()}
               title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : '海外 VPS 加密中继'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
             >
               {probingPing ? (
-                <RefreshCw size={11} className="spin" />
+                <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />
               ) : transport === 'LAN' ? (
-                <Wifi size={11} />
+                <Wifi size={11} style={{ flexShrink: 0 }} />
               ) : (
-                <Globe size={11} />
+                <Globe size={11} style={{ flexShrink: 0 }} />
               )}
-              {transportShort}
-              {probingPing ? ' 测速中' : latency !== null ? ` ${latency}ms` : ''}
-              {!probingPing && tab.activeView === 'desktop' && status === 'connected' ? ` · ${fpsCount}fps` : ''}
+              <span className="net-pill-kind">{transportShort}</span>
+              {probingPing ? (
+                <span className="net-pill-probing">测速中...</span>
+              ) : (
+                <>
+                  <span className="net-pill-rtt">{latency !== null ? `${latency}ms` : '--ms'}</span>
+                  {tab.activeView === 'desktop' && (
+                    <>
+                      <span className="net-pill-sep">·</span>
+                      <span className="net-pill-fps">{status === 'connected' ? `${fpsCount}fps` : '--fps'}</span>
+                    </>
+                  )}
+                </>
+              )}
             </button>
           )}
 
@@ -1510,7 +1521,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               )}
 
               <select
-                className="select-sm no-drag"
+                className="select-sm toolbar-select-quality no-drag"
                 value={preset}
                 onChange={(e) => {
                   userPickedPresetRef.current = true;
@@ -1544,7 +1555,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
               {hostInfo?.h264_available && WebCodecsH264Decoder.isSupported() && (
                 <button
-                  className={`btn btn-sm ${preferH264 ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm toolbar-btn-codec ${preferH264 ? 'btn-primary' : ''}`}
                   title={`切换视频编码：H.264 硬解 (${hostInfo.h264_encoder}) vs 脏矩形分块高清`}
                   onClick={() => {
                     setPreferH264((v) => !v);
@@ -1556,7 +1567,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               )}
 
               <button
-                className={`btn btn-sm ${keymapMode === 'cmd-to-ctrl' ? 'btn-primary' : ''}`}
+                className={`btn btn-sm toolbar-btn-keymap ${keymapMode === 'cmd-to-ctrl' ? 'btn-primary' : ''}`}
                 title="切换 Mac Command 键映射到 Ctrl（复制粘贴更顺手）还是 Win/Super"
                 onClick={() => {
                   const next = keymapMode === 'cmd-to-ctrl' ? 'raw' : 'cmd-to-ctrl';
@@ -1633,7 +1644,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           )}
 
           <button
-            className={`btn btn-sm btn-with-dot ${agentNeedsUpgrade && !upgradingAgent ? 'has-update' : ''}`}
+            className={`btn btn-sm btn-with-dot toolbar-btn-upgrade ${agentNeedsUpgrade && !upgradingAgent ? 'has-update' : ''}`}
             title={
               agentNeedsUpgrade
                 ? `被控端 v${currentAgentVer} 落后于 v${agentCompareRef}，点击一键远程升级`
