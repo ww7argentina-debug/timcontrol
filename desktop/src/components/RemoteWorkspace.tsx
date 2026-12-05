@@ -112,8 +112,8 @@ const PRESETS: Record<
   QualityPreset,
   { label: string; quality: number; max_fps: number; maxWidth: number; bitrate_kbps: number }
 > = {
-  'lan-fast': { label: '极速 2K', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
   'lan-4k': { label: '原生 4K', quality: 82, max_fps: 60, maxWidth: 0, bitrate_kbps: 10000 },
+  'lan-fast': { label: '极速 2K', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
   smooth: { label: '流畅 1080p', quality: 66, max_fps: 60, maxWidth: 1920, bitrate_kbps: 3500 },
   travel: { label: '省流中转', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
 };
@@ -146,7 +146,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [rawLatency, setRawLatency] = useState<number | null>(null);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [displayIdx, setDisplayIdx] = useState(0);
-  const [preset, setPreset] = useState<QualityPreset>('lan-fast');
+  const [preset, setPreset] = useState<QualityPreset>('lan-4k');
   const [preferH264, setPreferH264] = useState(true);
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const [domFullscreen, setDomFullscreen] = useState(false);
@@ -403,9 +403,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             setTransport(tr);
             setActiveRelayName(tr === 'Relay' ? relayName || tab.preferredRelayName || '' : '');
             setActiveRelayUrl(tr === 'Relay' ? relayUrl || tab.preferredRelayUrl || '' : '');
-            // Respect the user's manual quality choice (e.g. Native 4K) — never overwrite it on reconnect/maximize!
+            // Respect the user's manual quality choice — never overwrite it on reconnect/maximize!
             if (st === 'connected' && !userPickedPresetRef.current) {
-              setPreset(tr === 'Relay' ? 'travel' : 'lan-fast');
+              setPreset(tr === 'LAN' ? 'lan-4k' : tr === 'Relay' ? 'travel' : 'lan-fast');
             }
           }
         },
