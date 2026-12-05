@@ -1768,16 +1768,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         </div>
 
         {dragOverDesktop && status === 'connected' && (
-          <div className="desktop-drop-overlay">
-            <div className="desktop-drop-card">
-              <div className="desktop-drop-icon">
-                <Upload size={26} />
-              </div>
-              <div className="desktop-drop-title">松手即可加密复制到远程电脑</div>
-              <div className="desktop-drop-sub">
-                拖到已打开的文件夹窗口将直传进该文件夹，拖到空白处则保存到桌面
-              </div>
-            </div>
+          <div className="desktop-drop-banner">
+            <Upload size={14} color="#60a5fa" />
+            <span>松手即可加密复制 · 拖进打开的文件夹窗口直传该目录，空白处存桌面</span>
           </div>
         )}
 
