@@ -34,6 +34,7 @@ interface SidebarProps {
   hasRelay: boolean;
   relayConnected: boolean;
   relayStatusText: string;
+  relayStatusTooltip?: string;
   scanningLan: boolean;
   scanHint?: string;
   onCollapse: () => void;
@@ -60,6 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   hasRelay,
   relayConnected,
   relayStatusText,
+  relayStatusTooltip,
   scanningLan,
   scanHint,
   onCollapse,
@@ -189,7 +191,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
       <div className="relay-banner">
-        <div className="relay-status" title={relayStatusText}>
+        <div className="relay-status" title={relayStatusTooltip || relayStatusText}>
           <span className={`dot ${relayConnected ? 'online' : 'warn'}`} />
           <span>{relayStatusText}</span>
         </div>
@@ -199,13 +201,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className="sidebar-actions">
-        <button className="btn" style={{ flex: 1 }} onClick={onScanLan} disabled={scanningLan}>
+        <button
+          className="btn"
+          style={{ flex: 1, justifyContent: 'center', padding: '6px 8px' }}
+          onClick={onScanLan}
+          disabled={scanningLan}
+        >
           <Radio size={13} />
           {scanningLan ? '扫描中...' : '扫描局域网'}
         </button>
-        <button className="btn btn-primary" onClick={onOpenAddManual}>
+        <button
+          className="btn btn-primary"
+          style={{ flex: 1, justifyContent: 'center', padding: '6px 8px' }}
+          title="手动添加局域网或固定 IP 直连主机（外网 VPS 请通过上方「中转 VPS」自动接入）"
+          onClick={onOpenAddManual}
+        >
           <Plus size={13} />
-          添加主机
+          局域网主机
         </button>
       </div>
 
@@ -232,7 +244,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <RefreshCw size={22} style={{ marginBottom: 8, opacity: 0.5 }} />
             <div>暂未发现设备</div>
             <div style={{ fontSize: 11, marginTop: 4 }}>
-              点击「扫描局域网」或配置海外 VPS 中继，即可自动列出家里和云端设备。
+              点击「扫描局域网」或配置中转 VPS，即可自动列出家里和云端设备。
             </div>
           </div>
         ) : (
@@ -483,7 +495,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                 >
                   <Globe size={13} />
-                  <span>强制走海外 VPS 中继</span>
+                  <span>强制走中转 VPS</span>
                 </button>
               )}
 

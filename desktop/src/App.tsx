@@ -77,7 +77,7 @@ export const App: React.FC = () => {
   const [relayDevices, setRelayDevices] = useState<DeviceInfo[]>([]);
   const [lanDevices, setLanDevices] = useState<DeviceInfo[]>([]);
   const [relayConnected, setRelayConnected] = useState(false);
-  const [relayStatusText, setRelayStatusText] = useState('未配置 VPS 中继');
+  const [relayStatusText, setRelayStatusText] = useState('未配置中转 VPS');
   const [relayStatusById, setRelayStatusById] = useState<Record<string, RelayNodeStatus>>({});
   const [scanningLan, setScanningLan] = useState(false);
   const [scanHint, setScanHint] = useState('');
@@ -216,6 +216,19 @@ export const App: React.FC = () => {
   };
 
   const enabledRelays = useMemo(() => getEnabledRelays(settings), [settings]);
+  const relayStatusTooltip = useMemo(() => {
+    if (enabledRelays.length === 0) {
+      return '尚未配置中转 VPS，点击右侧「配置」添加';
+    }
+    return enabledRelays
+      .map((r, idx) => {
+        const st = relayStatusById[r.id];
+        const name = r.name.trim() || `中转 #${idx + 1}`;
+        const label = st ? (st.connected ? '在线' : '重连中') : '连接中';
+        return `${name}：${label}`;
+      })
+      .join(' ｜ ');
+  }, [enabledRelays, relayStatusById]);
   const enabledRelaysKey = useMemo(
     () => JSON.stringify(enabledRelays.map((r) => [r.id, r.name, r.url, r.secret])),
     [enabledRelays]
@@ -473,6 +486,7 @@ export const App: React.FC = () => {
         hasRelay={enabledRelays.length > 0}
         relayConnected={relayConnected}
         relayStatusText={relayStatusText}
+        relayStatusTooltip={relayStatusTooltip}
         scanningLan={scanningLan}
         scanHint={scanHint}
         onCollapse={() => setSidebarHidden(true)}
@@ -578,11 +592,11 @@ export const App: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', gap: 10 }}>
-              <button className="btn btn-primary" onClick={() => setSettingsModalTab('security')}>
-                配置 VPS 中继与密钥
+              <button className="btn btn-primary" onClick={() => setSettingsModalTab('relay')}>
+                配置中转 VPS 与密钥
               </button>
               <button className="btn" onClick={() => setShowAddManual(true)}>
-                添加直连测试主机
+                添加局域网主机
               </button>
             </div>
           </div>

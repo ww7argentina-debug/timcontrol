@@ -145,7 +145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.18');
+  const [appVersion, setAppVersion] = useState('0.6.19');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -381,8 +381,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       subtitle: '管理默认端到端加密访问密钥与 Mac 远程键位映射习惯',
     },
     relay: {
-      title: '海外 VPS 中继',
-      subtitle: '可选配置：外出跨网时自动穿透中继，在家仍保持局域网零延迟直连',
+      title: '中转 VPS 管理',
+      subtitle: '配置 1 台或多台公网中转 VPS：外出跨网自动穿透与容灾，在家仍优先局域网直连',
     },
     update: {
       title: '软件更新',
@@ -424,11 +424,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span className="settings-nav-icon purple">
                   <Globe size={13} />
                 </span>
-                <span className="settings-nav-label">VPS 中继</span>
+                <span className="settings-nav-label">中转 VPS</span>
                 {enabledRelayCount > 0 && (
                   <span
                     className="settings-nav-count"
-                    title={`已启用 ${enabledRelayCount} 台中继服务器`}
+                    title={`已启用 ${enabledRelayCount} 台中转 VPS`}
                   >
                     {enabledRelayCount}
                   </span>
@@ -598,7 +598,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="relay-list-toolbar">
                   <span className="relay-list-caption">
-                    中继服务器列表（按优先级从上到下自动故障切换）
+                    中转 VPS 列表（点击展开详情 · 按优先级自动容灾）
                   </span>
                   <button
                     type="button"
@@ -606,7 +606,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClick={addRelayEntry}
                   >
                     <Plus size={13} />
-                    添加中继
+                    添加节点
                   </button>
                 </div>
 
@@ -1033,14 +1033,14 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ existingGroups, 
             <span className="settings-nav-icon blue">
               <Plus size={14} />
             </span>
-            <span>手动添加直连主机</span>
+            <span>手动添加局域网主机</span>
           </div>
           <button className="btn btn-icon" onClick={onClose} title="关闭" aria-label="关闭">
             <X size={14} />
           </button>
         </div>
         <div className="settings-pane-sub" style={{ marginBottom: 16 }}>
-          通过固定局域网 IP、IPv6 或域名直接连接已安装被控端的设备
+          用于手动录入局域网内或跨子网固定 IP 直连主机（外网 VPS 请在侧边栏上方「中转 VPS → 配置」自动接入）
         </div>
 
         <div className="settings-group-card" style={{ marginBottom: 12 }}>

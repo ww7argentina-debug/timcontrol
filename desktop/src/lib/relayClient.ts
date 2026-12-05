@@ -168,7 +168,7 @@ export class MultiRelayPool {
 
     if (this.entries.length === 0) {
       this.onDevices([]);
-      this.onStatus(false, '未配置 VPS 中继', {});
+      this.onStatus(false, '未配置中转 VPS', {});
       return;
     }
 
@@ -226,17 +226,12 @@ export class MultiRelayPool {
       if (st.connected) onlineCount += 1;
     }
 
-    let summary = '未配置 VPS 中继';
-    if (total === 1) {
-      const only = byId[this.entries[0].id];
-      summary = only?.text || '正在连接 VPS 中继...';
-    } else if (total > 1) {
-      if (onlineCount === total) {
-        summary = `VPS 中继在线 ${onlineCount}/${total}`;
-      } else if (onlineCount > 0) {
-        summary = `中继在线 ${onlineCount}/${total}`;
+    let summary = '未配置中转 VPS';
+    if (total >= 1) {
+      if (onlineCount > 0) {
+        summary = `中转 VPS 在线 ${onlineCount}/${total}`;
       } else {
-        summary = `VPS 中继重连中 0/${total}`;
+        summary = `中转 VPS 离线 0/${total}`;
       }
     }
     this.onStatus(onlineCount > 0, summary, byId);
