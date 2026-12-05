@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Eye,
   EyeOff,
@@ -109,9 +110,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.16');
+  const [appVersion, setAppVersion] = useState('0.6.17');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
+  const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
   const [copiedRelayCmdId, setCopiedRelayCmdId] = useState<string | null>(null);
   const [copiedAccess, setCopiedAccess] = useState(false);
   const [syncingRelays, setSyncingRelays] = useState(false);
@@ -143,14 +145,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const addRelayEntry = () => {
     const nextIdx = formRelays.length + 1;
+    const id = `relay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const entry: RelayEntry = {
-      id: `relay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id,
       name: nextIdx === 1 ? '主中继 VPS' : `备用中继 #${nextIdx}`,
       url: '',
       secret: '',
       enabled: true,
     };
     setForm((prev) => ({ ...prev, relays: [...(prev.relays || []), entry] }));
+    setExpandedRelayIds((prev) => ({ ...prev, [id]: true }));
+  };
+
+  const toggleRelayExpanded = (id: string) => {
+    setExpandedRelayIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const updateRelayEntry = (id: string, patch: Partial<RelayEntry>) => {
@@ -590,25 +598,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       const liveStatus = relayStatusById[entry.id];
                       const showSec = Boolean(shownRelaySecs[entry.id]);
                       const hasUrl = Boolean(entry.url.trim());
+                      const missingSec = entry.enabled && hasUrl && !entry.secret.trim();
+                      const isExpanded = Boolean(expandedRelayIds[entry.id]);
+                      const displayHost = entry.url.trim().replace(/^wss?:\/\//i, '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
                       return (
                         <div
                           key={entry.id}
-                          className={`settings-group-card relay-entry-card ${!entry.enabled ? 'is-disabled' : ''}`}
+                          className={`settings-group-card relay-entry-card ${isExpanded ? 'is-expanded' : 'is-collapsed'} ${!entry.enabled ? 'is-disabled' : ''}`}
                         >
-                          <div className="relay-entry-head">
-                            <div className="relay-entry-head-left">
+                          <div
+                            className="relay-entry-row"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => toggleRelayExpanded(entry.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                toggleRelayExpanded(entry.id);
+                              }
+                            }}
+                            title={isExpanded ? '点击收起详情' : '点击展开编辑地址、密钥与部署命令'}
+                          >
+                            <div className="relay-entry-row-left">
+                              <span className="relay-chevron">
+                                {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              </span>
                               <span className={`relay-priority-tag ${idx === 0 ? 'primary' : ''}`}>
                                 #{idx + 1} {idx === 0 ? '主' : '备'}
                               </span>
-                              <input
-                                className="relay-name-input"
-                                placeholder={`中继节点 #${idx + 1}`}
-                                value={entry.name}
-                                onChange={(e) => updateRelayEntry(entry.id, { name: e.target.value })}
-                              />
+                              <div className="relay-summary-text">
+                                <span className="relay-summary-name">{entry.name.trim() || `中继 #${idx + 1}`}</span>
+                                <span className="relay-summary-url">
+                                  {displayHost || '未填写地址'}
+                                </span>
+                              </div>
                             </div>
-                            <div className="relay-entry-head-actions">
-                              {entry.enabled && hasUrl && liveStatus ? (
+                            <div
+                              className="relay-entry-head-actions"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {missingSec ? (
+                                <span className="relay-live-pill warn" title="尚未填写中继密钥，点击展开填写或自动生成">
+                                  <span className="dot warn" />
+                                  <span>缺密钥</span>
+                                </span>
+                              ) : entry.enabled && hasUrl && liveStatus ? (
                                 <span
                                   className={`relay-live-pill ${liveStatus.connected ? 'online' : 'warn'}`}
                                   title={liveStatus.text}
@@ -653,86 +687,99 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                           </div>
 
-                          <div className="relay-entry-fields">
-                            <div className="field" style={{ marginBottom: 10 }}>
-                              <label>中继地址 (Relay URL)</label>
-                              <input
-                                className="glass-input"
-                                style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
-                                placeholder="例如 wss://relay.yourdomain.com 或 ws://1.2.3.4:17880"
-                                value={entry.url}
-                                onChange={(e) => updateRelayEntry(entry.id, { url: e.target.value })}
-                              />
-                            </div>
+                          {isExpanded && (
+                            <div className="relay-entry-details">
+                              <div className="relay-detail-grid">
+                                <div className="field" style={{ marginBottom: 10 }}>
+                                  <label>节点备注名称</label>
+                                  <input
+                                    className="glass-input"
+                                    placeholder={`中继节点 #${idx + 1}`}
+                                    value={entry.name}
+                                    onChange={(e) => updateRelayEntry(entry.id, { name: e.target.value })}
+                                  />
+                                </div>
+                                <div className="field" style={{ marginBottom: 10 }}>
+                                  <label>中继地址 (Relay URL)</label>
+                                  <input
+                                    className="glass-input"
+                                    style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                                    placeholder="例如 wss://relay.yourdomain.com"
+                                    value={entry.url}
+                                    onChange={(e) => updateRelayEntry(entry.id, { url: e.target.value })}
+                                  />
+                                </div>
+                              </div>
 
-                            <div className="field" style={{ marginBottom: 0 }}>
-                              <label>中继密钥 (Relay Secret)</label>
-                              <div className="secret-input-row">
-                                <input
-                                  className="glass-input"
-                                  style={{
-                                    flex: 1,
-                                    fontFamily: showSec
-                                      ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-                                      : undefined,
-                                  }}
-                                  type={showSec ? 'text' : 'password'}
-                                  placeholder="与该 VPS timcontrol-relay.json 中的 relay_secret 一致"
-                                  value={entry.secret}
-                                  onChange={(e) => updateRelayEntry(entry.id, { secret: e.target.value })}
-                                />
+                              <div className="field" style={{ marginBottom: 0 }}>
+                                <label>中继密钥 (Relay Secret)</label>
+                                <div className="secret-input-row">
+                                  <input
+                                    className="glass-input"
+                                    style={{
+                                      flex: 1,
+                                      fontFamily: showSec
+                                        ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+                                        : undefined,
+                                    }}
+                                    type={showSec ? 'text' : 'password'}
+                                    placeholder="与该 VPS timcontrol-relay.json 中的 relay_secret 一致"
+                                    value={entry.secret}
+                                    onChange={(e) => updateRelayEntry(entry.id, { secret: e.target.value })}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm relay-gen-btn"
+                                    onClick={() => handleGenerateRelaySecret(entry.id)}
+                                    title="随机生成 32 位高强度中继密钥"
+                                  >
+                                    <Sparkles size={12} color="#60a5fa" />
+                                    随机
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm relay-eye-btn"
+                                    onClick={() =>
+                                      setShownRelaySecs((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                                    }
+                                    title={showSec ? '隐藏' : '显示'}
+                                  >
+                                    {showSec ? <EyeOff size={13} /> : <Eye size={13} />}
+                                    {showSec ? '隐藏' : '显示'}
+                                  </button>
+                                </div>
+                                {missingSec && (
+                                  <div className="field-hint" style={{ color: '#fbbf24', marginTop: 5 }}>
+                                    ⚠ 尚未填写中继密钥（可点右侧「随机」生成，或点下方复制部署命令自动生成）
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="relay-deploy-bar">
+                                <span className="relay-deploy-hint">
+                                  新 VPS 一键安装（中继 + 无桌面被控端 + 自动原生 TLS）
+                                </span>
                                 <button
                                   type="button"
-                                  className="btn btn-sm relay-gen-btn"
-                                  onClick={() => handleGenerateRelaySecret(entry.id)}
-                                  title="随机生成 32 位高强度中继密钥"
+                                  className={`btn btn-sm relay-deploy-btn ${copiedRelayCmdId === entry.id ? 'copied' : ''}`}
+                                  onClick={() => void handleCopyRelayDeployCmd(entry)}
+                                  title="复制适配此节点域名与密钥的一键部署命令，粘贴到新 Ubuntu VPS 的 root 终端执行即可"
                                 >
-                                  <Sparkles size={12} color="#60a5fa" />
-                                  随机
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm relay-eye-btn"
-                                  onClick={() =>
-                                    setShownRelaySecs((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
-                                  }
-                                  title={showSec ? '隐藏' : '显示'}
-                                >
-                                  {showSec ? <EyeOff size={13} /> : <Eye size={13} />}
-                                  {showSec ? '隐藏' : '显示'}
+                                  {copiedRelayCmdId === entry.id ? (
+                                    <>
+                                      <Check size={12} color="#34d399" />
+                                      已复制命令
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Terminal size={12} />
+                                      复制部署命令
+                                    </>
+                                  )}
                                 </button>
                               </div>
-                              {entry.enabled && hasUrl && !entry.secret.trim() && (
-                                <div className="field-hint" style={{ color: '#fbbf24', marginTop: 5 }}>
-                                  ⚠ 尚未填写中继密钥（可点右侧「随机」生成，或直接点下方复制部署命令自动生成）
-                                </div>
-                              )}
                             </div>
-
-                            <div className="relay-deploy-bar">
-                              <span className="relay-deploy-hint">
-                                新 VPS 一键安装（含中继 + 无桌面被控端 + 自动匹配 TLS 证书）
-                              </span>
-                              <button
-                                type="button"
-                                className={`btn btn-sm relay-deploy-btn ${copiedRelayCmdId === entry.id ? 'copied' : ''}`}
-                                onClick={() => void handleCopyRelayDeployCmd(entry)}
-                                title="复制适配此节点域名与密钥的一键部署命令，粘贴到新 Ubuntu VPS 的 root 终端执行即可"
-                              >
-                                {copiedRelayCmdId === entry.id ? (
-                                  <>
-                                    <Check size={12} color="#34d399" />
-                                    已复制命令
-                                  </>
-                                ) : (
-                                  <>
-                                    <Terminal size={12} />
-                                    复制部署命令
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          </div>
+                          )}
                         </div>
                       );
                     })}
