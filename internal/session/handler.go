@@ -532,11 +532,15 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 		var msg protocol.TermCloseMsg
 		if json.Unmarshal(payload, &msg) == nil && msg.ID != "" {
 			h.termMu.Lock()
-			if t := h.terminals[msg.ID]; t != nil {
-				_ = t.Close()
+			t := h.terminals[msg.ID]
+			if t != nil {
 				delete(h.terminals, msg.ID)
 			}
 			h.termMu.Unlock()
+			if t != nil {
+				// Close asynchronously so terminating a busy child shell never stalls readLoop
+				go func(sess terminal.Session) { _ = sess.Close() }(t)
+			}
 		}
 
 	case protocol.MsgFileReq:
@@ -739,21 +743,27 @@ func (h *Handler) openTerminal(req protocol.TermOpenMsg) {
 		return
 	}
 	h.termMu.Lock()
-	if old := h.terminals[req.ID]; old != nil {
-		_ = old.Close()
-	}
+	old := h.terminals[req.ID]
 	h.terminals[req.ID] = t
 	h.termMu.Unlock()
+	if old != nil {
+		go func(sess terminal.Session) { _ = sess.Close() }(old)
+	}
 
 	go func() {
 		defer func() {
+			wasActive := false
 			h.termMu.Lock()
 			if cur := h.terminals[req.ID]; cur == t {
 				delete(h.terminals, req.ID)
+				wasActive = true
 			}
 			h.termMu.Unlock()
 			_ = t.Close()
-			_ = h.sendJSON(protocol.MsgTermClose, protocol.TermCloseMsg{ID: req.ID, Reason: "shell exited"})
+			// Only notify client when shell exited naturally — never emit a stale close event after explicit close/restart!
+			if wasActive {
+				_ = h.sendJSON(protocol.MsgTermClose, protocol.TermCloseMsg{ID: req.ID, Reason: "shell exited"})
+			}
 		}()
 
 		buf := make([]byte, 8192)

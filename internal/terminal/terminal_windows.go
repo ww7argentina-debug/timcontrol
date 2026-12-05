@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"sync"
 
 	"github.com/UserExistsError/conpty"
@@ -64,8 +65,9 @@ func Start(shell string, cols, rows int) (Session, error) {
 	if rows <= 0 {
 		rows = 30
 	}
-	cmdLine := shell
-	if cmdLine == "" {
+	cmdLine := strings.TrimSpace(shell)
+	switch strings.ToLower(cmdLine) {
+	case "", "powershell", "pwsh":
 		if _, err := exec.LookPath("pwsh.exe"); err == nil {
 			cmdLine = "pwsh.exe -NoLogo"
 		} else if _, err := exec.LookPath("powershell.exe"); err == nil {
@@ -73,6 +75,8 @@ func Start(shell string, cols, rows int) (Session, error) {
 		} else {
 			cmdLine = "cmd.exe"
 		}
+	case "cmd", "cmd.exe":
+		cmdLine = "cmd.exe"
 	}
 
 	if conpty.IsConPtyAvailable() {

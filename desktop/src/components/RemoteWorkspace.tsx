@@ -1917,6 +1917,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         connected={status === 'connected'}
         active={tab.activeView === 'terminal'}
         termId={`term-${tab.tabId}`}
+        remoteOS={(hostInfo?.os || tab.device.os || 'windows').toLowerCase()}
         registerListener={registerTermData}
         registerCloseListener={registerTermClose}
       />

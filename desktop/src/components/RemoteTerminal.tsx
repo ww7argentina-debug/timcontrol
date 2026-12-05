@@ -6,9 +6,12 @@ import {
   CheckSquare,
   ClipboardPaste,
   Copy,
+  Plus,
   RotateCw,
   Scissors,
+  Terminal as TerminalIcon,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { TimControlSession } from '../lib/connection';
@@ -19,8 +22,21 @@ interface RemoteTerminalProps {
   connected: boolean;
   active: boolean;
   termId: string;
+  remoteOS?: string;
   registerListener: (fn: (id: string, dataB64: string) => void) => () => void;
   registerCloseListener: (fn: (id: string, reason: string) => void) => () => void;
+}
+
+type PaneStatus = 'idle' | 'running' | 'exited' | 'disconnected';
+
+interface TermPane {
+  key: string;
+  backendId: string;
+  title: string;
+  shell: string;
+  status: PaneStatus;
+  exitReason?: string;
+  restartCount: number;
 }
 
 interface ContextMenuState {
@@ -66,107 +82,46 @@ async function writeClipboardText(text: string): Promise<void> {
   }
 }
 
-export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
-  session,
+interface TerminalInstanceProps {
+  pane: TermPane;
+  visible: boolean;
+  connected: boolean;
+  session: TimControlSession | null;
+  isMac: boolean;
+  registerListener: (fn: (id: string, dataB64: string) => void) => () => void;
+  onRequestRestart: (paneKey: string) => void;
+  onRequestClose: (paneKey: string) => void;
+  onOpenContextMenu: (e: React.MouseEvent<HTMLDivElement>, term: Terminal | null) => void;
+  onRegisterTermHandle: (paneKey: string, term: Terminal | null) => void;
+  onMarkRunning: (paneKey: string, backendId: string) => void;
+}
+
+const TerminalInstance: React.FC<TerminalInstanceProps> = ({
+  pane,
+  visible,
   connected,
-  active,
-  termId,
+  session,
+  isMac,
   registerListener,
-  registerCloseListener,
+  onRequestRestart,
+  onRequestClose,
+  onOpenContextMenu,
+  onRegisterTermHandle,
+  onMarkRunning,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
-  const openedRef = useRef(false);
+  const openedBackendIdRef = useRef<string>('');
   const encoderRef = useRef(new TextEncoder());
   const decoderRef = useRef(new TextDecoder());
+
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const paneRef = useRef(pane);
+  paneRef.current = pane;
 
-  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
-  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
-
-  const sendRawText = useCallback(
-    (raw: string) => {
-      const s = sessionRef.current;
-      if (!s || !raw) return;
-      s.sendTermData(termId, bytesToBase64(encoderRef.current.encode(raw)));
-    },
-    [termId]
-  );
-
-  const handleCopy = useCallback(async () => {
-    const term = termRef.current;
-    if (!term) return;
-    const sel = term.getSelection();
-    if (sel) {
-      await writeClipboardText(sel);
-      term.clearSelection();
-    }
-    setCtxMenu(null);
-    term.focus();
-  }, []);
-
-  const handleCut = useCallback(async () => {
-    const term = termRef.current;
-    if (!term) return;
-    const sel = term.getSelection();
-    if (sel) {
-      await writeClipboardText(sel);
-      term.clearSelection();
-      // Send Ctrl+U (\x15) to clear current input line on both Bash & PowerShell PSReadLine (no-op on empty prompt)
-      sendRawText('\x15');
-    }
-    setCtxMenu(null);
-    term.focus();
-  }, [sendRawText]);
-
-  const handlePaste = useCallback(async () => {
-    const term = termRef.current;
-    setCtxMenu(null);
-    if (!term) return;
-    const text = await readClipboardText();
-    if (text) {
-      term.paste(text);
-    }
-    term.focus();
-  }, []);
-
-  const handleSelectAll = useCallback(() => {
-    const term = termRef.current;
-    setCtxMenu(null);
-    if (!term) return;
-    term.selectAll();
-    term.focus();
-  }, []);
-
-  const handleSendInterrupt = useCallback(() => {
-    setCtxMenu(null);
-    sendRawText('\x03');
-    termRef.current?.focus();
-  }, [sendRawText]);
-
-  const handleClear = useCallback(() => {
-    const term = termRef.current;
-    setCtxMenu(null);
-    if (!term) return;
-    term.clear();
-    term.focus();
-  }, []);
-
-  const handleRestart = useCallback(() => {
-    const s = sessionRef.current;
-    const term = termRef.current;
-    setCtxMenu(null);
-    if (!s || !term) return;
-    s.closeTerminal(termId);
-    openedRef.current = true;
-    term.clear();
-    s.openTerminal(termId, term.cols || 100, term.rows || 30);
-    term.focus();
-  }, [termId]);
-
+  // Mount xterm once per terminal tab so switching tabs preserves scrollback & live output
   useEffect(() => {
     if (!containerRef.current) return;
     const term = new Terminal({
@@ -184,26 +139,44 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(containerRef.current);
-    fit.fit();
+    try {
+      fit.fit();
+    } catch {
+      // ignore initial hidden fit
+    }
 
     termRef.current = term;
     fitRef.current = fit;
+    onRegisterTermHandle(pane.key, term);
 
-    // Support native Mac Cmd+C/V/X/A/K and Windows Ctrl+Shift+C/V inside xterm
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== 'keydown') return true;
       const key = ev.key.toLowerCase();
       if (isMac && ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         if (key === 'c' && term.hasSelection()) {
-          void handleCopy();
+          const sel = term.getSelection();
+          if (sel) {
+            void writeClipboardText(sel);
+            term.clearSelection();
+          }
           return false;
         }
         if (key === 'x' && term.hasSelection()) {
-          void handleCut();
+          const sel = term.getSelection();
+          if (sel) {
+            void writeClipboardText(sel);
+            term.clearSelection();
+            const s = sessionRef.current;
+            if (s && paneRef.current.status === 'running') {
+              s.sendTermData(paneRef.current.backendId, bytesToBase64(encoderRef.current.encode('\x15')));
+            }
+          }
           return false;
         }
         if (key === 'v') {
-          void handlePaste();
+          void readClipboardText().then((txt) => {
+            if (txt) term.paste(txt);
+          });
           return false;
         }
         if (key === 'a') {
@@ -217,15 +190,29 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
       }
       if (!isMac && ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey) {
         if (key === 'c' && term.hasSelection()) {
-          void handleCopy();
+          const sel = term.getSelection();
+          if (sel) {
+            void writeClipboardText(sel);
+            term.clearSelection();
+          }
           return false;
         }
         if (key === 'x' && term.hasSelection()) {
-          void handleCut();
+          const sel = term.getSelection();
+          if (sel) {
+            void writeClipboardText(sel);
+            term.clearSelection();
+            const s = sessionRef.current;
+            if (s && paneRef.current.status === 'running') {
+              s.sendTermData(paneRef.current.backendId, bytesToBase64(encoderRef.current.encode('\x15')));
+            }
+          }
           return false;
         }
         if (key === 'v') {
-          void handlePaste();
+          void readClipboardText().then((txt) => {
+            if (txt) term.paste(txt);
+          });
           return false;
         }
       }
@@ -233,16 +220,25 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
     });
 
     const disposable = term.onData((data) => {
-      if (session) {
-        session.sendTermData(termId, bytesToBase64(encoderRef.current.encode(data)));
+      const cur = paneRef.current;
+      // Pressing Enter in an exited shell cleanly restarts it
+      if (cur.status === 'exited' && (data === '\r' || data === '\n')) {
+        onRequestRestart(cur.key);
+        return;
+      }
+      const s = sessionRef.current;
+      if (s && cur.status === 'running') {
+        s.sendTermData(cur.backendId, bytesToBase64(encoderRef.current.encode(data)));
       }
     });
 
     const refit = () => {
       try {
         fit.fit();
-        if (session && openedRef.current) {
-          session.resizeTerminal(termId, term.cols, term.rows);
+        const cur = paneRef.current;
+        const s = sessionRef.current;
+        if (s && openedBackendIdRef.current === cur.backendId && cur.status === 'running') {
+          s.resizeTerminal(cur.backendId, term.cols, term.rows);
         }
       } catch {
         // ignore
@@ -260,16 +256,18 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
       window.removeEventListener('resize', refit);
       ro?.disconnect();
       disposable.dispose();
+      onRegisterTermHandle(pane.key, null);
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
-      openedRef.current = false;
+      openedBackendIdRef.current = '';
     };
-  }, [session, termId, isMac, handleCopy, handleCut, handlePaste]);
+  }, [pane.key, isMac, onRegisterTermHandle, onRequestRestart]);
 
+  // Pipe matching backend stream data into this xterm instance
   useEffect(() => {
     const unsubData = registerListener((id, b64) => {
-      if (id !== termId || !termRef.current) return;
+      if (id !== paneRef.current.backendId || !termRef.current) return;
       try {
         const bytes = base64ToBytes(b64);
         termRef.current.write(decoderRef.current.decode(bytes, { stream: true }));
@@ -277,43 +275,377 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
         // ignore
       }
     });
-    const unsubClose = registerCloseListener((id, reason) => {
-      if (id !== termId || !termRef.current) return;
-      openedRef.current = false;
-      termRef.current.writeln(`\r\n\x1b[33m[远程终端已关闭: ${reason}]\x1b[0m`);
-    });
-    return () => {
-      unsubData();
-      unsubClose();
-    };
-  }, [registerListener, registerCloseListener, termId]);
+    return () => unsubData();
+  }, [registerListener]);
 
+  // Write friendly notice when this pane exits naturally
+  const prevStatusRef = useRef<PaneStatus>(pane.status);
   useEffect(() => {
-    if (!active) {
-      setCtxMenu(null);
-      return;
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = pane.status;
+    if (pane.status === 'exited' && prev !== 'exited' && termRef.current) {
+      termRef.current.writeln(
+        `\r\n\x1b[33m[终端会话已结束${pane.exitReason ? `: ${pane.exitReason}` : ''}] — 按 Enter 或点击上方「重启」可重新开启\x1b[0m`
+      );
+    } else if (pane.status === 'disconnected' && prev === 'running' && termRef.current) {
+      openedBackendIdRef.current = '';
+      termRef.current.writeln('\r\n\x1b[33m[主机连接已断开，等待自动重连后恢复终端...]\x1b[0m');
     }
+  }, [pane.status, pane.exitReason]);
+
+  // Open or restart remote shell whenever connected + visible + backendId hasn't been opened yet
+  useEffect(() => {
     if (!connected || !session || !termRef.current || !fitRef.current) return;
+    if (pane.status === 'exited') return;
+    if (!visible && pane.status === 'idle') return;
+
     const timer = window.setTimeout(() => {
+      const term = termRef.current;
+      const fit = fitRef.current;
+      if (!term || !fit) return;
       try {
-        fitRef.current?.fit();
+        fit.fit();
       } catch {
         // ignore
       }
-      if (!openedRef.current && termRef.current) {
-        openedRef.current = true;
-        termRef.current.clear();
-        termRef.current.writeln('\x1b[36m[WANG Control] 正在打开远程管理员终端 (E2EE)...\x1b[0m\r\n');
-        session.openTerminal(termId, termRef.current.cols || 100, termRef.current.rows || 30);
-      } else if (termRef.current) {
-        session.resizeTerminal(termId, termRef.current.cols, termRef.current.rows);
+      if (openedBackendIdRef.current !== pane.backendId) {
+        openedBackendIdRef.current = pane.backendId;
+        if (pane.restartCount > 0) {
+          term.reset();
+          term.writeln('\x1b[36m[WANG Control] 正在重启远程管理员终端 (E2EE)...\x1b[0m\r\n');
+        } else if (pane.status === 'disconnected') {
+          term.writeln('\x1b[36m[WANG Control] 连接已恢复，正在重新打开远程终端...\x1b[0m\r\n');
+        } else {
+          term.reset();
+          term.writeln('\x1b[36m[WANG Control] 正在打开远程管理员终端 (E2EE)...\x1b[0m\r\n');
+        }
+        session.openTerminal(pane.backendId, term.cols || 100, term.rows || 30, pane.shell);
+        onMarkRunning(pane.key, pane.backendId);
+      } else if (visible) {
+        session.resizeTerminal(pane.backendId, term.cols, term.rows);
       }
-      termRef.current?.focus();
-    }, 60);
+      if (visible) {
+        term.focus();
+      }
+    }, 55);
     return () => clearTimeout(timer);
-  }, [active, connected, session, termId]);
+  }, [visible, connected, session, pane.key, pane.backendId, pane.shell, pane.status, pane.restartCount, onMarkRunning]);
 
-  // Dismiss terminal context menu on outside click, Escape, blur, or resize
+  return (
+    <div className="terminal-pane" style={{ display: visible ? 'flex' : 'none' }}>
+      {pane.status === 'exited' && (
+        <div className="terminal-status-banner is-exited">
+          <span className="terminal-status-text">
+            当前终端进程已退出{pane.exitReason ? `（${pane.exitReason}）` : ''}
+          </span>
+          <div className="terminal-status-actions">
+            <button
+              type="button"
+              className="btn btn-sm btn-primary terminal-banner-btn"
+              onClick={() => onRequestRestart(pane.key)}
+            >
+              <RotateCw size={12} />
+              重新启动
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm terminal-banner-btn"
+              onClick={() => onRequestClose(pane.key)}
+            >
+              <X size={12} />
+              关闭标签
+            </button>
+          </div>
+        </div>
+      )}
+      <div
+        ref={containerRef}
+        className="terminal-canvas-host"
+        onContextMenu={(e) => onOpenContextMenu(e, termRef.current)}
+      />
+    </div>
+  );
+};
+
+export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
+  session,
+  connected,
+  active,
+  termId,
+  remoteOS = 'windows',
+  registerListener,
+  registerCloseListener,
+}) => {
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
+  const isWinRemote = remoteOS === 'windows';
+
+  const paneSeqRef = useRef(1);
+  const backendSeqRef = useRef(1);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const termHandlesRef = useRef<Map<string, Terminal>>(new Map());
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const encoderRef = useRef(new TextEncoder());
+
+  const makeBackendId = useCallback(() => {
+    const n = backendSeqRef.current++;
+    return `${termId}-s${n}`;
+  }, [termId]);
+
+  const defaultShellTitle = useCallback(
+    (shell: string, num: number) => {
+      const sh = shell.toLowerCase();
+      if (sh === 'cmd') return `CMD ${num}`;
+      if (isWinRemote) return `PowerShell ${num}`;
+      if (sh === 'sh') return `sh ${num}`;
+      return `Bash ${num}`;
+    },
+    [isWinRemote]
+  );
+
+  const [panes, setPanes] = useState<TermPane[]>(() => [
+    {
+      key: 'pane-1',
+      backendId: `${termId}-s0`,
+      title: isWinRemote ? 'PowerShell 1' : 'Bash 1',
+      shell: '',
+      status: 'idle',
+      restartCount: 0,
+    },
+  ]);
+  const [activePaneKey, setActivePaneKey] = useState<string>('pane-1');
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
+  const activePaneKeyRef = useRef(activePaneKey);
+  activePaneKeyRef.current = activePaneKey;
+
+  // Update initial default tab title once hostInfo arrives (e.g. windows -> linux)
+  useEffect(() => {
+    setPanes((prev) =>
+      prev.map((p) => {
+        if (p.key === 'pane-1' && p.shell === '' && (p.title === 'PowerShell 1' || p.title === 'Bash 1')) {
+          const want = isWinRemote ? 'PowerShell 1' : 'Bash 1';
+          return p.title === want ? p : { ...p, title: want };
+        }
+        return p;
+      })
+    );
+  }, [isWinRemote]);
+
+  // Close all open remote shells cleanly when this workspace unmounts
+  useEffect(() => {
+    return () => {
+      const s = sessionRef.current;
+      if (!s) return;
+      for (const p of panesRef.current) {
+        if (p.status === 'running') {
+          s.closeTerminal(p.backendId);
+        }
+      }
+    };
+  }, []);
+
+  // Listen for natural shell exits from remote host
+  useEffect(() => {
+    const unsubClose = registerCloseListener((id, reason) => {
+      setPanes((prev) =>
+        prev.map((p) =>
+          p.backendId === id
+            ? { ...p, status: 'exited', exitReason: reason || 'shell exited' }
+            : p
+        )
+      );
+    });
+    return () => unsubClose();
+  }, [registerCloseListener]);
+
+  // Handle host disconnect & automatic reconnect recovery cleanly
+  const prevConnectedRef = useRef(connected);
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current;
+    prevConnectedRef.current = connected;
+    if (wasConnected && !connected) {
+      setPanes((prev) =>
+        prev.map((p) => (p.status === 'running' ? { ...p, status: 'disconnected' } : p))
+      );
+    } else if (!wasConnected && connected) {
+      setPanes((prev) =>
+        prev.map((p) =>
+          p.status === 'disconnected'
+            ? { ...p, backendId: makeBackendId(), exitReason: undefined }
+            : p
+        )
+      );
+    }
+  }, [connected, makeBackendId]);
+
+  const registerTermHandle = useCallback((paneKey: string, term: Terminal | null) => {
+    if (term) {
+      termHandlesRef.current.set(paneKey, term);
+    } else {
+      termHandlesRef.current.delete(paneKey);
+    }
+  }, []);
+
+  const markPaneRunning = useCallback((paneKey: string, backendId: string) => {
+    setPanes((prev) =>
+      prev.map((p) =>
+        p.key === paneKey && p.backendId === backendId
+          ? { ...p, status: 'running', exitReason: undefined }
+          : p
+      )
+    );
+  }, []);
+
+  const createNewPane = useCallback(
+    (shell = '') => {
+      const num = ++paneSeqRef.current;
+      const key = `pane-${num}`;
+      const newPane: TermPane = {
+        key,
+        backendId: makeBackendId(),
+        title: defaultShellTitle(shell, num),
+        shell,
+        status: 'idle',
+        restartCount: 0,
+      };
+      setPanes((prev) => [...prev, newPane]);
+      setActivePaneKey(key);
+      setCtxMenu(null);
+    },
+    [makeBackendId, defaultShellTitle]
+  );
+
+  const restartPane = useCallback(
+    (paneKey: string) => {
+      const target = panesRef.current.find((p) => p.key === paneKey);
+      if (!target) return;
+      const oldBackendId = target.backendId;
+      const nextBackendId = makeBackendId();
+      if (sessionRef.current && target.status === 'running') {
+        sessionRef.current.closeTerminal(oldBackendId);
+      }
+      setPanes((prev) =>
+        prev.map((p) =>
+          p.key === paneKey
+            ? {
+                ...p,
+                backendId: nextBackendId,
+                status: 'idle',
+                exitReason: undefined,
+                restartCount: p.restartCount + 1,
+              }
+            : p
+        )
+      );
+      setCtxMenu(null);
+    },
+    [makeBackendId]
+  );
+
+  const closePane = useCallback((paneKey: string) => {
+    const target = panesRef.current.find((p) => p.key === paneKey);
+    if (target && sessionRef.current && target.status === 'running') {
+      sessionRef.current.closeTerminal(target.backendId);
+    }
+    setPanes((prev) => {
+      const idx = prev.findIndex((p) => p.key === paneKey);
+      if (idx < 0) return prev;
+      const next = prev.filter((p) => p.key !== paneKey);
+      if (activePaneKeyRef.current === paneKey) {
+        const fallback = next[Math.min(idx, next.length - 1)] || null;
+        setActivePaneKey(fallback ? fallback.key : '');
+      }
+      return next;
+    });
+    setCtxMenu(null);
+  }, []);
+
+  const activePane = panes.find((p) => p.key === activePaneKey) || null;
+
+  const getActiveTerm = () => (activePaneKey ? termHandlesRef.current.get(activePaneKey) || null : null);
+
+  const sendRawToActive = (raw: string) => {
+    const cur = panesRef.current.find((p) => p.key === activePaneKeyRef.current);
+    const s = sessionRef.current;
+    if (!cur || !s || cur.status !== 'running' || !raw) return;
+    s.sendTermData(cur.backendId, bytesToBase64(encoderRef.current.encode(raw)));
+  };
+
+  const handleCopy = async () => {
+    const term = getActiveTerm();
+    setCtxMenu(null);
+    if (!term) return;
+    const sel = term.getSelection();
+    if (sel) {
+      await writeClipboardText(sel);
+      term.clearSelection();
+    }
+    term.focus();
+  };
+
+  const handleCut = async () => {
+    const term = getActiveTerm();
+    setCtxMenu(null);
+    if (!term) return;
+    const sel = term.getSelection();
+    if (sel) {
+      await writeClipboardText(sel);
+      term.clearSelection();
+      sendRawToActive('\x15');
+    }
+    term.focus();
+  };
+
+  const handlePaste = async () => {
+    const term = getActiveTerm();
+    setCtxMenu(null);
+    if (!term) return;
+    const text = await readClipboardText();
+    if (text) {
+      term.paste(text);
+    }
+    term.focus();
+  };
+
+  const handleSelectAll = () => {
+    const term = getActiveTerm();
+    setCtxMenu(null);
+    if (!term) return;
+    term.selectAll();
+    term.focus();
+  };
+
+  const handleInterrupt = () => {
+    setCtxMenu(null);
+    sendRawToActive('\x03');
+    getActiveTerm()?.focus();
+  };
+
+  const handleClear = () => {
+    const term = getActiveTerm();
+    setCtxMenu(null);
+    if (!term) return;
+    term.clear();
+    term.focus();
+  };
+
+  const handleOpenContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>, term: Terminal | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 216;
+    const menuH = 350;
+    const x = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX));
+    const y = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY));
+    setCtxMenu({ x, y, hasSelection: Boolean(term?.hasSelection()) });
+  }, []);
+
+  useEffect(() => {
+    if (!active) setCtxMenu(null);
+  }, [active]);
+
   useEffect(() => {
     if (!ctxMenu) return;
     const onMouseDown = (e: MouseEvent) => {
@@ -323,7 +655,7 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCtxMenu(null);
-        termRef.current?.focus();
+        getActiveTerm()?.focus();
       }
     };
     const onDismiss = () => setCtxMenu(null);
@@ -339,32 +671,125 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
     };
   }, [ctxMenu]);
 
-  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const menuW = 208;
-    const menuH = 264;
-    const x = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX));
-    const y = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY));
-    const hasSelection = Boolean(termRef.current?.hasSelection());
-    setCtxMenu({ x, y, hasSelection });
-  };
-
   return (
     <div className="terminal-wrap" style={{ display: active ? 'flex' : 'none' }}>
-      <div className="terminal-header">
-        <span className="terminal-header-title">
-          交互式特权终端（Windows PowerShell SYSTEM / Ubuntu Root Bash · 右键支持复制粘贴）
-        </span>
-        <button className="btn btn-sm terminal-restart-btn" onClick={handleRestart}>
-          重启终端
-        </button>
+      <div className="terminal-bar">
+        <div className="terminal-tabs-scroll">
+          {panes.map((p) => {
+            const isSel = p.key === activePaneKey;
+            return (
+              <div
+                key={p.key}
+                className={`terminal-tab ${isSel ? 'active' : ''}`}
+                title={`${p.title}（${p.status === 'running' ? '运行中' : p.status === 'exited' ? '已退出' : p.status === 'disconnected' ? '已断开' : '准备中'}）`}
+                onClick={() => setActivePaneKey(p.key)}
+              >
+                <span className={`terminal-tab-dot status-${p.status}`} />
+                <span className="terminal-tab-label">{p.title}</span>
+                <button
+                  type="button"
+                  className="terminal-tab-close"
+                  title={`关闭 ${p.title}`}
+                  aria-label={`关闭 ${p.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closePane(p.key);
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="btn btn-sm terminal-new-btn"
+            disabled={!connected}
+            title={isWinRemote ? '新建 PowerShell 管理员终端' : '新建 Ubuntu Root Bash 终端'}
+            onClick={() => createNewPane('')}
+          >
+            <Plus size={12} />
+            新建
+          </button>
+        </div>
+
+        <div className="terminal-bar-actions">
+          <button
+            type="button"
+            className="btn btn-sm terminal-act-btn"
+            disabled={!activePane || !connected}
+            title="彻底结束并重启当前终端会话"
+            onClick={() => activePane && restartPane(activePane.key)}
+          >
+            <RotateCw size={12} />
+            重启
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm terminal-act-btn"
+            disabled={!activePane}
+            title="关闭当前终端会话并释放远程进程"
+            onClick={() => activePane && closePane(activePane.key)}
+          >
+            <X size={12} />
+            关闭
+          </button>
+        </div>
       </div>
-      <div
-        ref={containerRef}
-        className="terminal-canvas-host"
-        onContextMenu={handleContextMenu}
-      />
+
+      <div className="terminal-stage">
+        {panes.length === 0 ? (
+          <div className="terminal-empty">
+            <TerminalIcon size={28} color="#60a5fa" />
+            <div className="terminal-empty-title">当前没有打开的终端会话</div>
+            <div className="terminal-empty-sub">
+              {isWinRemote
+                ? '可同时开启多个 Windows SYSTEM 权限 PowerShell / CMD 终端'
+                : '可同时开启多个 Ubuntu Root 权限 Bash 终端'}
+            </div>
+            <div className="terminal-empty-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!connected}
+                onClick={() => createNewPane('')}
+              >
+                <Plus size={14} />
+                {isWinRemote ? '新建 PowerShell' : '新建 Bash 终端'}
+              </button>
+              {isWinRemote && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!connected}
+                  onClick={() => createNewPane('cmd')}
+                >
+                  <Plus size={14} />
+                  新建 CMD
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          panes.map((p) => (
+            <TerminalInstance
+              key={p.key}
+              pane={p}
+              visible={active && p.key === activePaneKey}
+              connected={connected}
+              session={session}
+              isMac={isMac}
+              registerListener={registerListener}
+              onRequestRestart={restartPane}
+              onRequestClose={closePane}
+              onOpenContextMenu={handleOpenContextMenu}
+              onRegisterTermHandle={registerTermHandle}
+              onMarkRunning={markPaneRunning}
+            />
+          ))
+        )}
+      </div>
+
       {ctxMenu && (
         <div
           ref={menuRef}
@@ -427,7 +852,7 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
           <button
             type="button"
             className="term-context-item"
-            onClick={handleSendInterrupt}
+            onClick={handleInterrupt}
           >
             <span className="term-context-left">
               <XCircle size={13} />
@@ -448,16 +873,60 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
             <span className="term-context-kbd">{isMac ? '⌘K' : 'Clear'}</span>
           </button>
 
+          <div className="term-context-divider" />
+
           <button
             type="button"
             className="term-context-item"
-            onClick={handleRestart}
+            disabled={!connected}
+            onClick={() => createNewPane('')}
+          >
+            <span className="term-context-left">
+              <Plus size={13} />
+              <span>{isWinRemote ? '新建 PowerShell' : '新建 Bash 终端'}</span>
+            </span>
+            <span className="term-context-kbd">新建</span>
+          </button>
+
+          {isWinRemote && (
+            <button
+              type="button"
+              className="term-context-item"
+              disabled={!connected}
+              onClick={() => createNewPane('cmd')}
+            >
+              <span className="term-context-left">
+                <Plus size={13} />
+                <span>新建 CMD 终端</span>
+              </span>
+              <span className="term-context-kbd">CMD</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="term-context-item"
+            disabled={!activePane || !connected}
+            onClick={() => activePane && restartPane(activePane.key)}
           >
             <span className="term-context-left">
               <RotateCw size={13} />
-              <span>重启终端</span>
+              <span>重启当前终端</span>
             </span>
-            <span className="term-context-kbd">Shell</span>
+            <span className="term-context-kbd">重启</span>
+          </button>
+
+          <button
+            type="button"
+            className="term-context-item is-danger"
+            disabled={!activePane}
+            onClick={() => activePane && closePane(activePane.key)}
+          >
+            <span className="term-context-left">
+              <X size={13} />
+              <span>关闭当前终端</span>
+            </span>
+            <span className="term-context-kbd">关闭</span>
           </button>
         </div>
       )}

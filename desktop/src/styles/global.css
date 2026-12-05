@@ -1590,31 +1590,214 @@ select.select-sm {
   background: #090d16;
   display: flex;
   flex-direction: column;
+  gap: 6px;
 }
 
-.terminal-header {
+.terminal-bar {
+  height: 36px;
+  flex-shrink: 0;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 6px;
-  padding: 0 4px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.terminal-tabs-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.terminal-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.terminal-tab {
+  width: 132px;
   height: 28px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.terminal-tab:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-primary);
+}
+
+.terminal-tab.active {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #e2e8f0;
+  font-weight: 500;
+}
+
+.terminal-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  flex-shrink: 0;
+  background: #64748b;
+}
+
+.terminal-tab-dot.status-running {
+  background: #34d399;
+}
+
+.terminal-tab-dot.status-idle,
+.terminal-tab-dot.status-disconnected {
+  background: #fbbf24;
+}
+
+.terminal-tab-dot.status-exited {
+  background: #f87171;
+}
+
+.terminal-tab-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-tab-close {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.terminal-tab-close:hover {
+  background: rgba(248, 113, 113, 0.22);
+  color: #fca5a5;
+}
+
+.terminal-new-btn {
+  width: 68px;
+  height: 28px;
+  justify-content: center;
   flex-shrink: 0;
 }
 
-.terminal-header-title {
+.terminal-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.terminal-act-btn {
+  width: 66px;
+  height: 28px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.terminal-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.terminal-status-banner {
+  height: 36px;
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.terminal-status-text {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: #fde68a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.terminal-restart-btn {
-  width: 72px;
+.terminal-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.terminal-banner-btn {
+  width: 82px;
+  height: 26px;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.terminal-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 24px;
+}
+
+.terminal-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.terminal-empty-sub {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.terminal-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
 }
 
 .terminal-canvas-host {
@@ -1625,7 +1808,7 @@ select.select-sm {
 
 .term-context-menu {
   position: fixed;
-  width: 208px;
+  width: 216px;
   padding: 6px;
   border-radius: 12px;
   background: rgba(15, 23, 42, 0.95);
@@ -1662,6 +1845,11 @@ select.select-sm {
 .term-context-item:hover:not(:disabled) {
   background: rgba(59, 130, 246, 0.22);
   color: #fff;
+}
+
+.term-context-item.is-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
 }
 
 .term-context-item:disabled {
