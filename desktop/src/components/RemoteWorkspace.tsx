@@ -749,10 +749,28 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     sessionRef.current.sendInput({ kind: 'mouse_move', x, y });
   };
 
+  const anchorImeBridgeToClick = (clientX: number, clientY: number) => {
+    const vp = viewportRef.current;
+    const ime = imeInputRef.current;
+    if (!vp || !ime) return;
+    const rect = vp.getBoundingClientRect();
+    const relX = Math.max(12, Math.min(Math.max(12, rect.width - 24), Math.round(clientX - rect.left)));
+    const relY = Math.max(12, Math.min(Math.max(12, rect.height - 28), Math.round(clientY - rect.top - 10)));
+    ime.style.left = `${relX}px`;
+    ime.style.top = `${relY}px`;
+  };
+
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    // Focus hidden Mac IME bridge input so both raw keys and local Chinese IME work seamlessly!
+    // Anchor hidden Mac IME bridge right where the user clicked so the Chinese IME candidate window
+    // pops up next to the target Windows text box instead of jumping to the top-left corner of the screen!
+    anchorImeBridgeToClick(e.clientX, e.clientY);
     imeInputRef.current?.focus({ preventScroll: true });
+    try {
+      imeInputRef.current?.setSelectionRange(0, 0);
+    } catch {
+      // ignore
+    }
     if (status !== 'connected' || !sessionRef.current) return;
     void syncLocalClipboardToRemote(false);
     const { x, y } = computeNormalizedCoords(e);
@@ -1792,19 +1810,29 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           onDragLeave={handleDesktopDragLeave}
           onDrop={(e) => void handleDesktopDrop(e)}
         >
-          {/* Invisible Mac Local IME bridge: lets Mac Chinese/Japanese IME commit text directly to Windows/Ubuntu */}
+          {/* Invisible Mac Local IME bridge: dynamically anchored to the last clicked point so the Mac Chinese IME candidate bar appears right below the target Windows input! */}
           <input
             ref={imeInputRef}
             type="text"
             aria-label="Remote IME input bridge"
             style={{
               position: 'absolute',
-              left: -9999,
-              top: 0,
-              width: 1,
-              height: 1,
+              left: '50%',
+              top: '50%',
+              width: 2,
+              height: 20,
+              fontSize: 16,
+              lineHeight: '20px',
+              padding: 0,
+              margin: 0,
+              border: 0,
+              outline: 'none',
+              background: 'transparent',
+              color: 'transparent',
+              caretColor: 'transparent',
               opacity: 0,
               pointerEvents: 'none',
+              zIndex: 2,
             }}
             onCompositionStart={() => {
               composingRef.current = true;
