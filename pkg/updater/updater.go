@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -246,6 +247,11 @@ func replaceBinary(exePath, tmpPath string) error {
 func ScheduleServiceRestart(component string) {
 	go func() {
 		time.Sleep(800 * time.Millisecond)
-		_ = RestartServiceNow(component)
+		if err := RestartServiceNow(component); err != nil {
+			log.Printf("[updater] RestartServiceNow(%s) failed: %v — exiting with code 1 to trigger SCM auto-restart", component, err)
+			// Fallback: non-zero exit lets Windows SCM Failure Actions / systemd Restart=always boot the new binary!
+			os.Exit(1)
+		}
+		log.Printf("[updater] scheduled OS service restart helper for %s", component)
 	}()
 }

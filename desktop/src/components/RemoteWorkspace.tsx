@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
 import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
-import { isVersionOlder, normalizeVersion } from '../lib/version';
+import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
 import {
@@ -182,6 +182,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const remoteDesktopDirRef = useRef('');
   const dropReqSeqRef = useRef(0);
   const dropToastTimerRef = useRef<number | null>(null);
+  const hostVersionRef = useRef<string>('');
+  const upgradeWatchRef = useRef<{ targetVersion: string; prevVersion: string; timer: number } | null>(null);
   const pendingControlRef = useRef<Map<string, (resp: ControlResp) => void>>(new Map());
   const pendingDropFileRef = useRef<Map<string, (resp: FileResp) => void>>(new Map());
 
@@ -364,7 +366,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         onHostInfo: (info) => {
           setHostInfo(info);
-          if (info.agent_version) {
+          const gotVer = normalizeVersion(info.agent_version);
+          if (gotVer) {
+            hostVersionRef.current = gotVer;
             onAgentVersionChange?.(deviceRef.current.id, info.agent_version);
           }
           if (info.display_scale && info.display_scale > 0) {
@@ -375,6 +379,25 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           }
           if (info.available_scales && info.available_scales.length > 0) {
             setWinAvailScales(info.available_scales);
+          }
+          const watch = upgradeWatchRef.current;
+          if (watch && gotVer) {
+            const reachedTarget =
+              (watch.targetVersion && compareVersions(gotVer, watch.targetVersion) >= 0) ||
+              (watch.prevVersion && compareVersions(gotVer, watch.prevVersion) > 0);
+            if (reachedTarget) {
+              clearTimeout(watch.timer);
+              upgradeWatchRef.current = null;
+              setUpgradingAgent(false);
+              showTimedDropToast(
+                {
+                  kind: 'done',
+                  title: `被控端重启成功，已运行 v${gotVer}`,
+                  detail: `主机「${deviceRef.current.name}」${watch.prevVersion && watch.prevVersion !== gotVer ? `已从 v${watch.prevVersion} 升级并` : ''}自动重连就绪`,
+                },
+                6500
+              );
+            }
           }
         },
         onFrame: (pkt) => {
@@ -422,17 +445,60 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             return;
           }
           if (resp.op === 'upgrade') {
-            setUpgradingAgent(false);
+            if (upgradeWatchRef.current) {
+              clearTimeout(upgradeWatchRef.current.timer);
+              upgradeWatchRef.current = null;
+            }
             if (resp.ok) {
-              showTimedDropToast(
-                {
-                  kind: 'done',
-                  title: resp.restarting ? '远程升级成功，被控端正在自动重启...' : '被控端已是最新版本',
-                  detail: resp.message || (resp.version ? `版本 v${resp.version}` : undefined),
-                },
-                6500
-              );
+              if (resp.restarting) {
+                const targetVer = normalizeVersion(resp.version);
+                const prevVer = hostVersionRef.current;
+                showTimedDropToast(
+                  {
+                    kind: 'uploading',
+                    title: `安装包已替换，等待被控端重启并验证${targetVer ? ` v${targetVer}` : ''}...`,
+                    detail: '服务将在数秒内自动重启并无缝重连',
+                  },
+                  0
+                );
+                const timer = window.setTimeout(() => {
+                  upgradeWatchRef.current = null;
+                  setUpgradingAgent(false);
+                  const liveVer = hostVersionRef.current || prevVer;
+                  if (targetVer && liveVer && compareVersions(liveVer, targetVer) >= 0) {
+                    showTimedDropToast(
+                      {
+                        kind: 'done',
+                        title: `被控端重启成功，已运行 v${liveVer}`,
+                        detail: `主机「${deviceRef.current.name}」已重连就绪`,
+                      },
+                      6000
+                    );
+                  } else {
+                    showTimedDropToast(
+                      {
+                        kind: 'error',
+                        title: '新版本已写入，但被控端服务尚未完成重启',
+                        detail: `当前运行仍为 ${liveVer ? `v${liveVer}` : '旧版本'}，重启该主机的系统服务后立即生效`,
+                      },
+                      8000
+                    );
+                  }
+                }, 25000);
+                upgradeWatchRef.current = { targetVersion: targetVer, prevVersion: prevVer, timer };
+              } else {
+                setUpgradingAgent(false);
+                showTimedDropToast(
+                  {
+                    kind: 'done',
+                    title: '被控端已是最新版本',
+                    detail: resp.message || (resp.version ? `当前版本 v${normalizeVersion(resp.version)}` : undefined),
+                  },
+                  5000
+                );
+              }
             } else {
+              setUpgradingAgent(false);
               showTimedDropToast(
                 {
                   kind: 'error',
@@ -454,6 +520,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     void sess.connect();
 
     return () => {
+      if (upgradeWatchRef.current) {
+        clearTimeout(upgradeWatchRef.current.timer);
+        upgradeWatchRef.current = null;
+      }
       pendingControlRef.current.clear();
       pendingDropFileRef.current.clear();
       remoteDesktopDirRef.current = '';

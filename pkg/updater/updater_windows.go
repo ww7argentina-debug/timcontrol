@@ -4,31 +4,42 @@ package updater
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
+const (
+	winCreateNewProcessGroup = 0x00000200
+	winCreateNoWindow        = 0x08000000
+)
+
+func winSysPowerShellPath() string {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	return filepath.Join(sysRoot, `System32\WindowsPowerShell\v1.0\powershell.exe`)
+}
+
 // RestartServiceNow launches a detached hidden PowerShell helper that waits briefly,
-// stops the Windows service cleanly (never relying on `timeout` which fails in Session 0),
-// and starts the newly upgraded binary.
+// stops the Windows service cleanly, and starts the newly upgraded binary.
+// Note: NEVER combine DETACHED_PROCESS with CREATE_NO_WINDOW — Windows CreateProcessW
+// rejects that combination with ERROR_INVALID_PARAMETER (87)!
 func RestartServiceNow(component string) error {
 	svcName := "TimControlAgent"
 	if component == "relay" {
 		svcName = "TimControlRelay"
 	}
 	psScript := fmt.Sprintf(
-		"Start-Sleep -Seconds 2; Stop-Service -Name '%s' -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name '%s'",
+		"Start-Sleep -Seconds 1; Stop-Service -Name '%s' -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name '%s'",
 		svcName, svcName,
 	)
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
-	const (
-		createNewProcessGroup = 0x00000200
-		detachedProcess       = 0x00000008
-		createNoWindow        = 0x08000000
-	)
+	cmd := exec.Command(winSysPowerShellPath(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
-		CreationFlags: createNewProcessGroup | detachedProcess | createNoWindow,
+		CreationFlags: winCreateNewProcessGroup | winCreateNoWindow,
 	}
 	return cmd.Start()
 }
