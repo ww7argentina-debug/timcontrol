@@ -382,7 +382,7 @@ do_install_agent() {
 
   echo "[4/6] 生成并写入配置 ${CONFIG_DIR}/agent.json..."
   mkdir -p "$CONFIG_DIR"
-  local args=(--config "${CONFIG_DIR}/agent.json" --name "$DEVICE_NAME" --group "$DEVICE_GROUP" --lan-port "$LAN_PORT" --github-repo "$REPO" --save)
+  local args=(--config "${CONFIG_DIR}/agent.json" --name "$DEVICE_NAME" --group "$DEVICE_GROUP" --lan-port "$LAN_PORT" --github-repo "$REPO" --save --print-config)
   [[ -n "$RELAY_URL" ]] && args+=(--relay "$RELAY_URL")
   [[ -n "$RELAY_SECRET" ]] && args+=(--relay-secret "$RELAY_SECRET")
   [[ -n "$ACCESS_SECRET" ]] && args+=(--access-secret "$ACCESS_SECRET")
