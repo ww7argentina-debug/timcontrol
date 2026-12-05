@@ -379,6 +379,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   }, [tab.tabId]);
 
   useEffect(() => {
+    setLatency(null);
+    setRawLatency(null);
     const sess = new TimControlSession(
       {
         device: deviceRef.current,

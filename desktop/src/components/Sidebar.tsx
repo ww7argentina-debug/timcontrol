@@ -2,6 +2,8 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import {
   ArrowUpCircle,
+  Check,
+  ChevronDown,
   Globe,
   KeyRound,
   Laptop,
@@ -55,6 +57,7 @@ interface SidebarProps {
   onOpenSettings: (tab?: SettingsTab) => void;
   onOpenAddManual: () => void;
   onConnect: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
+  onSwitchRoute?: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
   onEditSecret: (device: DeviceInfo) => void;
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
@@ -122,12 +125,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   onOpenAddManual,
   onConnect,
+  onSwitchRoute,
   onEditSecret,
   onSyncRelaysToDevice,
   onOpenRDP,
   onRemoveManual,
 }) => {
   const [menuState, setMenuState] = useState<{
+    kind: 'card' | 'route';
     deviceId: string;
     anchorX: number;
     anchorY: number;
@@ -149,8 +154,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return;
     }
     const el = menuRef.current;
-    const w = el ? el.offsetWidth : 212;
-    const h = el ? el.offsetHeight : 180;
+    const w = el ? el.offsetWidth : menuState.kind === 'route' ? 186 : 212;
+    const h = el ? el.offsetHeight : menuState.kind === 'route' ? 120 : 180;
     const margin = 8;
 
     let left = menuState.alignRight ? menuState.anchorX - w : menuState.anchorX;
@@ -173,7 +178,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (menuRef.current && target && menuRef.current.contains(target)) return;
-      if (target?.closest?.('[data-card-menu-trigger="true"]')) return;
+      if (target?.closest?.('[data-card-menu-trigger="true"], [data-route-menu-trigger="true"]')) return;
       setMenuState(null);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -311,7 +316,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
                 const hasAnyKey = hasDeviceKey || hasDefaultSecret;
                 const isConnected = connectedDeviceIds.includes(dev.id);
-                const menuOpen = menuState?.deviceId === dev.id;
+                const menuOpen = menuState?.kind === 'card' && menuState?.deviceId === dev.id;
+                const routeMenuOpen = menuState?.kind === 'route' && menuState?.deviceId === dev.id;
                 const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
                 const compareTarget = normalizeVersion(latestReleaseVersion || appVersion);
                 const agentOutdated = Boolean(agentVer && compareTarget && isVersionOlder(agentVer, compareTarget));
@@ -328,25 +334,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   if (activeRelayUrlKey && normalizeRelayUrlKey(r.url) === activeRelayUrlKey) return true;
                   return Boolean(!activeRelayUrlKey && activeRoute.relayName && r.name === activeRoute.relayName);
                 };
-                const baseMountedRelays = getOrderedMountedRelays(dev, enabledRelays);
-                const mountedRelays =
-                  activeRoute?.transport === 'Relay'
-                    ? [
-                        ...baseMountedRelays.filter((r) => isRelayActive(r)),
-                        ...baseMountedRelays.filter((r) => !isRelayActive(r)),
-                      ]
-                    : baseMountedRelays;
-                const activeRouteBadgeText = !isConnected
-                  ? ''
-                  : activeRoute?.transport === 'LAN'
-                  ? '已连 · LAN'
-                  : activeRoute?.transport === 'IPv6'
-                  ? '已连 · IPv6'
-                  : activeRoute?.transport === 'P2P'
-                  ? '已连 · P2P'
-                  : activeRoute?.transport === 'Relay' && activeRoute.relayName
-                  ? `已连 · ${activeRoute.relayName}`
-                  : '已连接';
+                const mountedRelays = getOrderedMountedRelays(dev, enabledRelays);
+                const hasLanOption = Boolean(dev.lan_ips && dev.lan_ips.length > 0);
+                const totalRouteOptions = (hasLanOption ? 1 : 0) + mountedRelays.length;
+                const canSwitchRoute = totalRouteOptions > 1;
+                const activeMountedRelay = mountedRelays.find((r) => isRelayActive(r));
+
+                let routePillLabel = '';
+                let routePillKind: 'active' | 'idle' = 'idle';
+                let routePillIcon: 'dot' | 'wifi' | 'globe' = 'globe';
+                let routePillTip = '';
+                if (isConnected && activeRoute?.transport) {
+                  routePillKind = 'active';
+                  routePillIcon = 'dot';
+                  if (activeRoute.transport === 'Relay') {
+                    routePillLabel = activeMountedRelay?.name || activeRoute.relayName || '中转';
+                    routePillTip = canSwitchRoute
+                      ? `当前正通过中转「${routePillLabel}」连接 · 点击切换其他线路`
+                      : `当前正通过中转「${routePillLabel}」连接`;
+                  } else {
+                    routePillLabel = activeRoute.transport;
+                    routePillTip = canSwitchRoute
+                      ? `当前正通过 ${activeRoute.transport} 直连 · 点击切换至中转 VPS`
+                      : `当前正通过 ${activeRoute.transport} 直连`;
+                  }
+                } else if (mountedRelays.length > 0) {
+                  routePillKind = 'idle';
+                  routePillIcon = 'globe';
+                  routePillLabel = mountedRelays[0].name;
+                  routePillTip =
+                    mountedRelays.length > 1
+                      ? `已挂载 ${mountedRelays.length} 台中转（${mountedRelays.map((r) => r.name).join('、')}）· 点击可切换或指定线路连接`
+                      : canSwitchRoute
+                      ? `已挂载中转「${mountedRelays[0].name}」· 点击可指定线路连接`
+                      : `已挂载中转：${mountedRelays[0].name}`;
+                }
                 return (
                   <div
                     key={dev.id}
@@ -357,6 +379,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.preventDefault();
                       e.stopPropagation();
                       setMenuState({
+                        kind: 'card',
                         deviceId: dev.id,
                         anchorX: e.clientX,
                         anchorY: e.clientY,
@@ -371,18 +394,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                         {isConnected && (
-                          <span
-                            className="badge badge-green device-active-route-badge"
-                            title={
-                              activeRoute?.transport === 'Relay' && activeRoute.relayName
-                                ? `当前连接正通过中转「${activeRoute.relayName}」传输`
-                                : activeRoute?.transport === 'LAN'
-                                ? '当前连接正通过局域网直连传输'
-                                : '已连接'
-                            }
-                          >
-                            {activeRouteBadgeText}
-                          </span>
+                          <span className="badge badge-green">已连接</span>
                         )}
                         {dev.privilege_label && (
                           <span className={`badge ${dev.privileged ? 'badge-purple' : 'badge-muted'}`}>
@@ -428,35 +440,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {dev.ipv6s && dev.ipv6s.length > 0 && (
                         <span className="badge badge-green">IPv6</span>
                       )}
-                      {mountedRelays.map((r) => {
-                        const activeNow = isRelayActive(r);
-                        const standbyNow = isConnected && !activeNow;
-                        const activeViaRelay = activeRoute?.transport === 'Relay';
-                        const badgeClass = activeNow
-                          ? 'badge badge-green device-relay-badge is-active'
-                          : standbyNow
-                          ? 'badge badge-muted device-relay-badge is-standby'
-                          : 'badge badge-blue device-relay-badge';
-                        const tipText = activeNow
-                          ? `当前连接正通过中转「${r.name}」（${r.url}）传输`
-                          : standbyNow && activeViaRelay
-                          ? `备用中转：${r.name}（当前连接走 ${activeRoute?.relayName || '其他中转'}，此节点仅作容灾备份；点「...」可切换）`
-                          : standbyNow
-                          ? `已挂载备用中转：${r.name}（当前走 ${activeRoute?.transport || '直连'}，外出自动切换；点「...」可指定通过此中转）`
-                          : `已在线挂载中转：${r.name}（${r.url}）· 点右下角「...」可指定通过此中转连接`;
-                        return (
-                          <span key={r.url} className={badgeClass} title={tipText}>
-                            {activeNow ? (
+                      {routePillLabel &&
+                        (canSwitchRoute ? (
+                          <button
+                            type="button"
+                            data-route-menu-trigger="true"
+                            className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill clickable ${routeMenuOpen ? 'open' : ''}`}
+                            title={routePillTip}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (routeMenuOpen) {
+                                setMenuState(null);
+                                return;
+                              }
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setMenuState({
+                                kind: 'route',
+                                deviceId: dev.id,
+                                anchorX: rect.left,
+                                anchorY: rect.bottom + 5,
+                                triggerTop: rect.top - 5,
+                                alignRight: false,
+                              });
+                            }}
+                          >
+                            {routePillIcon === 'dot' ? (
                               <span className="dot online" style={{ width: 6, height: 6, flexShrink: 0 }} />
                             ) : (
                               <Globe size={10} style={{ flexShrink: 0 }} />
                             )}
-                            <span className="device-relay-badge-name">
-                              {standbyNow && activeViaRelay ? `${r.name} 备` : r.name}
-                            </span>
+                            <span className="device-relay-badge-name">{routePillLabel}</span>
+                            <ChevronDown size={10} className="device-route-caret" />
+                          </button>
+                        ) : (
+                          <span
+                            className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill`}
+                            title={routePillTip}
+                          >
+                            {routePillIcon === 'dot' ? (
+                              <span className="dot online" style={{ width: 6, height: 6, flexShrink: 0 }} />
+                            ) : (
+                              <Globe size={10} style={{ flexShrink: 0 }} />
+                            )}
+                            <span className="device-relay-badge-name">{routePillLabel}</span>
                           </span>
-                        );
-                      })}
+                        ))}
                       {dev.source === 'manual' && (
                         <span className="badge badge-muted">手动</span>
                       )}
@@ -490,6 +518,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           }
                           const rect = e.currentTarget.getBoundingClientRect();
                           setMenuState({
+                            kind: 'card',
                             deviceId: dev.id,
                             anchorX: rect.right,
                             anchorY: rect.bottom + 6,
@@ -537,10 +566,83 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
       </div>
       {activeMenuDevice &&
+        menuState &&
         (() => {
           const dev = activeMenuDevice;
           const isConnected = connectedDeviceIds.includes(dev.id);
           const hasAnyKey = Boolean(savedSecretIds[dev.id] || dev.access_secret || hasDefaultSecret);
+          const switchRoute = onSwitchRoute || onConnect;
+          const activeMenuRoute = isConnected ? activeRoutesByDevice[dev.id] : undefined;
+          const activeMenuRelayUrlKey =
+            activeMenuRoute?.transport === 'Relay' ? normalizeRelayUrlKey(activeMenuRoute.relayUrl) : '';
+          const isLanNow = isConnected && activeMenuRoute?.transport === 'LAN';
+          let menuRelays = getOrderedMountedRelays(dev, enabledRelays);
+          if (menuRelays.length === 0 && hasRelay && dev.source !== 'manual') {
+            menuRelays = enabledRelays
+              .filter((r) => r.enabled && r.url.trim())
+              .map((r, i) => ({
+                url: r.url.trim(),
+                name: r.name.trim() || `中转 #${i + 1}`,
+              }));
+          }
+
+          if (menuState.kind === 'route') {
+            return createPortal(
+              <div
+                ref={menuRef}
+                className={`card-menu-popover route-switcher-popover ${menuPos?.flipped ? 'flipped' : ''}`}
+                style={{
+                  top: menuPos ? menuPos.top : -9999,
+                  left: menuPos ? menuPos.left : -9999,
+                  visibility: menuPos ? 'visible' : 'hidden',
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="route-switcher-header">
+                  {isConnected ? '切换当前线路' : '选择连接线路'}
+                </div>
+                {dev.lan_ips && dev.lan_ips.length > 0 && (
+                  <button
+                    className={`card-menu-item ${isLanNow ? 'active' : ''}`}
+                    onClick={() => {
+                      setMenuState(null);
+                      if (!isLanNow) {
+                        switchRoute(dev, 'lan');
+                      }
+                    }}
+                  >
+                    <Wifi size={13} />
+                    <span>局域网直连 (LAN)</span>
+                    {isLanNow && <Check size={13} className="route-switcher-check" />}
+                  </button>
+                )}
+                {menuRelays.map((r) => {
+                  const isThisActive =
+                    activeMenuRoute?.transport === 'Relay' &&
+                    ((activeMenuRelayUrlKey && normalizeRelayUrlKey(r.url) === activeMenuRelayUrlKey) ||
+                      (!activeMenuRelayUrlKey && activeMenuRoute.relayName === r.name));
+                  return (
+                    <button
+                      key={r.url}
+                      className={`card-menu-item ${isThisActive ? 'active' : ''}`}
+                      onClick={() => {
+                        setMenuState(null);
+                        if (!isThisActive) {
+                          switchRoute(dev, 'relay', { url: r.url, name: r.name });
+                        }
+                      }}
+                    >
+                      <Globe size={13} />
+                      <span>中转：{r.name}</span>
+                      {isThisActive && <Check size={13} className="route-switcher-check" />}
+                    </button>
+                  );
+                })}
+              </div>,
+              document.body
+            );
+          }
+
           return createPortal(
             <div
               ref={menuRef}
@@ -582,54 +684,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
-              {dev.lan_ips && dev.lan_ips.length > 0 && (() => {
-                const isLanNow = isConnected && activeRoutesByDevice[dev.id]?.transport === 'LAN';
-                return (
+              {dev.lan_ips && dev.lan_ips.length > 0 && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    if (!isLanNow) {
+                      switchRoute(dev, 'lan');
+                    }
+                  }}
+                >
+                  <Wifi size={13} />
+                  <span>强制仅局域网直连 (LAN)</span>
+                  {isLanNow && <span className="card-menu-active-tag">当前</span>}
+                </button>
+              )}
+
+              {menuRelays.length === 0 ? (
+                (hasRelay || dev.source === 'relay') && (
                   <button
                     className="card-menu-item"
                     onClick={() => {
                       setMenuState(null);
-                      onConnect(dev, 'lan');
+                      switchRoute(dev, 'relay');
                     }}
                   >
-                    <Wifi size={13} />
-                    <span>强制仅局域网直连 (LAN)</span>
-                    {isLanNow && <span className="card-menu-active-tag">当前</span>}
+                    <Globe size={13} />
+                    <span>强制走中转 VPS</span>
                   </button>
-                );
-              })()}
-
-              {(() => {
-                const activeMenuRoute = isConnected ? activeRoutesByDevice[dev.id] : undefined;
-                const activeMenuRelayUrlKey =
-                  activeMenuRoute?.transport === 'Relay' ? normalizeRelayUrlKey(activeMenuRoute.relayUrl) : '';
-                let menuRelays = getOrderedMountedRelays(dev, enabledRelays);
-                if (menuRelays.length === 0 && hasRelay && dev.source !== 'manual') {
-                  menuRelays = enabledRelays
-                    .filter((r) => r.enabled && r.url.trim())
-                    .map((r, i) => ({
-                      url: r.url.trim(),
-                      name: r.name.trim() || `中转 #${i + 1}`,
-                    }));
-                }
-
-                if (menuRelays.length === 0) {
-                  if (!(hasRelay || dev.source === 'relay')) return null;
-                  return (
-                    <button
-                      className="card-menu-item"
-                      onClick={() => {
-                        setMenuState(null);
-                        onConnect(dev, 'relay');
-                      }}
-                    >
-                      <Globe size={13} />
-                      <span>强制走中转 VPS</span>
-                    </button>
-                  );
-                }
-
-                return menuRelays.map((r) => {
+                )
+              ) : (
+                menuRelays.map((r) => {
                   const isThisActive =
                     activeMenuRoute?.transport === 'Relay' &&
                     ((activeMenuRelayUrlKey && normalizeRelayUrlKey(r.url) === activeMenuRelayUrlKey) ||
@@ -640,7 +725,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       className="card-menu-item"
                       onClick={() => {
                         setMenuState(null);
-                        onConnect(dev, 'relay', { url: r.url, name: r.name });
+                        if (!isThisActive) {
+                          switchRoute(dev, 'relay', { url: r.url, name: r.name });
+                        }
                       }}
                     >
                       <Globe size={13} />
@@ -648,8 +735,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {isThisActive && <span className="card-menu-active-tag">当前</span>}
                     </button>
                   );
-                });
-              })()}
+                })
+              )}
 
               {dev.lan_ips && dev.lan_ips.length > 0 && dev.os === 'windows' && (
                 <>

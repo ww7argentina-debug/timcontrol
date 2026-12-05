@@ -460,6 +460,41 @@ export const App: React.FC = () => {
     openDeviceTab(device, routeMode, perDeviceSecret, preferredRelay);
   };
 
+  const handleSwitchRoute = (
+    device: DeviceInfo,
+    routeMode: RouteMode,
+    preferredRelay?: { url: string; name?: string }
+  ) => {
+    const relayUrlKey = preferredRelay?.url || '';
+    const existingForDevice =
+      tabs.find((t) => t.tabId === activeTabId && t.device.id === device.id) ||
+      tabs.find((t) => t.device.id === device.id);
+
+    if (existingForDevice) {
+      const sameRoute =
+        existingForDevice.routeMode === routeMode &&
+        (existingForDevice.preferredRelayUrl || '') === relayUrlKey;
+      setActiveTabId(existingForDevice.tabId);
+      if (!sameRoute) {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.tabId === existingForDevice.tabId
+              ? {
+                  ...t,
+                  routeMode,
+                  preferredRelayUrl: preferredRelay?.url,
+                  preferredRelayName: preferredRelay?.name,
+                }
+              : t
+          )
+        );
+      }
+      return;
+    }
+
+    handleConnect(device, routeMode, preferredRelay);
+  };
+
   const connectedDeviceSummaries = useMemo(
     () =>
       connectedDeviceIds.map((id) => {
@@ -602,6 +637,7 @@ export const App: React.FC = () => {
         onOpenSettings={(tab = 'security') => setSettingsModalTab(tab)}
         onOpenAddManual={() => setShowAddManual(true)}
         onConnect={handleConnect}
+        onSwitchRoute={handleSwitchRoute}
         onEditSecret={handleEditDeviceSecret}
         onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
