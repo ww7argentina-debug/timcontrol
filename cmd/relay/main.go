@@ -8,13 +8,33 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/acme/autocert"
 
 	"github.com/timcontrol/timcontrol/internal/relay"
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/updater"
 )
+
+func startOptionalLocalLoopback(localAddr, mainListenAddr string, handler http.Handler) {
+	if localAddr == "" || localAddr == mainListenAddr {
+		return
+	}
+	go func() {
+		log.Printf("Local loopback WS/HTTP listener active on %s", localAddr)
+		localSrv := &http.Server{
+			Addr:              localAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 15 * time.Second,
+		}
+		if err := localSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("local loopback listener error (%s): %v", localAddr, err)
+		}
+	}()
+}
 
 func main() {
 	cfgPath := flag.String("config", config.DefaultRelayConfigPath(), "path to relay config JSON")
@@ -23,6 +43,8 @@ func main() {
 	secret := flag.String("secret", "", "override relay secret")
 	tlsCert := flag.String("tls-cert", "", "TLS certificate file path (supports automatic hot-reload)")
 	tlsKey := flag.String("tls-key", "", "TLS private key file path")
+	autoTLSDomain := flag.String("auto-tls-domain", "", "domain for automatic Let's Encrypt TLS-ALPN-01 cert on :443 (no Nginx/Caddy/port 80 needed)")
+	autoTLSCache := flag.String("auto-tls-cache", "", "cache directory for automatic Let's Encrypt certificates")
 	githubRepo := flag.String("github-repo", "", "GitHub repository owner/name for upgrades")
 	githubToken := flag.String("github-token", "", "GitHub token for private repo upgrades")
 	forceUpgrade := flag.Bool("force", false, "force reinstall even if already on latest version")
@@ -55,6 +77,9 @@ func main() {
 	if v := os.Getenv("TIMCONTROL_TLS_KEY"); v != "" {
 		cfg.TLSKey = v
 	}
+	if v := os.Getenv("TIMCONTROL_AUTO_TLS_DOMAIN"); v != "" {
+		cfg.AutoTLSDomain = v
+	}
 	if *listen != "" {
 		cfg.ListenAddr = *listen
 	}
@@ -70,9 +95,23 @@ func main() {
 	}
 	if *tlsCert != "" {
 		cfg.TLSCert = *tlsCert
+		cfg.AutoTLSDomain = ""
 	}
 	if *tlsKey != "" {
 		cfg.TLSKey = *tlsKey
+		cfg.AutoTLSDomain = ""
+	}
+	if *autoTLSDomain != "" {
+		if strings.EqualFold(*autoTLSDomain, "none") || strings.EqualFold(*autoTLSDomain, "off") {
+			cfg.AutoTLSDomain = ""
+		} else {
+			cfg.AutoTLSDomain = strings.TrimSpace(*autoTLSDomain)
+			cfg.TLSCert = ""
+			cfg.TLSKey = ""
+		}
+	}
+	if *autoTLSCache != "" {
+		cfg.AutoTLSCacheDir = *autoTLSCache
 	}
 	if *githubRepo != "" {
 		cfg.GitHubRepo = *githubRepo
@@ -122,21 +161,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("failed to load TLS certificate (%s, %s): %v", cfg.TLSCert, cfg.TLSKey, err)
 		}
-
-		// Optional loopback plain listener so a co-located VPS agent can keep using ws://127.0.0.1:17880 with zero overhead.
-		if cfg.LocalAddr != "" && cfg.LocalAddr != cfg.ListenAddr {
-			go func() {
-				log.Printf("Local loopback WS/HTTP listener active on %s", cfg.LocalAddr)
-				localSrv := &http.Server{
-					Addr:              cfg.LocalAddr,
-					Handler:           handler,
-					ReadHeaderTimeout: 15 * time.Second,
-				}
-				if err := localSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					log.Printf("local loopback listener error (%s): %v", cfg.LocalAddr, err)
-				}
-			}()
-		}
+		startOptionalLocalLoopback(cfg.LocalAddr, cfg.ListenAddr, handler)
 
 		httpSrv := &http.Server{
 			Addr:              cfg.ListenAddr,
@@ -150,6 +175,34 @@ func main() {
 		log.Printf("Native TLS enabled on %s (cert=%s, hot-reload active)", cfg.ListenAddr, cfg.TLSCert)
 		if err := httpSrv.ListenAndServeTLS("", ""); err != nil {
 			log.Fatalf("relay TLS server error: %v", err)
+		}
+	} else if cfg.AutoTLSDomain != "" {
+		cacheDir := cfg.AutoTLSCacheDir
+		if cacheDir == "" {
+			cacheDir = filepath.Join(filepath.Dir(*cfgPath), "certs")
+		}
+		if err := os.MkdirAll(cacheDir, 0700); err != nil {
+			log.Fatalf("create autocert cache dir (%s): %v", cacheDir, err)
+		}
+		startOptionalLocalLoopback(cfg.LocalAddr, cfg.ListenAddr, handler)
+
+		mgr := &autocert.Manager{
+			Prompt:     autocert.AcceptTOS,
+			HostPolicy: autocert.HostWhitelist(cfg.AutoTLSDomain),
+			Cache:      autocert.DirCache(cacheDir),
+		}
+		tlsCfg := mgr.TLSConfig()
+		tlsCfg.MinVersion = tls.VersionTLS12
+
+		httpSrv := &http.Server{
+			Addr:              cfg.ListenAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 15 * time.Second,
+			TLSConfig:         tlsCfg,
+		}
+		log.Printf("Built-in Let's Encrypt Auto-TLS (TLS-ALPN-01) enabled on %s for %s (cache=%s)", cfg.ListenAddr, cfg.AutoTLSDomain, cacheDir)
+		if err := httpSrv.ListenAndServeTLS("", ""); err != nil {
+			log.Fatalf("relay auto-TLS server error: %v", err)
 		}
 	} else {
 		httpSrv := &http.Server{

@@ -2961,6 +2961,14 @@ select.select-sm {
   text-overflow: ellipsis;
 }
 
+.relay-deploy-hint.warn {
+  color: #fbbf24;
+}
+
+.relay-deploy-hint.ready {
+  color: #6ee7b7;
+}
+
 .relay-deploy-btn {
   width: 112px;
   justify-content: center;

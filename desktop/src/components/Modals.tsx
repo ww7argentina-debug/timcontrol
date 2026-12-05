@@ -39,6 +39,41 @@ function shellSafeArg(val: string): string {
   return `'${val.replace(/'/g, `'\\''`)}'`;
 }
 
+function describeRelayDeployTarget(rawUrl: string): { kind: 'empty' | 'domain' | 'ip'; text: string } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return {
+      kind: 'empty',
+      text: '⚠ 如绑定了域名，请先填上方「中继地址」再点复制（才会带上域名）',
+    };
+  }
+  try {
+    const normalized = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `wss://${trimmed}`;
+    const u = new URL(normalized);
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const isIPv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+    const isIPv6 = host.includes(':');
+    if (host && !isIPv4 && !isIPv6) {
+      return {
+        kind: 'domain',
+        text: `将携带域名 ${host}（自动检测证书，无证书则自动签发）`,
+      };
+    }
+    if (host) {
+      return {
+        kind: 'ip',
+        text: `将按 IP 直连端口模式部署（${host}${u.port ? `:${u.port}` : ':17880'}）`,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    kind: 'empty',
+    text: '⚠ 中继地址格式未识别，请填写如 wss://us1.yourdomain.com',
+  };
+}
+
 function buildVpsDeployCommand(rawUrl: string, secret: string, repo: string): string {
   const cleanRepo = (repo || 'ww7argentina-debug/timcontrol').trim();
   const args: string[] = ['install-vps'];
@@ -110,7 +145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.17');
+  const [appVersion, setAppVersion] = useState('0.6.18');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -755,29 +790,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 )}
                               </div>
 
-                              <div className="relay-deploy-bar">
-                                <span className="relay-deploy-hint">
-                                  新 VPS 一键安装（中继 + 无桌面被控端 + 自动原生 TLS）
-                                </span>
-                                <button
-                                  type="button"
-                                  className={`btn btn-sm relay-deploy-btn ${copiedRelayCmdId === entry.id ? 'copied' : ''}`}
-                                  onClick={() => void handleCopyRelayDeployCmd(entry)}
-                                  title="复制适配此节点域名与密钥的一键部署命令，粘贴到新 Ubuntu VPS 的 root 终端执行即可"
-                                >
-                                  {copiedRelayCmdId === entry.id ? (
-                                    <>
-                                      <Check size={12} color="#34d399" />
-                                      已复制命令
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Terminal size={12} />
-                                      复制部署命令
-                                    </>
-                                  )}
-                                </button>
-                              </div>
+                              {(() => {
+                                const targetHint = describeRelayDeployTarget(entry.url);
+                                return (
+                                  <div className="relay-deploy-bar">
+                                    <span
+                                      className={`relay-deploy-hint ${targetHint.kind === 'empty' ? 'warn' : targetHint.kind === 'domain' ? 'ready' : ''}`}
+                                      title={targetHint.text}
+                                    >
+                                      {targetHint.text}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className={`btn btn-sm relay-deploy-btn ${copiedRelayCmdId === entry.id ? 'copied' : ''}`}
+                                      onClick={() => void handleCopyRelayDeployCmd(entry)}
+                                      title="复制适配此节点域名与密钥的一键部署命令，粘贴到新 Ubuntu VPS 的 root 终端执行即可"
+                                    >
+                                      {copiedRelayCmdId === entry.id ? (
+                                        <>
+                                          <Check size={12} color="#34d399" />
+                                          已复制命令
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Terminal size={12} />
+                                          复制部署命令
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                         </div>

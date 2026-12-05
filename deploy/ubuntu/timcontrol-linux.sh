@@ -855,7 +855,9 @@ do_install_vps() {
     [[ "$TLS_PORT" != "443" ]] && preferred_url="wss://${DOMAIN}:${TLS_PORT}"
   fi
 
-  # 3. Auto-enable native TLS right away when --domain is provided, TLS_PORT (443) is free, and an existing cert exists!
+  # 3. Auto-enable native TLS right away when --domain is provided and TLS_PORT (443) is free:
+  #    - If an existing cert is found (acme.sh / Let's Encrypt / BT / Nginx), load it with hot-reload;
+  #    - Otherwise (brand-new clean VPS with no cert yet), automatically enable built-in Let's Encrypt Auto-TLS on :443!
   local auto_tls_enabled="0"
   if [[ -n "$DOMAIN" ]]; then
     local sock_tls proc_tls proc_tls_lc
@@ -865,7 +867,12 @@ do_install_vps() {
     if [[ -z "$sock_tls" || "$proc_tls_lc" == *timcontrol-rela* ]]; then
       if find_cert_pair_for_domain "$DOMAIN"; then
         echo ""
-        echo "[Auto-TLS] 检测到 ${TLS_PORT} 端口可用且已有 ${DOMAIN} 证书，自动启用原生 TLS..."
+        echo "[Auto-TLS] 检测到 ${TLS_PORT} 端口可用且已有 ${DOMAIN} 现成证书，自动启用原生 TLS（热重载）..."
+        do_enable_tls
+        auto_tls_enabled="1"
+      elif [[ "$TLS_PORT" == "443" ]]; then
+        echo ""
+        echo "[Auto-TLS] 检测到 443 端口空闲且本机暂无 ${DOMAIN} 证书，自动启用内置 Let's Encrypt 免费签发模式（免 Nginx/Caddy/80端口）..."
         do_enable_tls
         auto_tls_enabled="1"
       fi
@@ -917,6 +924,7 @@ do_enable_tls() {
 
   local cert="$TLS_CERT"
   local key="$TLS_KEY"
+  local tls_mode="file"
 
   if [[ -z "$cert" || -z "$key" ]]; then
     # If --domain omitted, try auto-picking when exactly one acme.sh cert exists
@@ -936,23 +944,22 @@ do_enable_tls() {
 
     if [[ -z "$DOMAIN" ]]; then
       echo "请指定域名或证书路径，例如：" >&2
-      echo "  sudo timcontrol-ctl enable-tls --domain sg1.coldshrink.cc" >&2
+      echo "  sudo timcontrol-ctl enable-tls --domain us1.example.com" >&2
       echo "  或 sudo timcontrol-ctl enable-tls --cert /path/fullchain.cer --key /path/domain.key" >&2
       exit 1
     fi
 
-    if ! find_cert_pair_for_domain "$DOMAIN"; then
-      echo "未在常见路径（/root/.acme.sh、/etc/letsencrypt/live、宝塔等）找到 ${DOMAIN} 的完整证书和私钥。" >&2
-      echo "请手动指定：sudo timcontrol-ctl enable-tls --domain ${DOMAIN} --cert 证书路径 --key 私钥路径" >&2
+    if find_cert_pair_for_domain "$DOMAIN"; then
+      cert="$FOUND_CERT"
+      key="$FOUND_KEY"
+      tls_mode="file"
+    elif [[ "$TLS_PORT" == "443" ]]; then
+      tls_mode="autocert"
+    else
+      echo "未在本机找到 ${DOMAIN} 的现成证书，且自定义端口 ${TLS_PORT} 无法使用内置 443 自动签发。" >&2
+      echo "请改用 443 端口自动签发，或手动指定 --cert 与 --key。" >&2
       exit 1
     fi
-    cert="$FOUND_CERT"
-    key="$FOUND_KEY"
-  fi
-
-  if [[ ! -s "$cert" || ! -s "$key" ]]; then
-    echo "证书或私钥文件不存在或为空：cert=${cert} key=${key}" >&2
-    exit 1
   fi
 
   local sock proc proc_lc
@@ -965,17 +972,33 @@ do_enable_tls() {
     exit 1
   fi
 
-  echo "[TLS 1/4] 匹配到证书文件："
-  echo "  Cert : ${cert}"
-  echo "  Key  : ${key}"
-
-  echo "[TLS 2/4] 写入原生 TLS 配置（公网 :${TLS_PORT} HTTPS/WSS + 本地回环 127.0.0.1:${RELAY_PORT}）..."
-  "$RELAY_BIN" --config "${CONFIG_DIR}/relay.json" \
-    --listen ":${TLS_PORT}" \
-    --local-listen "127.0.0.1:${RELAY_PORT}" \
-    --tls-cert "$cert" \
-    --tls-key "$key" \
-    --save --print-config >/dev/null
+  if [[ "$tls_mode" == "file" ]]; then
+    if [[ ! -s "$cert" || ! -s "$key" ]]; then
+      echo "证书或私钥文件不存在或为空：cert=${cert} key=${key}" >&2
+      exit 1
+    fi
+    echo "[TLS 1/4] 检测到本机已有证书文件（将自动热重载续期证书）："
+    echo "  Cert : ${cert}"
+    echo "  Key  : ${key}"
+    echo "[TLS 2/4] 写入原生 TLS 配置（公网 :${TLS_PORT} HTTPS/WSS + 本地回环 127.0.0.1:${RELAY_PORT}）..."
+    "$RELAY_BIN" --config "${CONFIG_DIR}/relay.json" \
+      --listen ":${TLS_PORT}" \
+      --local-listen "127.0.0.1:${RELAY_PORT}" \
+      --tls-cert "$cert" \
+      --tls-key "$key" \
+      --save --print-config >/dev/null
+  else
+    echo "[TLS 1/4] 本机暂无 ${DOMAIN} 现成证书，启用内置 Let's Encrypt 自动签发（TLS-ALPN-01，仅需 443 端口）..."
+    mkdir -p "${CONFIG_DIR}/certs"
+    chmod 700 "${CONFIG_DIR}/certs"
+    echo "[TLS 2/4] 写入内置 Auto-TLS 配置（公网 :443 HTTPS/WSS + 本地回环 127.0.0.1:${RELAY_PORT}）..."
+    "$RELAY_BIN" --config "${CONFIG_DIR}/relay.json" \
+      --listen ":443" \
+      --local-listen "127.0.0.1:${RELAY_PORT}" \
+      --auto-tls-domain "$DOMAIN" \
+      --auto-tls-cache "${CONFIG_DIR}/certs" \
+      --save --print-config >/dev/null
+  fi
 
   echo "[TLS 3/4] 放行系统防火墙 TCP ${TLS_PORT}..."
   open_firewall_tcp_port "$TLS_PORT"
@@ -991,33 +1014,52 @@ do_enable_tls() {
 
   local local_ok="0"
   local pub_ok="0"
-  if curl -kfsS --max-time 4 "https://127.0.0.1:${TLS_PORT}/health" >/dev/null 2>&1; then
-    local_ok="1"
+  if [[ "$tls_mode" == "file" ]]; then
+    if curl -kfsS --max-time 4 "https://127.0.0.1:${TLS_PORT}/health" >/dev/null 2>&1; then
+      local_ok="1"
+    fi
+  else
+    # Trigger immediate Let's Encrypt TLS-ALPN-01 issuance on first request
+    echo "  → 正在触发 Let's Encrypt 自动签发 ${DOMAIN} 证书（约 3~10 秒）..."
   fi
   if [[ -n "$DOMAIN" ]]; then
     local test_url="https://${DOMAIN}/health"
     [[ "$TLS_PORT" != "443" ]] && test_url="https://${DOMAIN}:${TLS_PORT}/health"
-    if curl -fsS --max-time 6 "$test_url" >/dev/null 2>&1; then
+    local wait_sec="6"
+    [[ "$tls_mode" == "autocert" ]] && wait_sec="18"
+    if curl -fsS --max-time "$wait_sec" "$test_url" >/dev/null 2>&1; then
       pub_ok="1"
+      local_ok="1"
     fi
   fi
 
   local wss_url="wss://${DOMAIN:-你的域名}"
   [[ "$TLS_PORT" != "443" ]] && wss_url="${wss_url}:${TLS_PORT}"
-  local rsec
+  local rsec pub_ip
   rsec="$(read_json_field "${CONFIG_DIR}/relay.json" "relay_secret")"
+  pub_ip="$(detect_public_ip)"
 
   echo ""
   echo "================================================================"
-  echo "  ✅ WANG Control 原生 TLS 中继已启用（0 反代进程 · 自动热重载证书）"
+  if [[ "$tls_mode" == "autocert" ]]; then
+    echo "  ✅ WANG Control 内置自动 TLS 中继已启用（免 Caddy/Nginx · 自动签发续期）"
+  else
+    echo "  ✅ WANG Control 原生 TLS 中继已启用（0 反代进程 · 自动热重载证书）"
+  fi
   echo "----------------------------------------------------------------"
   echo "  公网监听     : :${TLS_PORT} (HTTPS / WSS)"
   echo "  本地回环     : 127.0.0.1:${RELAY_PORT} (本机 Agent 零延迟直连)"
-  echo "  TLS 证书     : ${cert}"
+  if [[ "$tls_mode" == "autocert" ]]; then
+    echo "  TLS 证书     : Let's Encrypt 自动签发/续期 (${CONFIG_DIR}/certs)"
+  else
+    echo "  TLS 证书     : ${cert}"
+  fi
   echo "  中继地址     : ${wss_url}"
   [[ -n "$rsec" ]] && echo "  中继密钥     : ${rsec}"
   if [[ "$pub_ok" == "1" ]]; then
     echo "  连通性校验   : ✅ 公网 HTTPS 证书与端口完全打通！"
+  elif [[ "$tls_mode" == "autocert" ]]; then
+    echo "  连通性校验   : ⚠️ 自动签发尚未完成 — 请确认 ① ${DOMAIN} 的 DNS A 记录指向 ${pub_ip}，② 云厂商安全组已放行 TCP 443（无需 80 端口），放行后首次连接即自动签发！"
   elif [[ "$local_ok" == "1" ]]; then
     echo "  连通性校验   : ✅ 本机 443 TLS 正常；⚠️ 公网访问未通，请在云厂商安全列表放行 TCP ${TLS_PORT}！"
   else
@@ -1133,14 +1175,16 @@ do_status() {
   if [[ -x "$RELAY_BIN" ]]; then
     echo -n "Relay 版本 : "; "$RELAY_BIN" --version 2>/dev/null || echo "unknown"
     echo -n "Relay 服务 : "; systemctl is-active timcontrol-relay 2>/dev/null || echo "inactive"
-    local raddr rladdr rsec rcert
+    local raddr rladdr rsec rcert rauto
     raddr="$(read_json_field "${CONFIG_DIR}/relay.json" "listen_addr")"
     rladdr="$(read_json_field "${CONFIG_DIR}/relay.json" "local_addr")"
     rsec="$(read_json_field "${CONFIG_DIR}/relay.json" "relay_secret")"
     rcert="$(read_json_field "${CONFIG_DIR}/relay.json" "tls_cert")"
+    rauto="$(read_json_field "${CONFIG_DIR}/relay.json" "auto_tls_domain")"
     [[ -n "$raddr" ]] && echo "中继监听   : ${raddr}"
     [[ -n "$rladdr" ]] && echo "本地回环   : ${rladdr}"
-    [[ -n "$rcert" ]] && echo "原生 TLS   : 已启用 (${rcert})"
+    [[ -n "$rcert" ]] && echo "原生 TLS   : 已有证书热重载 (${rcert})"
+    [[ -n "$rauto" ]] && echo "内置 TLS   : Let's Encrypt 自动签发/续期 (${rauto})"
     [[ -n "$rsec" ]] && echo "中继密钥   : ${rsec}"
   fi
   if systemctl list-unit-files | grep -q "^timcontrol-desktop.service"; then
