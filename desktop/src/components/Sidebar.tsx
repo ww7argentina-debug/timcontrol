@@ -28,6 +28,7 @@ export interface ActiveDeviceRoute {
   transport?: TransportKind;
   relayName?: string;
   relayUrl?: string;
+  routeMode?: RouteMode;
 }
 
 function normalizeRelayUrlKey(raw?: string): string {
@@ -587,6 +588,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }
 
           if (menuState.kind === 'route') {
+            const hasRelays = menuRelays.length > 0;
+            const isSmartDirectActive =
+              isConnected &&
+              activeMenuRoute?.transport !== 'Relay' &&
+              (!hasRelays || activeMenuRoute?.routeMode !== 'lan');
             return createPortal(
               <div
                 ref={menuRef}
@@ -603,17 +609,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
                 {dev.lan_ips && dev.lan_ips.length > 0 && (
                   <button
-                    className={`card-menu-item ${isLanNow ? 'active' : ''}`}
+                    className={`card-menu-item ${isSmartDirectActive ? 'active' : ''}`}
+                    title={
+                      hasRelays
+                        ? '在家优先局域网极速直连，出门离家后自动无缝切到中转 VPS'
+                        : '局域网直连'
+                    }
                     onClick={() => {
                       setMenuState(null);
-                      if (!isLanNow) {
-                        switchRoute(dev, 'lan');
+                      if (!isSmartDirectActive) {
+                        switchRoute(dev, hasRelays ? 'auto' : 'lan');
                       }
                     }}
                   >
                     <Wifi size={13} />
-                    <span>局域网直连 (LAN)</span>
-                    {isLanNow && <Check size={13} className="route-switcher-check" />}
+                    <span>{hasRelays ? '智能直连 (局域网优先)' : '局域网直连 (LAN)'}</span>
+                    {isSmartDirectActive && <Check size={13} className="route-switcher-check" />}
                   </button>
                 )}
                 {menuRelays.map((r) => {

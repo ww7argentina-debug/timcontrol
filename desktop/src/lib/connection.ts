@@ -610,6 +610,8 @@ export class TimControlSession {
   private latencySamples: number[] = [];
   private pendingPings = new Map<number, { sentAt: number; resolve?: (rtt: number) => void }>();
   private pingSeq = 0;
+  private lastActivityAt = 0;
+  private missedPings = 0;
 
   constructor(
     private readonly params: ConnectParams,
@@ -647,6 +649,8 @@ export class TimControlSession {
       }
       this.cipher = cipher;
       this.reconnectAttempts = 0;
+      this.lastActivityAt = Date.now();
+      this.missedPings = 0;
       this.attachRuntimeHandlers(transport, earlyPackets);
       this.cb.onStatus?.('connected', `${connLabel} (E2EE)`, kind, relayName, relayUrl);
       this.startPingLoop();
@@ -718,6 +722,7 @@ export class TimControlSession {
     }
     this.latencySamples = [];
     this.pendingPings.clear();
+    this.missedPings = 0;
   }
 
   // Happy-Eyeballs 4-Stage Smart Multi-Path Racing (OpenUU-inspired!):
@@ -952,6 +957,8 @@ export class TimControlSession {
   }
 
   private handleDecryptedMessage(msgType: number, payload: Uint8Array): void {
+    this.lastActivityAt = Date.now();
+    this.missedPings = 0;
     switch (msgType) {
       case MsgType.Frame: {
         const pkt = decodeFramePacket(payload);
@@ -1066,7 +1073,27 @@ export class TimControlSession {
 
   private startPingLoop(): void {
     const sendPing = () => {
-      void this.sendSinglePing(2500);
+      const tr = this.transportObj;
+      if (!tr || !tr.isOpen()) return;
+      void this.sendSinglePing(2500).then((rtt) => {
+        if (this.transportObj !== tr || this.closedByUser) return;
+        if (rtt !== null) {
+          this.missedPings = 0;
+          return;
+        }
+        // If frames or other encrypted packets arrived recently, don't treat a single slow pong as dead
+        if (Date.now() - this.lastActivityAt < 4500) {
+          this.missedPings = 0;
+          return;
+        }
+        this.missedPings += 1;
+        if (this.missedPings >= 3) {
+          // Half-open dead socket (e.g. Wi-Fi -> 5G hotspot or Mac sleep/wake):
+          // force close so auto-reconnect immediately fails over to Relay VPS!
+          this.missedPings = 0;
+          tr.close();
+        }
+      });
     };
     sendPing();
     this.pingTimer = window.setInterval(sendPing, 2000);

@@ -205,19 +205,24 @@ export const App: React.FC = () => {
   );
 
   const activeRoutesByDevice = useMemo(() => {
-    const out: Record<string, { transport?: TransportKind; relayName?: string; relayUrl?: string }> = {};
+    const out: Record<
+      string,
+      { transport?: TransportKind; relayName?: string; relayUrl?: string; routeMode?: RouteMode }
+    > = {};
     for (const [tabKey, entry] of sessionRegistryRef.current.entries()) {
       const isFocusedTab = Boolean(activeTabId && tabKey === activeTabId);
+      const tabMatch = tabs.find((t) => t.tabId === tabKey);
       if (!out[entry.deviceId] || isFocusedTab) {
         out[entry.deviceId] = {
           transport: entry.transport,
           relayName: entry.relayName,
           relayUrl: entry.relayUrl,
+          routeMode: tabMatch?.routeMode,
         };
       }
     }
     return out;
-  }, [activeTabId, sessionRouteVersion]);
+  }, [activeTabId, sessionRouteVersion, tabs]);
 
   useEffect(() => {
     void window.timcontrol?.isFullscreen?.().then((fs) => {
