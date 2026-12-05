@@ -11,6 +11,7 @@ set -euo pipefail
 #
 # 3) 常用管理命令：
 #   sudo timcontrol-ctl status                                   # 查看状态、密钥与中继配置
+#   sudo timcontrol-ctl enable-tls --domain 你的域名              # 一键启用原生 443 TLS（自动匹配 acme.sh/Let's Encrypt 证书，零反代）
 #   sudo timcontrol-ctl detect-proxy [--domain 你的域名]          # 检测 80/443 反代、面板与 SSL 证书
 #   sudo timcontrol-ctl add-relay --relay URL --relay-secret S   # 为本机追加/更新备用中继（多中继容灾）
 #   sudo timcontrol-ctl upgrade [--force]                        # 一键在线升级
@@ -36,6 +37,9 @@ ADD_RELAY_URL=""
 RELAY_SECRET=""
 ACCESS_SECRET=""
 DOMAIN=""
+TLS_CERT=""
+TLS_KEY=""
+TLS_PORT="443"
 DEVICE_NAME="$(hostname)"
 DEVICE_GROUP=""
 LAN_PORT="17890"
@@ -70,6 +74,9 @@ while [[ $# -gt 0 ]]; do
     --relay-secret|--secret) RELAY_SECRET="$2"; shift 2 ;;
     --access-secret) ACCESS_SECRET="$2"; shift 2 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
+    --cert|--tls-cert) TLS_CERT="$2"; shift 2 ;;
+    --key|--tls-key) TLS_KEY="$2"; shift 2 ;;
+    --tls-port) TLS_PORT="$2"; shift 2 ;;
     --name) DEVICE_NAME="$2"; shift 2 ;;
     --group) DEVICE_GROUP="$2"; shift 2 ;;
     --lan-port) LAN_PORT="$2"; LAN_PORT_SET="1"; shift 2 ;;
@@ -334,6 +341,79 @@ extract_proc_name() {
   echo "$proc"
 }
 
+FOUND_CERT=""
+FOUND_KEY=""
+
+find_cert_pair_for_domain() {
+  local dom="$1"
+  FOUND_CERT=""
+  FOUND_KEY=""
+  [[ -z "$dom" ]] && return 1
+
+  local parent_wild=""
+  if [[ "$dom" == *.*.* ]]; then
+    parent_wild="*.${dom#*.}"
+  fi
+
+  local candidates=()
+  local dir d
+  for d in "$dom" "$parent_wild"; do
+    [[ -z "$d" ]] && continue
+    # acme.sh (root & normal user homes)
+    candidates+=(
+      "/root/.acme.sh/${d}_ecc/fullchain.cer|/root/.acme.sh/${d}_ecc/${d}.key"
+      "/root/.acme.sh/${d}/fullchain.cer|/root/.acme.sh/${d}/${d}.key"
+      "/root/.acme.sh/${d}_ecc/${d}.cer|/root/.acme.sh/${d}_ecc/${d}.key"
+      "/root/.acme.sh/${d}/${d}.cer|/root/.acme.sh/${d}/${d}.key"
+      "/etc/letsencrypt/live/${d}/fullchain.pem|/etc/letsencrypt/live/${d}/privkey.pem"
+      "/www/server/panel/vhost/cert/${d}/fullchain.pem|/www/server/panel/vhost/cert/${d}/privkey.pem"
+      "/etc/nginx/ssl/${d}.pem|/etc/nginx/ssl/${d}.key"
+      "/etc/nginx/ssl/${d}.crt|/etc/nginx/ssl/${d}.key"
+      "/etc/nginx/certs/${d}.pem|/etc/nginx/certs/${d}.key"
+      "/etc/nginx/certs/${d}.crt|/etc/nginx/certs/${d}.key"
+    )
+    for dir in /home/*/.acme.sh/"${d}_ecc" /home/*/.acme.sh/"${d}"; do
+      [[ -d "$dir" ]] || continue
+      candidates+=(
+        "${dir}/fullchain.cer|${dir}/${d}.key"
+        "${dir}/${d}.cer|${dir}/${d}.key"
+      )
+    done
+  done
+
+  local pair c k
+  for pair in "${candidates[@]}"; do
+    c="${pair%%|*}"
+    k="${pair#*|}"
+    if [[ -s "$c" && -s "$k" ]]; then
+      FOUND_CERT="$c"
+      FOUND_KEY="$k"
+      return 0
+    fi
+  done
+  return 1
+}
+
+open_firewall_tcp_port() {
+  local port="$1"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow "${port}/tcp" >/dev/null 2>&1 || true
+  fi
+  if command -v iptables >/dev/null 2>&1; then
+    if iptables -S INPUT 2>/dev/null | grep -Eq '(-j REJECT|-j DROP|-P INPUT DROP)'; then
+      if ! iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+        iptables -I INPUT 1 -p tcp --dport "$port" -j ACCEPT 2>/dev/null || true
+        echo "  → 已在系统 iptables 前部插入放行 TCP ${port}（适配甲骨文云 OCI / 默认防火墙）"
+      fi
+      if command -v netfilter-persistent >/dev/null 2>&1; then
+        netfilter-persistent save >/dev/null 2>&1 || true
+      elif [[ -d /etc/iptables ]]; then
+        iptables-save >/etc/iptables/rules.v4 2>/dev/null || true
+      fi
+    fi
+  fi
+}
+
 detect_vps_proxy_and_tls() {
   local dom="${DOMAIN:-}"
   local display_dom="${dom:-relay.你的域名.com}"
@@ -422,26 +502,39 @@ detect_vps_proxy_and_tls() {
   p443_lc="$(echo "${proc443:-}" | tr '[:upper:]' '[:lower:]')"
 
   if [[ -z "$sock443" ]]; then
-    echo "  [检测结论] 443 端口空闲！推荐以下两种接入方式（任选其一）："
-    echo ""
-    echo "  ▶ 方式 A（推荐 · 域名 wss://${display_dom}，自动免费 HTTPS 证书）："
-    echo "    安装超轻量 Caddy 并写入 /etc/caddy/Caddyfile："
-    echo "      apt-get update && apt-get install -y caddy"
-    echo "      cat >/etc/caddy/Caddyfile <<'CADDY'"
-    echo "      ${display_dom} {"
-    echo "          reverse_proxy 127.0.0.1:${RELAY_PORT}"
-    echo "      }"
-    echo "      CADDY"
-    echo "      systemctl enable --now caddy && systemctl reload caddy"
-    echo "    （需在云厂商安全组放行 TCP 80 与 443；完成后 Mac 填 wss://${display_dom}）"
-    echo ""
-    echo "  ▶ 方式 B（零反代最快直用 · 端到端流量本就 AES-256-GCM 加密）："
-    echo "    在云厂商安全组放行 TCP ${RELAY_PORT}，Mac 直接填写："
-    if [[ -n "$dom" ]]; then
-      echo "      ws://${dom}:${RELAY_PORT}"
+    if [[ -n "$dom" ]] && find_cert_pair_for_domain "$dom"; then
+      echo "  [检测结论] 443 端口空闲且已发现现成域名证书！"
+      echo "  ▶ 方式 A（最省内存 · 零反代原生 TLS，0 额外进程，自动热更新证书）："
+      echo "      sudo timcontrol-ctl enable-tls --domain ${dom}"
+      echo "    （检测到证书：${FOUND_CERT}；执行后自动监听 443 并放行 iptables，Mac 填 wss://${dom}）"
+      echo ""
+      echo "  ▶ 方式 B（零 TLS 最快直用 · 端到端流量本就 AES-256-GCM 加密）："
+      echo "    放行 TCP ${RELAY_PORT}，Mac 直接填写：ws://${dom}:${RELAY_PORT}"
     else
-      echo "      ws://${pub_ip}:${RELAY_PORT}"
+      echo "  [检测结论] 443 端口空闲！推荐以下两种接入方式（任选其一）："
+      echo ""
+      echo "  ▶ 方式 A（推荐 · 域名 wss://${display_dom}，自动免费 HTTPS 证书）："
+      echo "    安装超轻量 Caddy 并写入 /etc/caddy/Caddyfile："
+      echo "      apt-get update && apt-get install -y caddy"
+      echo "      cat >/etc/caddy/Caddyfile <<'CADDY'"
+      echo "      ${display_dom} {"
+      echo "          reverse_proxy 127.0.0.1:${RELAY_PORT}"
+      echo "      }"
+      echo "      CADDY"
+      echo "      systemctl enable --now caddy && systemctl reload caddy"
+      echo "    （若已有证书也可用：sudo timcontrol-ctl enable-tls --domain ${display_dom} --cert 证书路径 --key 私钥路径）"
+      echo ""
+      echo "  ▶ 方式 B（零反代最快直用 · 端到端流量本就 AES-256-GCM 加密）："
+      echo "    在云厂商安全组放行 TCP ${RELAY_PORT}，Mac 直接填写："
+      if [[ -n "$dom" ]]; then
+        echo "      ws://${dom}:${RELAY_PORT}"
+      else
+        echo "      ws://${pub_ip}:${RELAY_PORT}"
+      fi
     fi
+  elif [[ "$p443_lc" == *timcontrol-rela* ]]; then
+    echo "  [检测结论] 443 端口已由 WANG Control 原生 TLS 中继 (timcontrol-relay) 接管！"
+    echo "  ▶ Mac 端直接填写：wss://${display_dom}（已启用证书自动热更新，零额外反代进程）"
   elif [[ "$p443_lc" == *nginx* || "$p443_lc" == *openresty* ]]; then
     echo "  [检测结论] 443 端口正由 Nginx / OpenResty 占用！"
     if [[ -d /www/server/panel ]]; then
@@ -600,10 +693,8 @@ EOF
   systemctl daemon-reload
   systemctl enable --now timcontrol-relay
 
-  echo "[Relay 4/4] 放行 UFW 防火墙端口 ${RELAY_PORT}/tcp（如启用）..."
-  if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-    ufw allow "${RELAY_PORT}/tcp" >/dev/null || true
-  fi
+  echo "[Relay 4/4] 放行系统防火墙端口 ${RELAY_PORT}/tcp..."
+  open_firewall_tcp_port "$RELAY_PORT"
 
   if [[ "$quiet_summary" != "1" ]]; then
     local pub_ip
@@ -791,6 +882,123 @@ do_install_vps() {
   echo "================================================================"
 }
 
+do_enable_tls() {
+  if [[ ! -x "$RELAY_BIN" ]]; then
+    echo "本机尚未安装 timcontrol-relay，请先运行 install-vps 或 install-relay。" >&2
+    exit 1
+  fi
+
+  local cert="$TLS_CERT"
+  local key="$TLS_KEY"
+
+  if [[ -z "$cert" || -z "$key" ]]; then
+    # If --domain omitted, try auto-picking when exactly one acme.sh cert exists
+    if [[ -z "$DOMAIN" && -d /root/.acme.sh ]]; then
+      local found_doms=()
+      local d bn
+      for d in /root/.acme.sh/*_ecc; do
+        [[ -d "$d" ]] || continue
+        bn="$(basename "$d")"
+        found_doms+=("${bn%_ecc}")
+      done
+      if [[ ${#found_doms[@]} -eq 1 ]]; then
+        DOMAIN="${found_doms[0]}"
+        echo "[TLS] 未指定 --domain，自动识别到证书域名：${DOMAIN}"
+      fi
+    fi
+
+    if [[ -z "$DOMAIN" ]]; then
+      echo "请指定域名或证书路径，例如：" >&2
+      echo "  sudo timcontrol-ctl enable-tls --domain sg1.coldshrink.cc" >&2
+      echo "  或 sudo timcontrol-ctl enable-tls --cert /path/fullchain.cer --key /path/domain.key" >&2
+      exit 1
+    fi
+
+    if ! find_cert_pair_for_domain "$DOMAIN"; then
+      echo "未在常见路径（/root/.acme.sh、/etc/letsencrypt/live、宝塔等）找到 ${DOMAIN} 的完整证书和私钥。" >&2
+      echo "请手动指定：sudo timcontrol-ctl enable-tls --domain ${DOMAIN} --cert 证书路径 --key 私钥路径" >&2
+      exit 1
+    fi
+    cert="$FOUND_CERT"
+    key="$FOUND_KEY"
+  fi
+
+  if [[ ! -s "$cert" || ! -s "$key" ]]; then
+    echo "证书或私钥文件不存在或为空：cert=${cert} key=${key}" >&2
+    exit 1
+  fi
+
+  local sock proc proc_lc
+  sock="$(detect_port_listener "$TLS_PORT")"
+  proc="$(extract_proc_name "$sock")"
+  proc_lc="$(echo "${proc:-}" | tr '[:upper:]' '[:lower:]')"
+  if [[ -n "$sock" && "$proc_lc" != *timcontrol-rela* ]]; then
+    echo "错误：端口 ${TLS_PORT} 正被其他进程占用（${proc:-未知进程}），已安全中止，避免影响原有服务。" >&2
+    echo "如需改用其他端口可加 --tls-port 8443，或通过现有反代转发到 127.0.0.1:${RELAY_PORT}。" >&2
+    exit 1
+  fi
+
+  echo "[TLS 1/4] 匹配到证书文件："
+  echo "  Cert : ${cert}"
+  echo "  Key  : ${key}"
+
+  echo "[TLS 2/4] 写入原生 TLS 配置（公网 :${TLS_PORT} HTTPS/WSS + 本地回环 127.0.0.1:${RELAY_PORT}）..."
+  "$RELAY_BIN" --config "${CONFIG_DIR}/relay.json" \
+    --listen ":${TLS_PORT}" \
+    --local-listen "127.0.0.1:${RELAY_PORT}" \
+    --tls-cert "$cert" \
+    --tls-key "$key" \
+    --save --print-config >/dev/null
+
+  echo "[TLS 3/4] 放行系统防火墙 TCP ${TLS_PORT}..."
+  open_firewall_tcp_port "$TLS_PORT"
+
+  echo "[TLS 4/4] 重启 timcontrol-relay 并校验 HTTPS 连通性..."
+  systemctl restart timcontrol-relay
+  sleep 1
+  if ! systemctl is-active --quiet timcontrol-relay; then
+    echo "错误：timcontrol-relay 启动失败，最近日志如下：" >&2
+    journalctl -u timcontrol-relay -n 20 --no-pager >&2 || true
+    exit 1
+  fi
+
+  local local_ok="0"
+  local pub_ok="0"
+  if curl -kfsS --max-time 4 "https://127.0.0.1:${TLS_PORT}/health" >/dev/null 2>&1; then
+    local_ok="1"
+  fi
+  if [[ -n "$DOMAIN" ]]; then
+    local test_url="https://${DOMAIN}/health"
+    [[ "$TLS_PORT" != "443" ]] && test_url="https://${DOMAIN}:${TLS_PORT}/health"
+    if curl -fsS --max-time 6 "$test_url" >/dev/null 2>&1; then
+      pub_ok="1"
+    fi
+  fi
+
+  local wss_url="wss://${DOMAIN:-你的域名}"
+  [[ "$TLS_PORT" != "443" ]] && wss_url="${wss_url}:${TLS_PORT}"
+  local rsec
+  rsec="$(read_json_field "${CONFIG_DIR}/relay.json" "relay_secret")"
+
+  echo ""
+  echo "================================================================"
+  echo "  ✅ WANG Control 原生 TLS 中继已启用（0 反代进程 · 自动热重载证书）"
+  echo "----------------------------------------------------------------"
+  echo "  公网监听     : :${TLS_PORT} (HTTPS / WSS)"
+  echo "  本地回环     : 127.0.0.1:${RELAY_PORT} (本机 Agent 零延迟直连)"
+  echo "  TLS 证书     : ${cert}"
+  echo "  中继地址     : ${wss_url}"
+  [[ -n "$rsec" ]] && echo "  中继密钥     : ${rsec}"
+  if [[ "$pub_ok" == "1" ]]; then
+    echo "  连通性校验   : ✅ 公网 HTTPS 证书与端口完全打通！"
+  elif [[ "$local_ok" == "1" ]]; then
+    echo "  连通性校验   : ✅ 本机 443 TLS 正常；⚠️ 公网访问未通，请在云厂商安全列表放行 TCP ${TLS_PORT}！"
+  else
+    echo "  连通性校验   : ⚠️ 请执行 journalctl -u timcontrol-relay -n 20 查看日志"
+  fi
+  echo "================================================================"
+}
+
 do_add_relay() {
   local target_url="${ADD_RELAY_URL:-$RELAY_URL}"
   if [[ ! -x "$AGENT_BIN" ]]; then
@@ -898,10 +1106,14 @@ do_status() {
   if [[ -x "$RELAY_BIN" ]]; then
     echo -n "Relay 版本 : "; "$RELAY_BIN" --version 2>/dev/null || echo "unknown"
     echo -n "Relay 服务 : "; systemctl is-active timcontrol-relay 2>/dev/null || echo "inactive"
-    local raddr rsec
+    local raddr rladdr rsec rcert
     raddr="$(read_json_field "${CONFIG_DIR}/relay.json" "listen_addr")"
+    rladdr="$(read_json_field "${CONFIG_DIR}/relay.json" "local_addr")"
     rsec="$(read_json_field "${CONFIG_DIR}/relay.json" "relay_secret")"
+    rcert="$(read_json_field "${CONFIG_DIR}/relay.json" "tls_cert")"
     [[ -n "$raddr" ]] && echo "中继监听   : ${raddr}"
+    [[ -n "$rladdr" ]] && echo "本地回环   : ${rladdr}"
+    [[ -n "$rcert" ]] && echo "原生 TLS   : 已启用 (${rcert})"
     [[ -n "$rsec" ]] && echo "中继密钥   : ${rsec}"
   fi
   if systemctl list-unit-files | grep -q "^timcontrol-desktop.service"; then
@@ -913,6 +1125,7 @@ case "$CMD" in
   install-vps)     do_install_vps ;;
   install-relay)   do_install_relay ;;
   install-agent)   do_install_agent ;;
+  enable-tls)      do_enable_tls ;;
   add-relay)       do_add_relay ;;
   detect-proxy)    detect_vps_proxy_and_tls ;;
   install-desktop) setup_headless_desktop ;;
@@ -933,6 +1146,7 @@ WANG Control Ubuntu / Linux 一键管理工具
   sudo timcontrol-ctl install-vps     [--domain D] [--port 17880] [--name N] [--access-secret K] [--relay-secret S]
   sudo timcontrol-ctl install-agent   [--name N] [--access-secret K] [--group G] [--relay URL --relay-secret S] [--no-lan] [--with-desktop]
   sudo timcontrol-ctl install-relay   [--domain D] [--port 17880] [--secret S]
+  sudo timcontrol-ctl enable-tls      --domain D [--cert C --key K] [--tls-port 443]  一键启用原生 443 TLS（免 Caddy/Nginx）
   sudo timcontrol-ctl add-relay       --relay URL [--relay-secret S]   为本机追加/更新备用中继
   sudo timcontrol-ctl detect-proxy    [--domain D] [--port 17880]      自动检测 80/443 反代、面板与 SSL 证书
   sudo timcontrol-ctl install-desktop                                  为无显示器服务器配置 1080p 虚拟桌面
