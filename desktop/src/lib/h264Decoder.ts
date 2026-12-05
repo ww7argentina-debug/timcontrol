@@ -37,7 +37,8 @@ export class WebCodecsH264Decoder {
           const p = annexB[i + scLen + 1].toString(16).padStart(2, '0');
           const c = annexB[i + scLen + 2].toString(16).padStart(2, '0');
           const l = annexB[i + scLen + 3].toString(16).padStart(2, '0');
-          return `avc1.${p}${c}${l}`.toUpperCase();
+          // RFC 6381 / WebCodecs requires lowercase "avc1." prefix; only hex profile/level bytes are uppercased!
+          return `avc1.${(p + c + l).toUpperCase()}`;
         }
       }
     }
@@ -102,7 +103,7 @@ export class WebCodecsH264Decoder {
       return true;
     } catch (err) {
       console.warn('[timcontrol] WebCodecs configure failed:', err);
-      this.handleDecoderError(err instanceof Error ? err.message : String(err));
+      this.handleDecoderError(`${codec}: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }

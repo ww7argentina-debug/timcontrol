@@ -316,7 +316,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           }
           frameCounterRef.current += 1;
         },
-        () => {
+        (reason) => {
           // Auto-fallback to incremental JPEG if hardware/software H.264 decoder encounters persistent errors
           setPreferH264(false);
           h264DecoderRef.current?.reset();
@@ -324,9 +324,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           setDropToast({
             kind: 'done',
             title: 'H.264 解码异常，已自动切换为 JPEG 增量流',
-            detail: '可随时点击工具栏编码按钮重新切换',
+            detail: reason ? `原因：${reason}` : '可随时点击工具栏编码按钮重新切换',
           });
-          dropToastTimerRef.current = window.setTimeout(() => setDropToast(null), 3600);
+          dropToastTimerRef.current = window.setTimeout(() => setDropToast(null), 5000);
         }
       );
     }
@@ -1572,6 +1572,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                   className={`btn btn-sm toolbar-btn-codec ${preferH264 ? 'btn-primary' : ''}`}
                   title={`切换视频编码：H.264 硬解 (${hostInfo.h264_encoder}) vs 脏矩形分块高清`}
                   onClick={() => {
+                    h264DecoderRef.current?.reset();
                     setPreferH264((v) => !v);
                     refocusDesktop();
                   }}
