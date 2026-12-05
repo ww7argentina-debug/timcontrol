@@ -42,10 +42,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings });
-  const [appVersion, setAppVersion] = useState('0.4.1');
+  const [appVersion, setAppVersion] = useState('0.5.4');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [showRelaySec, setShowRelaySec] = useState(false);
-  const [showGhToken, setShowGhToken] = useState(false);
   const [copiedAccess, setCopiedAccess] = useState(false);
 
   const [updateMsg, setUpdateMsg] = useState('');
@@ -105,7 +104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     setChecking(true);
     setUpdateMsgKind('info');
-    setUpdateMsg('正在向 GitHub Releases 检查最新版本...');
+    setUpdateMsg('正在检查最新版本...');
     try {
       const res = await window.timcontrol.checkUpdate({
         repo: form.githubRepo,
@@ -159,8 +158,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       subtitle: '可选配置：外出跨网时自动穿透中继，在家仍保持局域网零延迟直连',
     },
     update: {
-      title: '软件更新与仓库',
-      subtitle: '在线一键更新 Mac 客户端，或配置远程被控端升级源',
+      title: '软件更新',
+      subtitle: '检查并一键安装最新版 WANG Control 客户端',
     },
   };
 
@@ -452,42 +451,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="settings-group-card">
                   <div className="settings-group-head">
                     <div className="settings-group-title">
-                      <span>GitHub Release 升级源</span>
+                      <span>升级说明</span>
                     </div>
-                    <span className="badge badge-muted">公开仓库免 Token</span>
+                    <span className="badge badge-muted">自动保留配置</span>
                   </div>
-
-                  <div className="field" style={{ marginBottom: 12 }}>
-                    <label>GitHub 仓库 (owner/repo)</label>
-                    <input
-                      className="glass-input"
-                      style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
-                      placeholder="ww7argentina-debug/timcontrol"
-                      value={form.githubRepo}
-                      onChange={(e) => setForm({ ...form, githubRepo: e.target.value })}
-                    />
-                  </div>
-
-                  <div className="field" style={{ marginBottom: 0 }}>
-                    <label>GitHub Token（可选，仅私有仓库必填）</label>
-                    <div className="secret-input-row">
-                      <input
-                        className="glass-input"
-                        style={{ flex: 1 }}
-                        type={showGhToken ? 'text' : 'password'}
-                        placeholder="ghp_...（公开仓库留空即可）"
-                        value={form.githubToken}
-                        onChange={(e) => setForm({ ...form, githubToken: e.target.value })}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setShowGhToken((v) => !v)}
-                      >
-                        {showGhToken ? <EyeOff size={13} /> : <Eye size={13} />}
-                        {showGhToken ? '隐藏' : '显示'}
-                      </button>
-                    </div>
+                  <div className="field-hint" style={{ marginTop: 0, lineHeight: 1.7 }}>
+                    <div>• Mac 客户端一键升级后会自动重启，并保留已保存密钥与本地网络权限。</div>
+                    <div>• Windows / Linux 被控端连接后，可点击顶部工具栏「升级」远程同步到最新版本。</div>
                   </div>
                 </div>
               </>

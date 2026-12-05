@@ -912,7 +912,7 @@ func upgradeSetupSelf(repo, token string) (bool, string, error) {
 }
 
 func doUpgrade() {
-	setBusy(true, "正在从 GitHub Releases 检查并升级服务与向导界面...")
+	setBusy(true, "正在检查最新版本并升级服务与向导界面...")
 
 	go func() {
 		relaunchSelf := false

@@ -1002,7 +1002,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       {
         kind: 'uploading',
         title: `正在远程升级「${tab.device.name}」被控端...`,
-        detail: '正在从 GitHub Releases 拉取最新版并替换系统服务',
+        detail: '正在下载最新版本并替换系统服务',
       },
       0
     );
@@ -1778,10 +1778,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             </div>
 
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6, marginTop: 12 }}>
-              将从 GitHub（<code style={{ color: '#93c5fd' }}>{settings.githubRepo || 'ww7argentina-debug/timcontrol'}</code>）拉取发布包。
               {agentUpToDate
                 ? '当前被控端已是最新版本，如需修复异常仍可点击「强制重装」。'
-                : '升级完成后被控端服务将自动重启并在数秒内无缝重连。'}
+                : '升级完成后被控端服务将自动重启，并在数秒内无缝重连。'}
             </div>
 
             <div className="modal-footer">

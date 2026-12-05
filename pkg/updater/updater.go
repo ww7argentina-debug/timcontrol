@@ -72,11 +72,11 @@ func FetchLatestRelease(repo, token string) (*ReleaseInfo, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("未找到仓库或 Release（若是私有仓库请传入 GitHub Token: --token 或设置 GITHUB_TOKEN）")
+		return nil, fmt.Errorf("未找到可用更新包，请检查网络后重试")
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("GitHub API 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("更新服务返回异常 (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var rel ReleaseInfo
@@ -151,7 +151,7 @@ func UpgradeExecutableAt(component, targetExe, currentVer, repo, token string, f
 		}
 	}
 	if downloadURL == "" {
-		return nil, fmt.Errorf("Release %s 中未找到匹配当前平台的二进制文件: %s", rel.TagName, wantAsset)
+		return nil, fmt.Errorf("版本 %s 中未找到匹配当前系统的安装包: %s", rel.TagName, wantAsset)
 	}
 
 	tmpPath := fmt.Sprintf("%s.new.%d", targetExe, time.Now().UnixNano())

@@ -574,7 +574,7 @@ app.whenReady().then(() => {
     const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
     if (!resp.ok) {
       if (resp.status === 404) {
-        throw new Error('未找到 Release（私有仓库请在「设置」中填入 GitHub Token）');
+        throw new Error('暂未检测到可用更新包，请稍后重试');
       }
       throw new Error(`检查更新失败 (HTTP ${resp.status})`);
     }
