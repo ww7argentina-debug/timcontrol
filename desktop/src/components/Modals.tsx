@@ -62,7 +62,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.13');
+  const [appVersion, setAppVersion] = useState('0.6.14');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [copiedAccess, setCopiedAccess] = useState(false);
@@ -491,11 +491,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               )}
                               <button
                                 type="button"
-                                className={`btn btn-sm relay-toggle-btn ${entry.enabled ? 'is-on' : ''}`}
+                                role="switch"
+                                aria-checked={entry.enabled}
+                                aria-label={entry.enabled ? '已启用，点击停用此中继' : '已停用，点击启用此中继'}
+                                className={`relay-switch ${entry.enabled ? 'is-on' : ''}`}
                                 onClick={() => updateRelayEntry(entry.id, { enabled: !entry.enabled })}
-                                title={entry.enabled ? '点击暂时停用此中继' : '点击启用此中继'}
+                                title={entry.enabled ? '已启用（点击停用此中继）' : '已停用（点击启用此中继）'}
                               >
-                                {entry.enabled ? '已启用' : '已停用'}
+                                <span className="relay-switch-thumb" />
                               </button>
                               <button
                                 type="button"
