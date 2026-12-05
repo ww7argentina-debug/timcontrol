@@ -6,14 +6,14 @@ set -euo pipefail
 # 1) 家庭/局域网 Ubuntu 桌面一键安装（自动配置 X11 + 防火墙 + root 服务）：
 #   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
 #
-# 2) 公网 1C1G Ubuntu VPS 一键安装（中继 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）：
+# 2) 公网 1C1G Ubuntu VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）：
 #   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
 #
 # 3) 常用管理命令：
-#   sudo timcontrol-ctl status                                   # 查看状态、密钥与中继配置
+#   sudo timcontrol-ctl status                                   # 查看状态、密钥与中转配置
 #   sudo timcontrol-ctl enable-tls --domain 你的域名              # 一键启用原生 443 TLS（自动匹配 acme.sh/Let's Encrypt 证书，零反代）
 #   sudo timcontrol-ctl detect-proxy [--domain 你的域名]          # 检测 80/443 反代、面板与 SSL 证书
-#   sudo timcontrol-ctl add-relay --relay URL --relay-secret S   # 为本机追加/更新备用中继（多中继容灾）
+#   sudo timcontrol-ctl add-relay --relay URL --relay-secret S   # 为本机追加/更新备用中转（多中转容灾）
 #   sudo timcontrol-ctl upgrade [--force]                        # 一键在线升级
 #   sudo timcontrol-ctl install-desktop                          # 为无显示器服务器配置 1080p 虚拟桌面
 #   sudo timcontrol-ctl uninstall [--purge]                      # 一键卸载
@@ -535,7 +535,7 @@ detect_vps_proxy_and_tls() {
       fi
     fi
   elif [[ "$p443_lc" == *timcontrol-rela* ]]; then
-    echo "  [检测结论] 443 端口已由 WANG Control 原生 TLS 中继 (timcontrol-relay) 接管！"
+    echo "  [检测结论] 443 端口已由 WANG Control 原生 TLS 中转 (timcontrol-relay) 接管！"
     echo "  ▶ Mac 端直接填写：wss://${display_dom}（已启用证书自动热更新，零额外反代进程）"
   elif [[ "$p443_lc" == *nginx* || "$p443_lc" == *openresty* ]]; then
     echo "  [检测结论] 443 端口正由 Nginx / OpenResty 占用！"
@@ -572,9 +572,9 @@ detect_vps_proxy_and_tls() {
   elif [[ "$p443_lc" == *xray* || "$p443_lc" == *v2ray* || "$p443_lc" == *sing-box* || "$p443_lc" == *hysteria* || "$p443_lc" == *trojan* || "$p443_lc" == *realm* ]]; then
     echo "  [检测结论] 443 端口正由网络代理服务 (${proc443}) 占用！"
     echo "  ⚠ 强烈建议【不要】动 443 端口，避免影响原有服务。"
-    echo "  ▶ 推荐直接使用独立中继端口（所有桌面/终端/文件数据均已 ECDH + AES-256-GCM 端到端加密）："
+    echo "  ▶ 推荐直接使用独立中转端口（所有桌面/终端/文件数据均已 ECDH + AES-256-GCM 端到端加密）："
     echo "    1. 在云厂商安全组放行 TCP ${RELAY_PORT}"
-    echo "    2. Mac 端中继地址填写：ws://${dom:-$pub_ip}:${RELAY_PORT}"
+    echo "    2. Mac 端中转地址填写：ws://${dom:-$pub_ip}:${RELAY_PORT}"
   else
     echo "  [检测结论] 443 端口正由 ${proc443:-其他服务} 占用。"
     echo "  ▶ 方案 1：在你现有的 ${proc443:-反代} 中，将 ${display_dom} 的 HTTPS/WebSocket 反代到 http://127.0.0.1:${RELAY_PORT}，Mac 填 wss://${display_dom}。"
@@ -654,7 +654,7 @@ do_install_relay() {
   save_env
   install_self_ctl
 
-  echo "[Relay 1/4] 正在下载最新中继服务 timcontrol-relay-linux-${arch}..."
+  echo "[Relay 1/4] 正在下载最新中转服务 timcontrol-relay-linux-${arch}..."
   systemctl stop timcontrol-relay 2>/dev/null || true
   download_asset "timcontrol-relay-linux-${arch}" "$RELAY_BIN"
 
@@ -703,7 +703,7 @@ EOF
     pub_ip="$(detect_public_ip)"
     echo ""
     echo "================================================================"
-    echo "  WANG Control 中继服务一键安装完成！"
+    echo "  WANG Control 中转服务一键安装完成！"
     echo "----------------------------------------------------------------"
     if [[ -n "$DOMAIN" ]]; then
       echo "  推荐域名地址  : wss://${DOMAIN}（配置下方 443 反代后生效）"
@@ -795,7 +795,7 @@ EOF
   systemctl enable --now timcontrol-agent
 
   if [[ "$NO_LAN" == "1" ]]; then
-    echo "[Agent 6/6] 已禁用公网直连端口 17890（仅走加密中继，零额外端口暴露）..."
+    echo "[Agent 6/6] 已禁用公网直连端口 17890（仅走加密中转，零额外端口暴露）..."
   else
     echo "[Agent 6/6] 放行局域网防火墙端口（如启用 UFW）..."
     if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
@@ -827,7 +827,7 @@ EOF
     if [[ "$NO_LAN" != "1" ]]; then
       echo "  局域网地址 (LAN)    : ${lan_ip}:${LAN_PORT}"
     else
-      echo "  接入方式 (Mode)     : 纯加密中继模式（未开放 17890）"
+      echo "  接入方式 (Mode)     : 纯加密中转模式（未开放 17890）"
     fi
     echo "  连接密钥 (Secret)   : ${final_secret}"
     echo "  运行权限 (Service)  : root (systemd 开机自启)"
@@ -841,7 +841,7 @@ EOF
 
 do_install_vps() {
   echo "================================================================"
-  echo "  WANG Control 1C1G 公网 VPS 一键部署（中继 + 零冗余无桌面被控端）"
+  echo "  WANG Control 1C1G 公网 VPS 一键部署（中转 + 零冗余无桌面被控端）"
   echo "================================================================"
   # On a public VPS, default to disabling direct 17890 listener unless user explicitly set --lan-port
   if [[ "$LAN_PORT_SET" != "1" ]]; then
@@ -930,34 +930,34 @@ do_install_vps() {
   echo "----------------------------------------------------------------"
   echo "  已装组件         : ${relay_ver} + ${agent_ver}"
   if [[ "$auto_tls_enabled" == "1" ]]; then
-    echo "  中继监听         : :${TLS_PORT} (原生 HTTPS/WSS) + 127.0.0.1:${RELAY_PORT} (本地回环)"
+    echo "  中转监听         : :${TLS_PORT} (原生 HTTPS/WSS) + 127.0.0.1:${RELAY_PORT} (本地回环)"
   else
-    echo "  中继监听端口     : :${RELAY_PORT} (systemd 开机自启)"
+    echo "  中转监听端口     : :${RELAY_PORT} (systemd 开机自启)"
   fi
-  echo "  中继密钥 (Relay) : ${RELAY_SECRET}"
+  echo "  中转密钥 (Relay) : ${RELAY_SECRET}"
   if [[ -n "$DOMAIN" ]]; then
     if [[ "$auto_tls_enabled" == "1" ]]; then
       if [[ "$tls_fallback_from_443" == "1" ]]; then
         echo "  443 保护状态     : 443 仍归 ${port443_owner} 独享（零影响）"
-        echo "  中继地址 (就绪)  : ${preferred_url}  （请把 Mac 端该节点地址填为含 :${TLS_PORT} 端口！）"
+        echo "  中转地址 (就绪)  : ${preferred_url}  （请把 Mac 端该节点地址填为含 :${TLS_PORT} 端口！）"
       else
-        echo "  中继地址 (就绪)  : ${preferred_url}  （原生 TLS 已自动启用，请确认安全组已放行 TCP ${TLS_PORT}）"
+        echo "  中转地址 (就绪)  : ${preferred_url}  （原生 TLS 已自动启用，请确认安全组已放行 TCP ${TLS_PORT}）"
       fi
     else
-      echo "  中继地址 (推荐)  : ${preferred_url}  （完成上方 443 反代/证书配置后可用）"
-      echo "  中继地址 (直连)  : ws://${DOMAIN}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
+      echo "  中转地址 (推荐)  : ${preferred_url}  （完成上方 443 反代/证书配置后可用）"
+      echo "  中转地址 (直连)  : ws://${DOMAIN}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
     fi
   else
-    echo "  中继地址 (直连)  : ws://${pub_ip}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
+    echo "  中转地址 (直连)  : ws://${pub_ip}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
   fi
   echo "----------------------------------------------------------------"
   echo "  本 VPS 设备名    : ${final_name}（无桌面，Mac 连上自动进「终端」）"
   echo "  本 VPS 访问密钥  : ${final_secret}"
   echo "----------------------------------------------------------------"
   echo "  下一步："
-  echo "    1. 回到 Mac 端「偏好设置 → VPS 中继」点「保存配置」，绿灯亮起后侧边栏自动出现「${final_name}」。"
+  echo "    1. 回到 Mac 端「偏好设置 → 中转 VPS」点「保存配置」，绿灯亮起后侧边栏自动出现「${final_name}」。"
   echo "    2. 点击「${final_name}」，填入上方「本 VPS 访问密钥」即可直达 Root 终端！"
-  echo "    3. 在「偏好设置 → VPS 中继」点「一键同步」，家里其他在线主机也会立即挂载此中继！"
+  echo "    3. 在「偏好设置 → 中转 VPS」点「一键同步」，家里其他在线主机也会立即挂载此中转！"
   echo "================================================================"
 }
 
@@ -1092,9 +1092,9 @@ do_enable_tls() {
   echo ""
   echo "================================================================"
   if [[ "$tls_mode" == "autocert" ]]; then
-    echo "  ✅ WANG Control 内置自动 TLS 中继已启用（免 Caddy/Nginx · 自动签发续期）"
+    echo "  ✅ WANG Control 内置自动 TLS 中转已启用（免 Caddy/Nginx · 自动签发续期）"
   else
-    echo "  ✅ WANG Control 原生 TLS 中继已启用（0 反代进程 · 自动热重载证书）"
+    echo "  ✅ WANG Control 原生 TLS 中转已启用（0 反代进程 · 自动热重载证书）"
   fi
   echo "----------------------------------------------------------------"
   echo "  公网监听     : :${TLS_PORT} (HTTPS / WSS)"
@@ -1104,8 +1104,8 @@ do_enable_tls() {
   else
     echo "  TLS 证书     : ${cert}"
   fi
-  echo "  中继地址     : ${wss_url}"
-  [[ -n "$rsec" ]] && echo "  中继密钥     : ${rsec}"
+  echo "  中转地址     : ${wss_url}"
+  [[ -n "$rsec" ]] && echo "  中转密钥     : ${rsec}"
   if [[ "$pub_ok" == "1" ]]; then
     echo "  连通性校验   : ✅ 公网 HTTPS 证书与端口完全打通！"
   elif [[ "$tls_mode" == "autocert" ]]; then
@@ -1125,15 +1125,15 @@ do_add_relay() {
     exit 1
   fi
   if [[ -z "$target_url" ]]; then
-    echo "请指定中继地址，例如：sudo timcontrol-ctl add-relay --relay wss://relay.example.com --relay-secret 你的密钥" >&2
+    echo "请指定中转地址，例如：sudo timcontrol-ctl add-relay --relay wss://relay.example.com --relay-secret 你的密钥" >&2
     exit 1
   fi
   local args=(--config "${CONFIG_DIR}/agent.json" --add-relay "$target_url" --save --print-config)
   [[ -n "$RELAY_SECRET" ]] && args+=(--relay-secret "$RELAY_SECRET")
   "$AGENT_BIN" "${args[@]}" >/dev/null
   systemctl restart timcontrol-agent 2>/dev/null || true
-  echo "已追加/更新中继节点：${target_url}"
-  echo "当前已配置的全部中继：$(read_agent_relays "${CONFIG_DIR}/agent.json")"
+  echo "已追加/更新中转节点：${target_url}"
+  echo "当前已配置的全部中转：$(read_agent_relays "${CONFIG_DIR}/agent.json")"
 }
 
 do_upgrade() {
@@ -1177,7 +1177,7 @@ do_upgrade() {
   download_asset "timcontrol-linux.sh" "$CTL_BIN" 2>/dev/null || true
 
   if [[ "$upgraded" == "0" ]]; then
-    echo "本机尚未安装被控端或中继服务，请先运行安装命令。"
+    echo "本机尚未安装被控端或中转服务，请先运行安装命令。"
     exit 1
   fi
   echo "=== 升级完成！==="
@@ -1219,7 +1219,7 @@ do_status() {
     [[ -n "$name" ]] && echo "设备名称   : ${name}"
     [[ -n "$ip" ]] && echo "本机 IP    : ${ip}"
     [[ -n "$sec" ]] && echo "访问密钥   : ${sec}"
-    [[ -n "$relays" ]] && echo "已配中继   : ${relays}"
+    [[ -n "$relays" ]] && echo "已配中转   : ${relays}"
     echo "桌面状态   : $(detect_desktop_status_hint)"
   fi
   if [[ -x "$RELAY_BIN" ]]; then
@@ -1231,11 +1231,11 @@ do_status() {
     rsec="$(read_json_field "${CONFIG_DIR}/relay.json" "relay_secret")"
     rcert="$(read_json_field "${CONFIG_DIR}/relay.json" "tls_cert")"
     rauto="$(read_json_field "${CONFIG_DIR}/relay.json" "auto_tls_domain")"
-    [[ -n "$raddr" ]] && echo "中继监听   : ${raddr}"
+    [[ -n "$raddr" ]] && echo "中转监听   : ${raddr}"
     [[ -n "$rladdr" ]] && echo "本地回环   : ${rladdr}"
     [[ -n "$rcert" ]] && echo "原生 TLS   : 已有证书热重载 (${rcert})"
     [[ -n "$rauto" ]] && echo "内置 TLS   : Let's Encrypt 自动签发/续期 (${rauto})"
-    [[ -n "$rsec" ]] && echo "中继密钥   : ${rsec}"
+    [[ -n "$rsec" ]] && echo "中转密钥   : ${rsec}"
   fi
   if systemctl list-unit-files | grep -q "^timcontrol-desktop.service"; then
     echo -n "虚拟桌面   : "; systemctl is-active timcontrol-desktop 2>/dev/null || echo "inactive"
@@ -1260,7 +1260,7 @@ WANG Control Ubuntu / Linux 一键管理工具
 1) 局域网 Ubuntu 桌面一键安装（自动配置 X11 + 防火墙 + root 服务）:
    curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
 
-2) 公网 1C1G VPS 一键安装（中继 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）:
+2) 公网 1C1G VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）:
    curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
 
 子命令用法:
@@ -1268,12 +1268,12 @@ WANG Control Ubuntu / Linux 一键管理工具
   sudo timcontrol-ctl install-agent   [--name N] [--access-secret K] [--group G] [--relay URL --relay-secret S] [--no-lan] [--with-desktop]
   sudo timcontrol-ctl install-relay   [--domain D] [--port 17880] [--secret S]
   sudo timcontrol-ctl enable-tls      --domain D [--cert C --key K] [--tls-port 443]  一键启用原生 443 TLS（免 Caddy/Nginx）
-  sudo timcontrol-ctl add-relay       --relay URL [--relay-secret S]   为本机追加/更新备用中继
+  sudo timcontrol-ctl add-relay       --relay URL [--relay-secret S]   为本机追加/更新备用中转
   sudo timcontrol-ctl detect-proxy    [--domain D] [--port 17880]      自动检测 80/443 反代、面板与 SSL 证书
   sudo timcontrol-ctl install-desktop                                  为无显示器服务器配置 1080p 虚拟桌面
   sudo timcontrol-ctl upgrade         [--force]                        一键升级本机组件（保留配置）
   sudo timcontrol-ctl uninstall       [--purge]                        一键卸载（加 --purge 连同配置清理）
-  sudo timcontrol-ctl status                                           查看服务状态、中继与访问密钥
+  sudo timcontrol-ctl status                                           查看服务状态、中转与访问密钥
 EOF
     ;;
 esac

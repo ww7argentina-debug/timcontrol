@@ -8,7 +8,7 @@
 
 ## 核心特性
 
-- **4 级智能直连与穿透路由**：按 **局域网 IPv4 直连 → 公网 IPv6 直连 → WebRTC P2P 直连 → 海外 VPS 加密中继** 自动竞速连通，在家零绕道，外出无缝穿透。
+- **4 级智能直连与穿透路由**：按 **局域网 IPv4 直连 → 公网 IPv6 直连 → WebRTC P2P 直连 → 海外 VPS 加密中转** 自动竞速连通，在家零绕道，外出无缝穿透。
 - **全权限系统级控制**：
   - **Windows**：以 `LocalSystem` 服务运行（Session 0 + Session 1 桌面工作进程），完整支持 UAC 管理员弹窗、锁屏登录界面、系统级 `Ctrl+Alt+Del`（`SendSAS`）、实时远程锁屏。
   - **Ubuntu**：以 `root` 权限 `systemd` 服务运行，支持 X11 桌面/登录界面采集、`/dev/uinput` + XTest 精准输入，以及无头虚拟桌面。
@@ -62,7 +62,7 @@ timcontrol-ctl uninstall   # 一键卸载（加 --purge 同时清理本地配置
 1. 前往 [Releases 最新版本](https://github.com/ww7argentina-debug/timcontrol/releases/latest) 下载 **`TimControl-Agent-Setup-windows-amd64.exe`**。
 2. 右键以管理员身份运行（或直接双击允许 UAC 提权）：
    - 填写设备名称（如 `Win11-PC`）、自定义强访问密码（或点「随机生成」）；
-   - 如仅在局域网内使用，VPS 中继栏留空即可；
+   - 如仅在局域网内使用，中转 VPS 栏留空即可；
    - 点击 **「一键安装 / 保存并启动」**。
 3. 向导会自动安装到 `C:\Program Files\TimControl\`、注册开机自启的 `LocalSystem` 服务 `TimControlAgent` 并放行 Windows 防火墙端口（`17890/TCP`、`17891/UDP`）。
 
@@ -117,14 +117,14 @@ sudo journalctl -u timcontrol-agent -n 50 --no-pager   # 查看实时运行日�
 
 ---
 
-### 4. 海外 Ubuntu VPS 中继与无头虚拟桌面（外出跨网穿透，可选）
+### 4. 海外 Ubuntu 中转 VPS 与无头虚拟桌面（外出跨网穿透，可选）
 
-#### 部署中继服务（Relay）
+#### 部署中转服务（Relay）
 ```bash
 curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/timcontrol-linux.sh && \
 sudo bash /tmp/timcontrol-linux.sh install-relay --port 17880
 ```
-安装完成后记录终端输出的 `Relay URL` 和 `Relay Secret`，分别填入 Mac「设置 → VPS 中继」及各台被控机配置即可。
+安装完成后记录终端输出的 `Relay URL` 和 `Relay Secret`，分别填入 Mac「偏好设置 → 中转 VPS」及各台被控机配置即可。
 
 #### 为纯命令行无桌面 VPS/VM 安装被控端 + 1080p 虚拟桌面
 ```bash
@@ -247,5 +247,5 @@ Get-Service TimControlAgent
 | --- | --- | --- | --- |
 | Windows 被控端 | `17890/TCP`（直连）、`17891/UDP`（发现） | `C:\ProgramData\TimControl\agent.json` | `TimControlAgent`（LocalSystem） |
 | Ubuntu 被控端 | `17890/TCP`（直连）、`17891/UDP`（发现） | `/etc/timcontrol/agent.json` | `timcontrol-agent.service`（root） |
-| VPS 中继服务 | `17880/TCP`（信令与加密隧道） | `/etc/timcontrol/relay.json` | `timcontrol-relay.service` |
+| 中转 VPS 服务 | `17880/TCP`（信令与加密隧道） | `/etc/timcontrol/relay.json` | `timcontrol-relay.service` |
 | Mac 控制端 | 无监听端口 | Electron `localStorage`（仅存本机） | `/Applications/TimControl.app` |

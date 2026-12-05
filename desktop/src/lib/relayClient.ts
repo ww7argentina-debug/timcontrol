@@ -33,7 +33,7 @@ export function resolveRelayList(
     .filter(Boolean);
   return parts.map((url, idx) => ({
     id: idx === 0 ? 'relay-primary' : `relay-${idx + 1}`,
-    name: idx === 0 ? '主中继' : `备用中继 #${idx + 1}`,
+    name: idx === 0 ? '主中转' : `备用中转 #${idx + 1}`,
     url,
     secret: legacySecret || '',
     enabled: true,
@@ -92,7 +92,7 @@ export class RelaySubscriber {
 
   private connect(): void {
     if (this.stopped || !this.relayUrl.trim()) {
-      this.onStatus(false, '未配置 VPS 中继');
+      this.onStatus(false, '未配置中转 VPS');
       return;
     }
     let base = this.relayUrl.trim().replace(/\/+$/, '');
@@ -101,14 +101,14 @@ export class RelaySubscriber {
     else if (!base.startsWith('ws://') && !base.startsWith('wss://')) base = 'ws://' + base;
 
     const url = `${base}/ws/client?secret=${encodeURIComponent(this.relaySecret)}`;
-    this.onStatus(false, '正在连接 VPS 中继...');
+    this.onStatus(false, '正在连接中转 VPS...');
 
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
 
       ws.onopen = () => {
-        this.onStatus(true, 'VPS 中继已连接');
+        this.onStatus(true, '中转 VPS 已连接');
       };
 
       ws.onmessage = (ev) => {
@@ -125,7 +125,7 @@ export class RelaySubscriber {
       ws.onclose = () => {
         if (this.ws !== ws) return;
         this.ws = null;
-        this.onStatus(false, 'VPS 中继断开，自动重连中...');
+        this.onStatus(false, '中转 VPS 断开，自动重连中...');
         if (!this.stopped) {
           this.reconnectTimer = window.setTimeout(() => this.connect(), 3000);
         }
@@ -135,7 +135,7 @@ export class RelaySubscriber {
         // handled by onclose
       };
     } catch {
-      this.onStatus(false, '中继地址格式无效');
+      this.onStatus(false, '中转地址格式无效');
     }
   }
 }

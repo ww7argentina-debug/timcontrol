@@ -44,7 +44,7 @@ function describeRelayDeployTarget(rawUrl: string): { kind: 'empty' | 'domain' |
   if (!trimmed) {
     return {
       kind: 'empty',
-      text: '⚠ 如绑定了域名，请先填上方「中继地址」再点复制（才会带上域名）',
+      text: '⚠ 如绑定了域名，请先填上方「中转地址」再点复制（才会带上域名）',
     };
   }
   try {
@@ -70,7 +70,7 @@ function describeRelayDeployTarget(rawUrl: string): { kind: 'empty' | 'domain' |
   }
   return {
     kind: 'empty',
-    text: '⚠ 中继地址格式未识别，请填写如 wss://us1.yourdomain.com',
+    text: '⚠ 中转地址格式未识别，请填写如 wss://us1.yourdomain.com',
   };
 }
 
@@ -173,7 +173,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.22');
+  const [appVersion, setAppVersion] = useState('0.6.23');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -219,7 +219,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const id = `relay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const entry: RelayEntry = {
       id,
-      name: nextIdx === 1 ? '主中继 VPS' : `备用中继 #${nextIdx}`,
+      name: nextIdx === 1 ? '主中转 VPS' : `备用中转 #${nextIdx}`,
       url: '',
       secret: '',
       enabled: true,
@@ -251,7 +251,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .filter((r) => r.url.trim() || r.secret.trim())
       .map((r, i) => ({
         ...r,
-        name: r.name.trim() || (i === 0 ? '主中继 VPS' : `备用中继 #${i + 1}`),
+        name: r.name.trim() || (i === 0 ? '主中转 VPS' : `备用中转 #${i + 1}`),
         url: r.url.trim(),
       }));
     const firstEnabled = cleanedRelays.find((r) => r.enabled && r.url);
@@ -279,7 +279,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     setRelaySyncFeedback({
       kind: 'info',
-      text: `正在将已启用的中继配置加密推送到 ${connectedHosts.length} 台已连接主机...`,
+      text: `正在将已启用的中转配置加密推送到 ${connectedHosts.length} 台已连接主机...`,
     });
     try {
       const res = await onSyncRelaysToHosts(cleaned.relays || []);
@@ -668,9 +668,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {formRelays.length === 0 ? (
                   <div className="settings-group-card relay-empty-card">
                     <Server size={20} color="#60a5fa" style={{ opacity: 0.85 }} />
-                    <div className="relay-empty-title">尚未添加任何 VPS 中继节点</div>
+                    <div className="relay-empty-title">尚未添加任何中转 VPS 节点</div>
                     <div className="relay-empty-sub">
-                      点击上方「添加中继」填入 <code>wss://你的域名</code>（或 <code>ws://IP:17880</code>）与中继密钥，支持添加多台互为备份。
+                      点击上方「添加节点」填入 <code>wss://你的域名</code>（或 <code>ws://IP:17880</code>）与中转密钥，支持添加多台互为备份。
                     </div>
                     <button
                       type="button"
@@ -679,7 +679,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={addRelayEntry}
                     >
                       <Plus size={13} />
-                      添加第一台中继服务器
+                      添加第一台中转服务器
                     </button>
                   </div>
                 ) : (
@@ -717,7 +717,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 #{idx + 1} {idx === 0 ? '主' : '备'}
                               </span>
                               <div className="relay-summary-text">
-                                <span className="relay-summary-name">{entry.name.trim() || `中继 #${idx + 1}`}</span>
+                                <span className="relay-summary-name">{entry.name.trim() || `中转 #${idx + 1}`}</span>
                                 <span className="relay-summary-url">
                                   {displayHost || '未填写地址'}
                                 </span>
@@ -728,7 +728,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               onClick={(e) => e.stopPropagation()}
                             >
                               {missingSec ? (
-                                <span className="relay-live-pill warn" title="尚未填写中继密钥，点击展开填写或自动生成">
+                                <span className="relay-live-pill warn" title="尚未填写中转密钥，点击展开填写或自动生成">
                                   <span className="dot warn" />
                                   <span>缺密钥</span>
                                 </span>
@@ -750,10 +750,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 type="button"
                                 role="switch"
                                 aria-checked={entry.enabled}
-                                aria-label={entry.enabled ? '已启用，点击停用此中继' : '已停用，点击启用此中继'}
+                                aria-label={entry.enabled ? '已启用，点击停用此中转' : '已停用，点击启用此中转'}
                                 className={`relay-switch ${entry.enabled ? 'is-on' : ''}`}
                                 onClick={() => updateRelayEntry(entry.id, { enabled: !entry.enabled })}
-                                title={entry.enabled ? '已启用（点击停用此中继）' : '已停用（点击启用此中继）'}
+                                title={entry.enabled ? '已启用（点击停用此中转）' : '已停用（点击启用此中转）'}
                               >
                                 <span className="relay-switch-thumb" />
                               </button>
@@ -770,7 +770,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 type="button"
                                 className="btn btn-icon relay-mini-btn danger"
                                 onClick={() => removeRelayEntry(entry.id)}
-                                title="删除此中继"
+                                title="删除此中转"
                               >
                                 <Trash2 size={13} />
                               </button>
@@ -784,13 +784,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   <label>节点备注名称</label>
                                   <input
                                     className="glass-input"
-                                    placeholder={`中继节点 #${idx + 1}`}
+                                    placeholder={`中转节点 #${idx + 1}`}
                                     value={entry.name}
                                     onChange={(e) => updateRelayEntry(entry.id, { name: e.target.value })}
                                   />
                                 </div>
                                 <div className="field" style={{ marginBottom: 10 }}>
-                                  <label>中继地址 (Relay URL)</label>
+                                  <label>中转地址 (Relay URL)</label>
                                   <input
                                     className="glass-input"
                                     style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
@@ -802,7 +802,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </div>
 
                               <div className="field" style={{ marginBottom: 0 }}>
-                                <label>中继密钥 (Relay Secret)</label>
+                                <label>中转密钥 (Relay Secret)</label>
                                 <div className="secret-input-row">
                                   <input
                                     className="glass-input"
@@ -821,7 +821,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     type="button"
                                     className="btn btn-sm relay-gen-btn"
                                     onClick={() => handleGenerateRelaySecret(entry.id)}
-                                    title="随机生成 32 位高强度中继密钥"
+                                    title="随机生成 32 位高强度中转密钥"
                                   >
                                     <Sparkles size={12} color="#60a5fa" />
                                     随机
@@ -840,7 +840,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 </div>
                                 {missingSec && (
                                   <div className="field-hint" style={{ color: '#fbbf24', marginTop: 5 }}>
-                                    ⚠ 尚未填写中继密钥（可点右侧「随机」生成，或点下方复制部署命令自动生成）
+                                    ⚠ 尚未填写中转密钥（可点右侧「随机」生成，或点下方复制部署命令自动生成）
                                   </div>
                                 )}
                               </div>
@@ -890,12 +890,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="settings-group-title" style={{ marginBottom: 3 }}>
                           <Send size={13} color="#60a5fa" />
-                          <span>一键同步中继到已连接主机</span>
+                          <span>一键同步中转到已连接主机</span>
                         </div>
                         <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
                           {connectedHosts.length > 0
                             ? `当前在线已连接 ${connectedHosts.length} 台：${connectedHosts.map((h) => h.name).join('、')}（免敲命令，热加载即时生效）`
-                            : '先在侧边栏连接你的 Windows / Ubuntu 主机后，点此即可把上方中继列表一键下发，无需手动敲命令。'}
+                            : '先在侧边栏连接你的 Windows / Ubuntu 主机后，点此即可把上方中转列表一键下发，无需手动敲命令。'}
                         </div>
                       </div>
                       <button
@@ -946,10 +946,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 }
                               >
                                 <span className="relay-host-chip-name">{h.name}</span>
-                                <span className="relay-host-chip-ratio">
-                                  {h.mountedCount}/{enabledRelayCount}
-                                </span>
-                                {isFull && <Check size={11} style={{ flexShrink: 0 }} />}
+                                {h.mountedNames.length > 0 ? (
+                                  <span className="relay-host-chip-relays">
+                                    · {h.mountedNames.join(' / ')}
+                                  </span>
+                                ) : (
+                                  <span className="relay-host-chip-ratio">0/{enabledRelayCount}</span>
+                                )}
+                                {isFull ? (
+                                  <Check size={11} style={{ flexShrink: 0 }} />
+                                ) : (
+                                  h.mountedNames.length > 0 && (
+                                    <span className="relay-host-chip-ratio">
+                                      {h.mountedCount}/{enabledRelayCount}
+                                    </span>
+                                  )
+                                )}
                               </span>
                             );
                           })}
@@ -994,7 +1006,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
 
                 <div className="field-hint" style={{ marginTop: 0, lineHeight: 1.5 }}>
-                  提示：中继密钥仅用于节点认证，中继全程无法解密画面、键鼠与终端内容；新增或更换中继后，点上方按钮即可一键同步到所有在线被控端。
+                  提示：中转密钥仅用于节点认证，中转全程无法解密画面、键鼠与终端内容；新增或更换中转后，点上方按钮即可一键同步到所有在线被控端。
                 </div>
               </>
             )}

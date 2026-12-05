@@ -1594,8 +1594,8 @@ func paintWindow(hwnd uintptr) {
 	}
 	drawText(hdcMem, hFontBadge, copyCol, copyLabel, dip(boxCopySecret.x), dip(boxCopySecret.y), dip(boxCopySecret.w), dip(boxCopySecret.h), dtCenter|dtVCenter|dtSingleLine)
 
-	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "海外 VPS 中继地址（可选，仅在家局域网直连可留空）", dip(42), dip(363), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
-	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "VPS 中继密钥 / Relay Secret（可选）", dip(42), dip(431), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "海外中转 VPS 地址（可选，仅在家局域网直连可留空）", dip(42), dip(363), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
+	drawText(hdcMem, hFontLabel, 0xFF94A3B8, "中转 VPS 密钥 / Relay Secret（可选）", dip(42), dip(431), dip(596), dip(20), dtLeft|dtVCenter|dtSingleLine)
 
 	// macOS Auto-Start Toggle Row Text
 	drawText(hdcMem, hFontLabel, 0xFFE2E8F0, "开机自动启动并静默隐藏到托盘（后台服务已默认随系统自启）", dip(42), dip(515), dip(470), dip(22), dtLeft|dtVCenter|dtSingleLine)

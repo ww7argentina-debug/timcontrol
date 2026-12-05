@@ -620,7 +620,7 @@ export class TimControlSession {
         ? '正在通过中转 VPS 连接...'
         : this.params.routeMode === 'lan'
         ? '正在通过局域网直连（LAN）连接...'
-        : '正在竞速探测最佳线路（LAN → IPv6 → P2P → 中继）...';
+        : '正在竞速探测最佳线路（LAN → IPv6 → P2P → 中转）...';
     this.cb.onStatus?.('connecting', initMsg);
 
     try {
@@ -665,7 +665,7 @@ export class TimControlSession {
       case 'P2P':
         return 'WebRTC P2P 打洞直连';
       case 'Relay':
-        return 'VPS 加密中继';
+        return 'VPS 加密中转';
     }
   }
 
@@ -799,8 +799,8 @@ export class TimControlSession {
       this.cb.onStatus?.(
         'connecting',
         candidateRelays.length > 1
-          ? `[4/4] 尝试 VPS 加密中继 (${i + 1}/${candidateRelays.length} · ${label})...`
-          : '[4/4] 切换至海外 VPS 加密中继保底通道...'
+          ? `[4/4] 尝试中转 VPS (${i + 1}/${candidateRelays.length} · ${label})...`
+          : '[4/4] 切换至海外中转 VPS 加密保底通道...'
       );
       try {
         const httpBase = toHTTPBase(ep.url);
@@ -829,14 +829,14 @@ export class TimControlSession {
         return { transport: new WSClientTransport(ws), kind: 'Relay', relayName: label };
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);
-        relayErrors.push(candidateRelays.length > 1 ? `${label}: ${reason}` : `VPS 中继${reason}`);
+        relayErrors.push(candidateRelays.length > 1 ? `${label}: ${reason}` : `中转 VPS ${reason}`);
       }
     }
 
     if (candidateRelays.length === 1) {
-      throw new Error(relayErrors[0] || 'VPS 中继连接失败');
+      throw new Error(relayErrors[0] || '中转 VPS 连接失败');
     }
-    throw new Error(`全部 ${candidateRelays.length} 台 VPS 中继均连接失败（${relayErrors.join('；')}）`);
+    throw new Error(`全部 ${candidateRelays.length} 台中转 VPS 均连接失败（${relayErrors.join('；')}）`);
   }
 
   private performHandshake(transport: ClientTransport): Promise<{ cipher: E2EECipher; earlyPackets: Uint8Array[] }> {

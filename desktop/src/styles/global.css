@@ -3048,7 +3048,7 @@ select.select-sm {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 150px;
+  max-width: 220px;
   border: 1px solid rgba(148, 163, 184, 0.24);
   background: rgba(15, 23, 42, 0.55);
   color: var(--text-secondary);
@@ -3067,14 +3067,35 @@ select.select-sm {
 }
 
 .relay-host-chip-name {
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 84px;
+}
+
+.relay-host-chip-relays {
+  opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .relay-host-chip-ratio {
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.device-relay-badge {
+  max-width: 112px;
+}
+
+.device-relay-badge-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .relay-agent-card {

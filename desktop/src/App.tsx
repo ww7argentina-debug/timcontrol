@@ -493,15 +493,15 @@ export const App: React.FC = () => {
   const handleSyncRelaysToSingleDevice = useCallback(
     async (device: DeviceInfo) => {
       if (enabledRelays.length === 0) {
-        setScanHint('尚未启用任何 VPS 中继，请先点「配置」添加中继');
+        setScanHint('尚未启用任何中转 VPS，请先点「配置」添加中转');
         return;
       }
-      setScanHint(`正在将 ${enabledRelays.length} 台中继配置推送至「${device.name}」...`);
+      setScanHint(`正在将 ${enabledRelays.length} 台中转配置推送至「${device.name}」...`);
       const { succeeded, failed } = await handleSyncRelaysToHosts(enabledRelays, [device.id]);
       if (succeeded.length > 0) {
-        setScanHint(`已同步 ${enabledRelays.length} 台中继至「${device.name}」（热加载即时生效）`);
+        setScanHint(`已同步 ${enabledRelays.length} 台中转至「${device.name}」（热加载即时生效）`);
       } else {
-        setScanHint(`同步中继至「${device.name}」失败：${failed[0]?.error || '未知错误'}`);
+        setScanHint(`同步中转至「${device.name}」失败：${failed[0]?.error || '未知错误'}`);
       }
     },
     [enabledRelays, handleSyncRelaysToHosts]
@@ -657,7 +657,7 @@ export const App: React.FC = () => {
               />
               <h1>欢迎使用 WANG Control</h1>
               <p>
-                为你量身打造的私有全权限远程控制中心：在家自动局域网极速直连 Unraid 虚拟机与 Windows 主机，外出无缝通过你的海外 Ubuntu VPS 加密中继访问。
+                为你量身打造的私有全权限远程控制中心：在家自动局域网极速直连 Unraid 虚拟机与 Windows 主机，外出无缝通过你的海外 Ubuntu VPS 加密中转访问。
               </p>
             </div>
 
@@ -665,7 +665,7 @@ export const App: React.FC = () => {
               <div className="feature-card">
                 <Wifi size={20} color="#34d399" />
                 <h3>智能双通道直连</h3>
-                <p>优先探测家庭局域网直连（1~5ms，不走国外流量），外出自动秒切 VPS 加密中继，断网自动重连。</p>
+                <p>优先探测家庭局域网直连（1~5ms，不走国外流量），外出自动秒切 VPS 加密中转，断网自动重连。</p>
               </div>
               <div className="feature-card">
                 <Globe size={20} color="#60a5fa" />

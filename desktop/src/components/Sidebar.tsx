@@ -49,6 +49,44 @@ interface SidebarProps {
   onRemoveManual: (id: string) => void;
 }
 
+function getOrderedMountedRelays(
+  dev: DeviceInfo,
+  enabledRelays: RelayEntry[]
+): Array<{ url: string; name: string }> {
+  const rawMounted = dev.relay_endpoints || [];
+  if (rawMounted.length === 0) return [];
+  const mountedMap = new Map<string, string>();
+  for (const ep of rawMounted) {
+    const u = (ep.url || '').trim();
+    if (!u) continue;
+    mountedMap.set(u.replace(/\/+$/, ''), ep.name || u.replace(/^wss?:\/\//i, '').replace(/\/+$/, ''));
+  }
+  const seen = new Set<string>();
+  const out: Array<{ url: string; name: string }> = [];
+  for (const er of enabledRelays) {
+    const key = er.url.trim().replace(/\/+$/, '');
+    if (mountedMap.has(key) && !seen.has(key)) {
+      seen.add(key);
+      out.push({
+        url: er.url.trim(),
+        name: er.name.trim() || mountedMap.get(key) || key,
+      });
+    }
+  }
+  for (const ep of rawMounted) {
+    const u = (ep.url || '').trim();
+    const key = u.replace(/\/+$/, '');
+    if (u && !seen.has(key)) {
+      seen.add(key);
+      out.push({
+        url: u,
+        name: ep.name || u.replace(/^wss?:\/\//i, '').replace(/\/+$/, ''),
+      });
+    }
+  }
+  return out;
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   isMac,
   collapsed,
@@ -269,6 +307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   Array.isArray(dev.displays) &&
                   dev.displays.length === 1 &&
                   (dev.displays[0]?.name || '').toLowerCase() === 'headless';
+                const mountedRelays = getOrderedMountedRelays(dev, enabledRelays);
                 return (
                   <div
                     key={dev.id}
@@ -339,17 +378,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {dev.ipv6s && dev.ipv6s.length > 0 && (
                         <span className="badge badge-green">IPv6</span>
                       )}
-                      {dev.relay_endpoints && dev.relay_endpoints.length > 0 && (
+                      {mountedRelays.map((r) => (
                         <span
-                          className="badge badge-blue"
-                          title={`已在线挂载中继：${dev.relay_endpoints.map((r) => r.name || r.url).join('、')}`}
+                          key={r.url}
+                          className="badge badge-blue device-relay-badge"
+                          title={`已在线挂载中转：${r.name}（${r.url}）· 点右下角「...」可指定通过此中转连接`}
                         >
-                          <Globe size={10} />
-                          {dev.relay_endpoints.length === 1
-                            ? `已挂 ${dev.relay_endpoints[0].name || '中继'}`
-                            : `已挂 ${dev.relay_endpoints.length} 中继`}
+                          <Globe size={10} style={{ flexShrink: 0 }} />
+                          <span className="device-relay-badge-name">{r.name}</span>
                         </span>
-                      )}
+                      ))}
                       {dev.source === 'manual' && (
                         <span className="badge badge-muted">手动</span>
                       )}
@@ -471,7 +509,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                 >
                   <RefreshCw size={13} />
-                  <span>一键同步中继配置到此主机</span>
+                  <span>一键同步中转配置到此主机</span>
                 </button>
               )}
 
@@ -489,38 +527,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
 
               {(() => {
-                const rawMounted = dev.relay_endpoints || [];
-                let menuRelays: Array<{ url: string; name: string }> = [];
-                if (rawMounted.length > 0) {
-                  const mountedMap = new Map<string, string>();
-                  for (const ep of rawMounted) {
-                    const u = (ep.url || '').trim();
-                    if (!u) continue;
-                    mountedMap.set(u.replace(/\/+$/, ''), ep.name || u.replace(/^wss?:\/\//i, '').replace(/\/+$/, ''));
-                  }
-                  const seen = new Set<string>();
-                  for (const er of enabledRelays) {
-                    const key = er.url.trim().replace(/\/+$/, '');
-                    if (mountedMap.has(key) && !seen.has(key)) {
-                      seen.add(key);
-                      menuRelays.push({
-                        url: er.url.trim(),
-                        name: er.name.trim() || mountedMap.get(key) || key,
-                      });
-                    }
-                  }
-                  for (const ep of rawMounted) {
-                    const u = (ep.url || '').trim();
-                    const key = u.replace(/\/+$/, '');
-                    if (u && !seen.has(key)) {
-                      seen.add(key);
-                      menuRelays.push({
-                        url: u,
-                        name: ep.name || u.replace(/^wss?:\/\//i, '').replace(/\/+$/, ''),
-                      });
-                    }
-                  }
-                } else if (hasRelay && dev.source !== 'manual') {
+                let menuRelays = getOrderedMountedRelays(dev, enabledRelays);
+                if (menuRelays.length === 0 && hasRelay && dev.source !== 'manual') {
                   menuRelays = enabledRelays
                     .filter((r) => r.enabled && r.url.trim())
                     .map((r, i) => ({

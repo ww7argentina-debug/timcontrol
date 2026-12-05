@@ -114,7 +114,7 @@ const PRESETS: Record<
   'lan-fast': { label: '极速 2K', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
   'lan-4k': { label: '原生 4K', quality: 82, max_fps: 60, maxWidth: 0, bitrate_kbps: 10000 },
   smooth: { label: '流畅 1080p', quality: 66, max_fps: 60, maxWidth: 1920, bitrate_kbps: 3500 },
-  travel: { label: '省流中继', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
+  travel: { label: '省流中转', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
 };
 
 export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
@@ -1000,7 +1000,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           ? '公网 IPv6 直连'
           : transport === 'P2P'
           ? 'P2P 直连'
-          : 'VPS 加密中继';
+          : activeRelayName
+          ? `中转 VPS (${activeRelayName})`
+          : '中转 VPS';
       showTimedDropToast(
         {
           kind: 'done',
@@ -1419,7 +1421,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       ? 'IPv6'
       : transport === 'P2P'
       ? 'P2P'
-      : '中继';
+      : '中转';
 
   const effectiveLatest = normalizeVersion(modalLatestRelease || latestReleaseVersion);
   const currentAgentVer = normalizeVersion(hostInfo?.agent_version || tab.device.version);
@@ -1535,7 +1537,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               className={`badge badge-btn badge-net-pill ${tab.activeView === 'desktop' ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
               disabled={status !== 'connected' || probingPing}
               onClick={() => void handlePingNow()}
-              title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中继'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+              title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
             >
               {probingPing ? (
                 <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />

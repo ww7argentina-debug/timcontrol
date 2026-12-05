@@ -692,7 +692,7 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 				ReqID: req.ReqID,
 				Op:    req.Op,
 				OK:    false,
-				Error: "保存中继配置失败: " + err.Error(),
+				Error: "保存中转配置失败: " + err.Error(),
 			})
 			return
 		}
@@ -705,7 +705,7 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			OK:         true,
 			Updated:    true,
 			RelayCount: total,
-			Message:    "已同步并热加载 " + strconv.Itoa(total) + " 台中继节点（无需重启服务）",
+			Message:    "已同步并热加载 " + strconv.Itoa(total) + " 台中转节点（无需重启服务）",
 		})
 
 	case "get_display_scale":

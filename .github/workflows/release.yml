@@ -132,11 +132,11 @@ jobs:
                 # 以后随时：timcontrol-ctl upgrade / timcontrol-ctl uninstall [-Purge]
                 ```
 
-            - **海外 Ubuntu VPS / Unraid Ubuntu VM**（中继 + Root 被控端 + 可选 1080p 无头虚拟桌面）：
+            - **海外 Ubuntu VPS / Unraid Ubuntu VM**（中转 + Root 被控端 + 可选 1080p 无头虚拟桌面）：
               ```bash
               curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/timcontrol-linux.sh
               sudo bash /tmp/timcontrol-linux.sh install-relay --port 17880
-              sudo bash /tmp/timcontrol-linux.sh install-agent --relay "ws://127.0.0.1:17880" --relay-secret "中继密钥" --access-secret "访问密码" --with-desktop
+              sudo bash /tmp/timcontrol-linux.sh install-agent --relay "ws://127.0.0.1:17880" --relay-secret "中转密钥" --access-secret "访问密码" --with-desktop
               # 以后随时：sudo timcontrol-ctl upgrade / sudo timcontrol-ctl uninstall [--purge]
               ```
           files: all-artifacts/*

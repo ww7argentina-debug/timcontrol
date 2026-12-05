@@ -72,10 +72,10 @@ PUBLIC_IP="$(curl -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || echo '
 
 echo ""
 echo "=========================================================="
-echo "  TimControl VPS 中继服务器部署成功！"
+echo "  TimControl 中转 VPS 服务器部署成功！"
 echo "=========================================================="
-echo "  中继地址 (Relay URL)    : ws://${PUBLIC_IP}:${PORT}"
-echo "  中继密钥 (Relay Secret) : ${SECRET}"
+echo "  中转地址 (Relay URL)    : ws://${PUBLIC_IP}:${PORT}"
+echo "  中转密钥 (Relay Secret) : ${SECRET}"
 echo "  健康检查                : http://${PUBLIC_IP}:${PORT}/health"
 echo "----------------------------------------------------------"
 echo "  建议：若绑定了域名，可配合 Caddy/Nginx 反向代理到 127.0.0.1:${PORT}"
