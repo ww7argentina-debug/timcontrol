@@ -326,13 +326,19 @@ export const App: React.FC = () => {
   };
 
   const handleConnect = (device: DeviceInfo, routeMode: RouteMode) => {
-    const secret = deviceSecrets[device.id] || device.access_secret || settings.defaultAccessSecret;
-    if (!secret) {
-      // Electron does not support window.prompt(); use native React modal!
+    const existing = tabs.find((t) => t.device.id === device.id && t.routeMode === routeMode);
+    if (existing) {
+      setActiveTabId(existing.tabId);
+      return;
+    }
+    const perDeviceSecret = deviceSecrets[device.id] || device.access_secret || '';
+    if (!perDeviceSecret) {
+      // Never silently guess the global default secret on a newly discovered host:
+      // always prompt the user explicitly (with a 1-click option to fill the default secret if desired).
       setPendingConnect({ device, routeMode });
       return;
     }
-    openDeviceTab(device, routeMode, secret);
+    openDeviceTab(device, routeMode, perDeviceSecret);
   };
 
   const handleEditDeviceSecret = (device: DeviceInfo) => {
@@ -515,6 +521,7 @@ export const App: React.FC = () => {
               onLatestVersionFound={(v) => setLatestReleaseVersion(v)}
               onAgentVersionChange={handleAgentVersionChange}
               onOpenSettings={(tabName) => setSettingsModalTab(tabName)}
+              onEditSecret={handleEditDeviceSecret}
               settings={settings}
               onChangeView={(v) => changeTabView(t.tabId, v)}
               onConnectionChange={handleSessionConnectionChange}
@@ -556,6 +563,7 @@ export const App: React.FC = () => {
           <PasswordPromptModal
             deviceName={pendingConnect.device.name}
             initialSecret={pendingConnect.editOnly ? resolvedSecret : ''}
+            defaultSecret={defaultSec}
             secretSource={secretSource}
             editOnly={Boolean(pendingConnect.editOnly)}
             canRotateRemote={Boolean(rotateFn)}

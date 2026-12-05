@@ -722,6 +722,15 @@ html, body, #root {
   position: relative;
 }
 
+.workspace-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
 .session-toolbar {
   height: 44px;
   min-height: 44px;

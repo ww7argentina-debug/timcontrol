@@ -315,11 +315,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <KeyRound size={10} />
                           已存密钥
                         </span>
-                      ) : hasDefaultSecret ? (
-                        <span className="badge badge-blue" title="当前使用全局默认访问密钥">
-                          默认密钥
+                      ) : (
+                        <span className="badge badge-amber" title="尚未为此设备保存访问密钥，点击连接时会主动提示输入">
+                          待填密钥
                         </span>
-                      ) : null}
+                      )}
                       {dev.ipv6s && dev.ipv6s.length > 0 && (
                         <span className="badge badge-green">IPv6</span>
                       )}
@@ -333,9 +333,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         className="btn btn-sm btn-primary"
                         style={{ flex: 1 }}
                         title={
-                          hasAnyKey
-                            ? '已配置访问密钥，点击自动按最优线路连接（在家直连局域网，外出自动切 VPS）'
-                            : '输入访问密钥并按最优线路连接'
+                          hasDeviceKey
+                            ? '已保存此设备访问密钥，点击自动按最优线路连接（在家直连局域网，外出自动切 VPS）'
+                            : '首次连接将弹窗提示输入此设备的访问密钥'
                         }
                         onClick={() => onConnect(dev, 'auto')}
                       >

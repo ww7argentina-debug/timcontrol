@@ -8,6 +8,7 @@ import {
   ClipboardCopy,
   FolderOpen,
   Globe,
+  KeyRound,
   Lock,
   Maximize2,
   Minimize2,
@@ -33,6 +34,7 @@ import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
 import {
   ClipboardPayload,
   ControlResp,
+  DeviceInfo,
   FileChunkAck,
   FileResp,
   FramePacket,
@@ -58,6 +60,7 @@ interface RemoteWorkspaceProps {
   onLatestVersionFound?: (ver: string) => void;
   onAgentVersionChange?: (deviceId: string, version: string) => void;
   onOpenSettings?: (tab: SettingsTab) => void;
+  onEditSecret?: (device: DeviceInfo) => void;
   settings: AppSettings;
   onChangeView: (view: 'desktop' | 'terminal' | 'files') => void;
   onConnectionChange?: (
@@ -124,6 +127,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onLatestVersionFound,
   onAgentVersionChange,
   onOpenSettings,
+  onEditSecret,
   settings,
   onChangeView,
   onConnectionChange,
@@ -1847,6 +1851,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       )}
 
       {/* Desktop View */}
+      <div className="workspace-content">
       <div
         className="desktop-shell"
         style={{ display: tab.activeView === 'desktop' ? 'flex' : 'none' }}
@@ -1924,19 +1929,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             <span>松手即可加密复制 · 拖进打开的文件夹窗口直传该目录，空白处存桌面</span>
           </div>
         )}
-
-        {status !== 'connected' && (
-          <div className="status-overlay">
-            <div style={{ fontSize: 16, fontWeight: 600 }}>
-              {status === 'error' ? '连接失败' : status === 'reconnecting' ? '正在自动重连' : '正在连接远程主机'}
-            </div>
-            <div style={{ color: 'var(--text-secondary)', maxWidth: 420 }}>{statusDetail}</div>
-            <button className="btn btn-primary" onClick={() => sessionRef.current?.reconnectNow()}>
-              <RefreshCw size={13} />
-              立即重试
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Admin Terminal View */}
@@ -1960,6 +1952,45 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         registerFileListener={registerFileListener}
         registerFileChunkAck={registerFileChunkAck}
       />
+
+      {status !== 'connected' && (() => {
+        const isAuthError =
+          status === 'error' && /invalid access secret|认证失败|访问密钥/i.test(statusDetail);
+        return (
+          <div className="status-overlay">
+            <div style={{ fontSize: 16, fontWeight: 600 }}>
+              {isAuthError
+                ? '访问密钥验证失败'
+                : status === 'error'
+                ? '连接失败'
+                : status === 'reconnecting'
+                ? '正在自动重连'
+                : '正在连接远程主机'}
+            </div>
+            <div style={{ color: 'var(--text-secondary)', maxWidth: 440, lineHeight: 1.55 }}>
+              {isAuthError
+                ? `远程主机「${tab.device.name}」拒绝了当前访问密钥，请核对并输入该主机安装时生成的 Access Secret。`
+                : statusDetail}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {isAuthError && onEditSecret && (
+                <button className="btn btn-primary" onClick={() => onEditSecret(tab.device)}>
+                  <KeyRound size={13} />
+                  修改此设备密钥
+                </button>
+              )}
+              <button
+                className={isAuthError ? 'btn' : 'btn btn-primary'}
+                onClick={() => sessionRef.current?.reconnectNow()}
+              >
+                <RefreshCw size={13} />
+                立即重试
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+      </div>
 
       {dropToast && (
         dropToast.isTransfer ? (

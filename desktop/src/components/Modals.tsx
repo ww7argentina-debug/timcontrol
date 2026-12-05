@@ -62,7 +62,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.12');
+  const [appVersion, setAppVersion] = useState('0.6.13');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [copiedAccess, setCopiedAccess] = useState(false);
@@ -557,6 +557,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   {showSec ? '隐藏' : '显示'}
                                 </button>
                               </div>
+                              {entry.enabled && hasUrl && !entry.secret.trim() && (
+                                <div className="field-hint" style={{ color: '#fbbf24', marginTop: 5 }}>
+                                  ⚠ 尚未填写中继密钥（若 VPS 服务端开启了 relay_secret 认证，留空将无法连通）
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -918,6 +923,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ existingGroups, 
 interface PasswordPromptModalProps {
   deviceName: string;
   initialSecret?: string;
+  defaultSecret?: string;
   secretSource?: 'device' | 'default' | 'none';
   editOnly?: boolean;
   canRotateRemote?: boolean;
@@ -929,6 +935,7 @@ interface PasswordPromptModalProps {
 export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
   deviceName,
   initialSecret = '',
+  defaultSecret = '',
   secretSource = 'none',
   editOnly = false,
   canRotateRemote = false,
@@ -1022,7 +1029,7 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
           </button>
         </div>
 
-        {editOnly && (
+        {editOnly ? (
           <div className="secret-status-row">
             {secretSource === 'device' ? (
               <span className="badge badge-green">
@@ -1030,9 +1037,8 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
                 当前使用：设备独立密钥
               </span>
             ) : secretSource === 'default' ? (
-              <span className="badge badge-blue">
-                <ShieldCheck size={11} />
-                当前使用：全局默认密钥
+              <span className="badge badge-amber">
+                尚未保存独立密钥（下方预填了全局默认密钥）
               </span>
             ) : (
               <span className="badge badge-muted">尚未设置密钥</span>
@@ -1040,6 +1046,10 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
             {canRotateRemote && (
               <span className="badge badge-purple">已在线 · 支持远程同步改密</span>
             )}
+          </div>
+        ) : (
+          <div className="modal-feedback info" style={{ marginTop: 0, marginBottom: 14 }}>
+            该设备尚未保存访问密钥，请粘贴安装被控端时生成的 Access Secret（连接后会自动记住，无需重复输入）。
           </div>
         )}
 
@@ -1082,6 +1092,27 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
               {copied ? '已复制' : '复制'}
             </button>
           </div>
+
+          {!editOnly && defaultSecret && (
+            <div className="secret-quick-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setSecret(defaultSecret);
+                  setFeedback(null);
+                }}
+                disabled={rotating}
+                title="如果这台主机使用了与你设置中相同的全局默认访问密钥，可点击一键填入"
+              >
+                <Shield size={12} color="#60a5fa" />
+                填入全局默认密钥
+              </button>
+              <span className="field-hint" style={{ margin: 0 }}>
+                仅在该主机确实共用了默认密钥时点击
+              </span>
+            </div>
+          )}
 
           {editOnly && (
             <div className="secret-quick-actions">
