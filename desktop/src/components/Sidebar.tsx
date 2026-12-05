@@ -4,9 +4,12 @@ import {
   ArrowUpCircle,
   Check,
   ChevronDown,
+  Cloud,
   Globe,
+  Home,
   KeyRound,
   Laptop,
+  Layers,
   Monitor,
   MoreHorizontal,
   PanelLeftClose,
@@ -45,6 +48,7 @@ interface SidebarProps {
   savedSecretIds: Record<string, string>;
   hasDefaultSecret: boolean;
   connectedDeviceIds: string[];
+  activeDeviceId?: string | null;
   activeRoutesByDevice?: Record<string, ActiveDeviceRoute>;
   hasRelay: boolean;
   enabledRelays?: RelayEntry[];
@@ -103,6 +107,25 @@ function getOrderedMountedRelays(
   return out;
 }
 
+function getGroupDisplayMeta(rawName: string): {
+  label: string;
+  tag: string;
+  tone: 'lan' | 'vps' | 'vm' | 'custom';
+  order: number;
+} {
+  const norm = rawName.trim().toLowerCase();
+  if (norm === 'home lan' || norm === '家庭局域网') {
+    return { label: '家庭局域网', tag: 'LAN', tone: 'lan', order: 0 };
+  }
+  if (norm === 'unraid vm' || norm === 'unraid 虚拟机') {
+    return { label: 'Unraid 虚拟机', tag: 'VM', tone: 'vm', order: 1 };
+  }
+  if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
+    return { label: '公网 VPS', tag: 'VPS', tone: 'vps', order: 2 };
+  }
+  return { label: rawName.trim() || '默认分组', tag: '', tone: 'custom', order: 1 };
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   isMac,
   collapsed,
@@ -113,6 +136,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   savedSecretIds,
   hasDefaultSecret,
   connectedDeviceIds,
+  activeDeviceId = null,
   activeRoutesByDevice = {},
   hasRelay,
   enabledRelays = [],
@@ -207,7 +231,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       arr.push(d);
       map.set(g, arr);
     }
-    return Array.from(map.entries());
+    return Array.from(map.entries()).sort(([a], [b]) => {
+      const ma = getGroupDisplayMeta(a);
+      const mb = getGroupDisplayMeta(b);
+      if (ma.order !== mb.order) return ma.order - mb.order;
+      return a.localeCompare(b);
+    });
   }, [devices]);
 
   const renderOsIcon = (os: string) => {
@@ -307,16 +336,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         ) : (
-          grouped.map(([groupName, items]) => (
-            <div key={groupName}>
-              <div className="group-title">
-                <span>{groupName}</span>
-                <span>{items.length}</span>
+          grouped.map(([groupName, items]) => {
+            const gm = getGroupDisplayMeta(groupName);
+            return (
+            <div key={groupName} className={`device-group group-tone-${gm.tone}`}>
+              <div className="group-header">
+                <div className="group-header-left">
+                  <span className={`group-icon ${gm.tone}`}>
+                    {gm.tone === 'lan' ? (
+                      <Home size={11} />
+                    ) : gm.tone === 'vps' ? (
+                      <Cloud size={11} />
+                    ) : gm.tone === 'vm' ? (
+                      <Server size={11} />
+                    ) : (
+                      <Layers size={11} />
+                    )}
+                  </span>
+                  <span className="group-label">{gm.label}</span>
+                  {gm.tag && <span className={`group-tag ${gm.tone}`}>{gm.tag}</span>}
+                </div>
+                <span className="group-count">{items.length} 台</span>
               </div>
               {items.map((dev) => {
                 const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
-                const hasAnyKey = hasDeviceKey || hasDefaultSecret;
                 const isConnected = connectedDeviceIds.includes(dev.id);
+                const isActive = Boolean(activeDeviceId && activeDeviceId === dev.id);
                 const menuOpen = menuState?.kind === 'card' && menuState?.deviceId === dev.id;
                 const routeMenuOpen = menuState?.kind === 'route' && menuState?.deviceId === dev.id;
                 const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
@@ -373,8 +418,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 return (
                   <div
                     key={dev.id}
-                    className={`device-card ${isConnected ? 'connected' : ''}`}
+                    className={`device-card ${isConnected ? 'connected' : ''} ${isActive ? 'is-active' : ''}`}
                     style={{ position: 'relative' }}
+                    title={
+                      isActive
+                        ? `当前正在查看「${dev.name}」（右键可打开更多操作）`
+                        : isConnected
+                        ? `点击切换到「${dev.name}」（右键可打开更多操作）`
+                        : hasDeviceKey
+                        ? `点击连接「${dev.name}」（在家直连局域网，外出自动切中转）`
+                        : `点击连接「${dev.name}」（首次将提示输入访问密钥）`
+                    }
                     onClick={() => onConnect(dev, 'auto')}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -393,32 +447,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {renderOsIcon(dev.os)}
                         <span className="device-name">{dev.name}</span>
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                        {isConnected && (
-                          <span className="badge badge-green">已连接</span>
+                      <div className="device-card-top-right">
+                        {isActive ? (
+                          <span className="badge badge-active-now">当前</span>
+                        ) : (
+                          isConnected && <span className="badge badge-green">已连接</span>
                         )}
                         {dev.privilege_label && (
                           <span className={`badge ${dev.privileged ? 'badge-purple' : 'badge-muted'}`}>
                             {dev.privilege_label}
                           </span>
                         )}
+                        <button
+                          type="button"
+                          className={`device-more-btn ${menuOpen ? 'open' : ''}`}
+                          data-card-menu-trigger="true"
+                          title="修改密钥、远程改密与高级连接选项（也支持右键卡片）"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (menuOpen) {
+                              setMenuState(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setMenuState({
+                              kind: 'card',
+                              deviceId: dev.id,
+                              anchorX: rect.right,
+                              anchorY: rect.bottom + 6,
+                              triggerTop: rect.top - 6,
+                              alignRight: true,
+                            });
+                          }}
+                        >
+                          <MoreHorizontal size={13} />
+                        </button>
                       </div>
                     </div>
 
-                    <div className="device-meta">
-                      <span>{dev.os}/{dev.arch}</span>
-                      {isHeadless && (
-                        <span className="badge badge-muted" title="无桌面服务器，连接后自动进入终端">
-                          无桌面
-                        </span>
-                      )}
-                      {dev.lan_ips && dev.lan_ips[0] && (
-                        <span>· {dev.lan_ips[0]}</span>
-                      )}
+                    <div className="device-subline">
+                      <span className="device-subline-text">
+                        {dev.os}/{dev.arch}
+                        {dev.lan_ips && dev.lan_ips[0] ? ` · ${dev.lan_ips[0]}` : isHeadless ? ' · 无桌面' : ''}
+                      </span>
                       {agentVer && (
                         <span
                           className={`badge ${agentOutdated ? 'badge-amber' : 'badge-muted'}`}
-                          style={{ fontVariantNumeric: 'tabular-nums' }}
+                          style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}
                           title={
                             agentOutdated
                               ? `被控端 v${agentVer} 落后于最新版 v${compareTarget}，连接后可点击工具栏「升级」远程更新`
@@ -428,19 +503,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           v{agentVer}{agentOutdated ? ' ↑' : ''}
                         </span>
                       )}
-                      {hasDeviceKey ? (
-                        <span className="badge badge-green" title="已为此设备保存独立访问密钥">
-                          <KeyRound size={10} />
-                          已存密钥
-                        </span>
-                      ) : (
-                        <span className="badge badge-amber" title="尚未为此设备保存访问密钥，点击连接时会主动提示输入">
-                          待填密钥
-                        </span>
-                      )}
-                      {dev.ipv6s && dev.ipv6s.length > 0 && (
-                        <span className="badge badge-green">IPv6</span>
-                      )}
+                    </div>
+
+                    <div className="device-pills-row">
                       {routePillLabel &&
                         (canSwitchRoute ? (
                           <button
@@ -486,56 +551,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <span className="device-relay-badge-name">{routePillLabel}</span>
                           </span>
                         ))}
+                      {hasDeviceKey ? (
+                        <span className="badge badge-green" title="已为此设备保存独立访问密钥">
+                          <KeyRound size={10} />
+                          已存密钥
+                        </span>
+                      ) : (
+                        <span className="badge badge-amber" title="尚未为此设备保存访问密钥，点击连接时会主动提示输入">
+                          待填密钥
+                        </span>
+                      )}
+                      {dev.ipv6s && dev.ipv6s.length > 0 && (
+                        <span className="badge badge-green">IPv6</span>
+                      )}
                       {dev.source === 'manual' && (
                         <span className="badge badge-muted">手动</span>
                       )}
-                    </div>
-
-                    <div className="device-route-btns" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        className="btn btn-sm btn-primary"
-                        style={{ flex: 1 }}
-                        title={
-                          hasDeviceKey
-                            ? '已保存此设备访问密钥，点击自动按最优线路连接（在家直连局域网，外出自动切 VPS）'
-                            : '首次连接将弹窗提示输入此设备的访问密钥'
-                        }
-                        onClick={() => onConnect(dev, 'auto')}
-                      >
-                        <KeyRound size={12} />
-                        {isConnected ? (isHeadless ? '切换到终端' : '切换到桌面') : '密钥连接'}
-                      </button>
-
-                      <button
-                        className="btn btn-sm"
-                        style={{ padding: '4px 8px' }}
-                        data-card-menu-trigger="true"
-                        title="修改密钥、远程改密与高级连接选项（也支持右键卡片打开）"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (menuOpen) {
-                            setMenuState(null);
-                            return;
-                          }
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          setMenuState({
-                            kind: 'card',
-                            deviceId: dev.id,
-                            anchorX: rect.right,
-                            anchorY: rect.bottom + 6,
-                            triggerTop: rect.top - 6,
-                            alignRight: true,
-                          });
-                        }}
-                      >
-                        <MoreHorizontal size={14} />
-                      </button>
                     </div>
                   </div>
                 );
               })}
             </div>
-          ))
+            );
+          })
         )}
       </div>
 

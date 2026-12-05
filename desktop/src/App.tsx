@@ -629,6 +629,7 @@ export const App: React.FC = () => {
         savedSecretIds={deviceSecrets}
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
         connectedDeviceIds={connectedDeviceIds}
+        activeDeviceId={activeTab?.device.id || null}
         activeRoutesByDevice={activeRoutesByDevice}
         hasRelay={enabledRelays.length > 0}
         enabledRelays={enabledRelays}
