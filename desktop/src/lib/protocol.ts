@@ -16,6 +16,8 @@ export const MsgType = {
 
   FileReq: 0x20,
   FileResp: 0x21,
+  FileChunkBin: 0x22,
+  FileChunkAck: 0x23,
 
   Ping: 0x30,
   Pong: 0x31,
@@ -242,6 +244,37 @@ export function encodeJSONMessage(msgType: number, obj: unknown): Uint8Array {
 
 export function decodeJSONPayload<T>(payload: Uint8Array): T {
   return JSON.parse(textDecoder.decode(payload)) as T;
+}
+
+export interface FileChunkAck {
+  seq: number;
+  ok: boolean;
+  transfer_id: string;
+  error?: string;
+}
+
+export function encodeFileChunkBin(seq: number, transferId: string, chunk: Uint8Array): Uint8Array {
+  const tidBytes = textEncoder.encode(transferId);
+  const out = new Uint8Array(1 + 4 + 1 + tidBytes.length + chunk.byteLength);
+  out[0] = MsgType.FileChunkBin;
+  new DataView(out.buffer).setUint32(1, seq, false);
+  out[5] = tidBytes.length;
+  out.set(tidBytes, 6);
+  out.set(chunk, 6 + tidBytes.length);
+  return out;
+}
+
+export function decodeFileChunkAck(payload: Uint8Array): FileChunkAck | null {
+  if (payload.byteLength < 6) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const seq = view.getUint32(0, false);
+  const ok = payload[4] === 1;
+  const tidLen = payload[5];
+  if (6 + tidLen > payload.byteLength) return null;
+  const tid = textDecoder.decode(payload.subarray(6, 6 + tidLen));
+  const errBytes = payload.subarray(6 + tidLen);
+  const error = errBytes.byteLength > 0 ? textDecoder.decode(errBytes) : undefined;
+  return { seq, ok, transfer_id: tid, error };
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

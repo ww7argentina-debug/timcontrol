@@ -11,14 +11,17 @@ import {
   Upload,
 } from 'lucide-react';
 import { TimControlSession } from '../lib/connection';
-import { base64ToBytes, bytesToBase64, FileEntry, FileResp } from '../lib/protocol';
+import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
+import { base64ToBytes, FileChunkAck, FileEntry, FileResp } from '../lib/protocol';
 
 interface FileManagerProps {
   session: TimControlSession | null;
   connected: boolean;
   active: boolean;
   remoteOS: string;
+  agentVersion?: string;
   registerFileListener: (fn: (resp: FileResp) => void) => () => void;
+  registerFileChunkAck: (fn: (ack: FileChunkAck) => void) => () => void;
 }
 
 function formatSize(bytes: number): string {
@@ -48,7 +51,9 @@ export const FileManager: React.FC<FileManagerProps> = ({
   connected,
   active,
   remoteOS,
+  agentVersion,
   registerFileListener,
+  registerFileChunkAck,
 }) => {
   const [roots, setRoots] = useState<FileEntry[]>([]);
   const [currentPath, setCurrentPath] = useState(remoteOS === 'windows' ? 'C:\\' : '/');
@@ -65,7 +70,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const downloadsRef = useRef<
     Map<string, { name: string; chunks: Uint8Array[]; bytes: number; startedAt: number }>
   >(new Map());
-  const pendingUploadAckRef = useRef<Map<string, () => void>>(new Map());
+  const pendingUploadAckRef = useRef<Map<string, (resp: FileResp) => void>>(new Map());
   const reqCounterRef = useRef(0);
 
   const nextReqId = () => `f-${++reqCounterRef.current}`;
@@ -82,6 +87,12 @@ export const FileManager: React.FC<FileManagerProps> = ({
 
   useEffect(() => {
     const unsub = registerFileListener((resp) => {
+      const pendingUpload = pendingUploadAckRef.current.get(resp.req_id);
+      if (pendingUpload) {
+        pendingUploadAckRef.current.delete(resp.req_id);
+        pendingUpload(resp);
+        return;
+      }
       if (!resp.ok && resp.error) {
         setLoading(false);
         setStatusMsg(`操作失败: ${resp.error}`);
@@ -105,16 +116,6 @@ export const FileManager: React.FC<FileManagerProps> = ({
         case 'rename':
           listDir(currentPath);
           break;
-        case 'upload_start':
-        case 'upload_chunk':
-        case 'upload_end': {
-          const cb = pendingUploadAckRef.current.get(resp.req_id);
-          if (cb) {
-            pendingUploadAckRef.current.delete(resp.req_id);
-            cb();
-          }
-          break;
-        }
         case 'download': {
           const tid = resp.transfer_id || '';
           const dl = downloadsRef.current.get(tid);
@@ -193,10 +194,17 @@ export const FileManager: React.FC<FileManagerProps> = ({
     session.sendFileReq({ req_id: nextReqId(), op: 'download', path: entry.path, transfer_id: tid });
   };
 
-  const sendUploadReqAndWait = (req: Record<string, unknown>): Promise<void> => {
+  const sendUploadReqAndWait = (req: Record<string, unknown>, timeoutMs = 45000): Promise<FileResp> => {
     return new Promise((resolve) => {
       const reqId = nextReqId();
-      pendingUploadAckRef.current.set(reqId, resolve);
+      const timer = window.setTimeout(() => {
+        pendingUploadAckRef.current.delete(reqId);
+        resolve({ req_id: reqId, op: String(req.op || ''), ok: false, error: '文件传输超时' });
+      }, timeoutMs);
+      pendingUploadAckRef.current.set(reqId, (resp) => {
+        clearTimeout(timer);
+        resolve(resp);
+      });
       session?.sendFileReq({ ...req, req_id: reqId });
     });
   };
@@ -208,67 +216,76 @@ export const FileManager: React.FC<FileManagerProps> = ({
 
     const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
     const startedAt = performance.now();
+    const isWin = remoteOS === 'windows' || currentPath.includes('\\');
+    const useBin = supportsBinaryUpload(agentVersion);
     let completedBytes = 0;
+    let lastPaintAt = 0;
     setStatusMsg('');
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const tid = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const remotePath = joinPath(currentPath, file.name);
-      const startPct =
-        totalBytes > 0
-          ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
-          : Math.round((i / files.length) * 100);
-      setTransfer({
-        kind: 'uploading',
-        title: `正在上传到 ${currentPath}`,
-        meta: `${formatSize(completedBytes)} / ${formatSize(totalBytes)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
-        detail: file.name,
-        pct: startPct,
-      });
-      await sendUploadReqAndWait({ op: 'upload_start', path: remotePath, transfer_id: tid });
-
-      const chunkSize = 1024 * 1024;
-      let offset = 0;
-      while (offset < file.size) {
-        const slice = file.slice(offset, offset + chunkSize);
-        const buf = new Uint8Array(await slice.arrayBuffer());
-        await sendUploadReqAndWait({
-          op: 'upload_chunk',
-          transfer_id: tid,
-          offset,
-          data: bytesToBase64(buf),
-        });
-        offset += buf.length;
-        const overallDone = completedBytes + offset;
-        const totalPct =
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const tid = `u${Date.now().toString(36)}-${i}`;
+        const safeName = sanitizeRemoteFileName(file.name, isWin);
+        const remotePath = joinPath(currentPath, safeName);
+        const startPct =
           totalBytes > 0
-            ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
-            : Math.round(((i + 1) / files.length) * 100);
-        const filePct = file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
-        const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+            ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
+            : Math.round((i / files.length) * 100);
         setTransfer({
           kind: 'uploading',
           title: `正在上传到 ${currentPath}`,
-          meta: `${formatSize(overallDone)} / ${formatSize(totalBytes)} · ${formatSpeed(overallDone / elapsed)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
-          detail: files.length > 1 ? `当前：${file.name} (${filePct}%)` : file.name,
-          pct: totalPct,
+          meta: `${formatSize(completedBytes)} / ${formatSize(totalBytes)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
+          detail: file.name,
+          pct: startPct,
         });
-      }
-      await sendUploadReqAndWait({ op: 'upload_end', transfer_id: tid });
-      completedBytes += file.size;
-    }
 
-    const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
-    setTransfer({
-      kind: 'done',
-      title: files.length === 1 ? `上传完成：${files[0].name}` : `全部 ${files.length} 个文件上传完成`,
-      meta: `${formatSize(totalBytes)} · 均速 ${formatSpeed(totalBytes / elapsed)}`,
-      detail: currentPath,
-      pct: 100,
-    });
-    window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 4000);
-    listDir(currentPath);
+        await streamUploadFile({
+          session,
+          file,
+          remotePath,
+          transferId: tid,
+          useBinary: useBin,
+          shouldAbort: () => false,
+          sendFileReqTracked: sendUploadReqAndWait,
+          registerChunkAck: registerFileChunkAck,
+          onBytesConfirmed: (fileDone) => {
+            const now = performance.now();
+            if (now - lastPaintAt < 80 && fileDone < file.size) return;
+            lastPaintAt = now;
+            const overallDone = completedBytes + fileDone;
+            const totalPct =
+              totalBytes > 0
+                ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
+                : Math.round(((i + 1) / files.length) * 100);
+            const filePct = file.size > 0 ? Math.min(100, Math.round((fileDone / file.size) * 100)) : 100;
+            const elapsed = Math.max(0.05, (now - startedAt) / 1000);
+            setTransfer({
+              kind: 'uploading',
+              title: `正在上传到 ${currentPath}`,
+              meta: `${formatSize(overallDone)} / ${formatSize(totalBytes)} · ${formatSpeed(overallDone / elapsed)}${files.length > 1 ? ` · 第 ${i + 1}/${files.length} 个` : ''}`,
+              detail: files.length > 1 ? `当前：${file.name} (${filePct}%)` : file.name,
+              pct: totalPct,
+            });
+          },
+        });
+        completedBytes += file.size;
+      }
+
+      const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+      setTransfer({
+        kind: 'done',
+        title: files.length === 1 ? `上传完成：${files[0].name}` : `全部 ${files.length} 个文件上传完成`,
+        meta: `${formatSize(totalBytes)} · 均速 ${formatSpeed(totalBytes / elapsed)}`,
+        detail: currentPath,
+        pct: 100,
+      });
+      window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 4000);
+      listDir(currentPath);
+    } catch (err) {
+      setTransfer(null);
+      setStatusMsg(`上传失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleMkdir = () => {

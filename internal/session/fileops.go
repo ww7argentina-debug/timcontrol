@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bufio"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -14,29 +15,61 @@ import (
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 )
 
-const fileChunkSize = 256 * 1024 // 256 KB per chunk
+const fileChunkSize = 512 * 1024 // 512 KB per download chunk
+const uploadBufSize = 1024 * 1024 // 1 MB buffered disk writer for full-speed Gigabit NVMe/SSD writes
+
+type uploadEntry struct {
+	mu   sync.Mutex
+	file *os.File
+	buf  *bufio.Writer
+}
 
 type fileManager struct {
 	mu      sync.Mutex
-	uploads map[string]*os.File
+	uploads map[string]*uploadEntry
 }
 
 func newFileManager() *fileManager {
 	return &fileManager{
-		uploads: make(map[string]*os.File),
+		uploads: make(map[string]*uploadEntry),
 	}
 }
 
 func (fm *fileManager) closeAll() {
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
-	for id, f := range fm.uploads {
-		_ = f.Close()
+	for id, u := range fm.uploads {
+		u.mu.Lock()
+		_ = u.buf.Flush()
+		_ = u.file.Close()
+		u.mu.Unlock()
 		delete(fm.uploads, id)
 	}
 }
 
-func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayInfo, send func(protocol.FileResp)) {
+func (fm *fileManager) handleBinaryChunk(payload []byte, sendAck func(seq uint32, ok bool, tid string, errMsg string)) {
+	seq, tid, data, ok := protocol.DecodeFileChunkBin(payload)
+	if !ok {
+		return
+	}
+	fm.mu.Lock()
+	u := fm.uploads[tid]
+	fm.mu.Unlock()
+	if u == nil {
+		sendAck(seq, false, tid, "unknown upload transfer "+tid)
+		return
+	}
+	u.mu.Lock()
+	_, err := u.buf.Write(data)
+	u.mu.Unlock()
+	if err != nil {
+		sendAck(seq, false, tid, err.Error())
+		return
+	}
+	sendAck(seq, true, tid, "")
+}
+
+func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayInfo, inspector WindowInspector, send func(protocol.FileResp)) {
 	replyErr := func(err error) {
 		send(protocol.FileResp{
 			ReqID: req.ReqID,
@@ -51,11 +84,12 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 		send(protocol.FileResp{ReqID: req.ReqID, Op: "desktop_dir", OK: true, Path: activeDesktopDir(), TargetKind: "desktop"})
 
 	case "drop_target":
-		go func(r protocol.FileReq, disps []protocol.DisplayInfo) {
+		go func(r protocol.FileReq, disps []protocol.DisplayInfo, insp WindowInspector) {
 			nx := math.Max(0, math.Min(1, r.X))
 			ny := math.Max(0, math.Min(1, r.Y))
-			px, py := -1, -1
-			if len(disps) > 0 {
+			px, py := 0, 0
+			hasPoint := len(disps) > 0
+			if hasPoint {
 				idx := r.DisplayIndex
 				if idx < 0 || idx >= len(disps) {
 					idx = 0
@@ -65,8 +99,12 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 				py = d.Y + int(math.Round(ny*float64(d.Height)))
 			}
 			dir, kind := activeDesktopDir(), "desktop"
-			if px >= 0 && py >= 0 {
-				dir, kind = resolveDropTarget(px, py)
+			if hasPoint {
+				var winInfo WindowAtPointInfo
+				if insp != nil {
+					winInfo, _ = insp.WindowAtPoint(px, py)
+				}
+				dir, kind = resolveDropTarget(px, py, winInfo)
 			}
 			send(protocol.FileResp{
 				ReqID:      r.ReqID,
@@ -75,7 +113,7 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 				Path:       dir,
 				TargetKind: kind,
 			})
-		}(req, displays)
+		}(req, displays, inspector)
 
 	case "roots":
 		var entries []protocol.FileEntry
@@ -184,17 +222,23 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 		}
 		fm.mu.Lock()
 		if old := fm.uploads[req.TransferID]; old != nil {
-			_ = old.Close()
+			old.mu.Lock()
+			_ = old.buf.Flush()
+			_ = old.file.Close()
+			old.mu.Unlock()
 		}
-		fm.uploads[req.TransferID] = f
+		fm.uploads[req.TransferID] = &uploadEntry{
+			file: f,
+			buf:  bufio.NewWriterSize(f, uploadBufSize),
+		}
 		fm.mu.Unlock()
 		send(protocol.FileResp{ReqID: req.ReqID, Op: "upload_start", OK: true, TransferID: req.TransferID, Path: req.Path})
 
 	case "upload_chunk":
 		fm.mu.Lock()
-		f := fm.uploads[req.TransferID]
+		u := fm.uploads[req.TransferID]
 		fm.mu.Unlock()
-		if f == nil {
+		if u == nil {
 			replyErr(fmt.Errorf("unknown upload transfer %s", req.TransferID))
 			return
 		}
@@ -203,7 +247,10 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 			replyErr(err)
 			return
 		}
-		if _, err := f.Write(raw); err != nil {
+		u.mu.Lock()
+		_, err = u.buf.Write(raw)
+		u.mu.Unlock()
+		if err != nil {
 			replyErr(err)
 			return
 		}
@@ -211,11 +258,22 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 
 	case "upload_end":
 		fm.mu.Lock()
-		f := fm.uploads[req.TransferID]
+		u := fm.uploads[req.TransferID]
 		delete(fm.uploads, req.TransferID)
 		fm.mu.Unlock()
-		if f != nil {
-			_ = f.Close()
+		if u != nil {
+			u.mu.Lock()
+			flushErr := u.buf.Flush()
+			closeErr := u.file.Close()
+			u.mu.Unlock()
+			if flushErr != nil {
+				replyErr(flushErr)
+				return
+			}
+			if closeErr != nil {
+				replyErr(closeErr)
+				return
+			}
 		}
 		send(protocol.FileResp{ReqID: req.ReqID, Op: "upload_end", OK: true, TransferID: req.TransferID})
 

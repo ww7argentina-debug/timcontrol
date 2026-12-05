@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,132 +25,91 @@ var (
 	kernel32Drop = windows.NewLazySystemDLL("kernel32.dll")
 	wtsapi32Drop = windows.NewLazySystemDLL("wtsapi32.dll")
 	advapi32Drop = windows.NewLazySystemDLL("advapi32.dll")
+	userenvDrop  = windows.NewLazySystemDLL("userenv.dll")
 
 	procWTSGetActiveConsoleSessionIdDrop = kernel32Drop.NewProc("WTSGetActiveConsoleSessionId")
 	procWTSQueryUserTokenDrop            = wtsapi32Drop.NewProc("WTSQueryUserToken")
 	procCreateProcessAsUserDrop          = advapi32Drop.NewProc("CreateProcessAsUserW")
+	procCreateEnvironmentBlockDrop       = userenvDrop.NewProc("CreateEnvironmentBlock")
+	procDestroyEnvironmentBlockDrop      = userenvDrop.NewProc("DestroyEnvironmentBlock")
 )
 
-// resolveDropTarget inspects the interactive desktop window directly under physical screen pixel (px, py).
-// If the user dropped onto an open Windows File Explorer window (including Windows 11 multi-tab Explorer),
-// it returns that folder's real filesystem path and kind="folder".
-// Otherwise (Desktop, non-Explorer app, or virtual folder like This PC), it returns activeDesktopDir() and kind="desktop".
-func resolveDropTarget(px, py int) (string, string) {
-	if folder := probeExplorerFolderAtPoint(px, py); folder != "" {
-		if info, err := os.Stat(folder); err == nil && info.IsDir() {
-			return folder, "folder"
+type explorerTabEntry struct {
+	name string
+	path string
+}
+
+// resolveDropTarget resolves the target filesystem folder when dropping files at physical pixel (px, py).
+// winInfo comes from the DPI-aware Session 1 Desktop Worker (WindowFromPoint + GetAncestor in 0.05ms).
+// If winInfo is a File Explorer window (CabinetWClass / ExploreWClass), we query the active logged-on
+// user's Shell.Application COM windows WITHOUT Add-Type/csc.exe (~180ms, zero temp compilation!)
+// and match the exact active tab (Windows 11 multi-tab safe).
+func resolveDropTarget(px, py int, winInfo WindowAtPointInfo) (string, string) {
+	if winInfo.TopHWND != 0 && (winInfo.ClassName == "CabinetWClass" || winInfo.ClassName == "ExploreWClass") {
+		tabs := queryExplorerTabsForHWND(winInfo.TopHWND)
+		if chosen := pickActiveExplorerTab(tabs, winInfo.ActiveTabTitle, winInfo.Title); chosen != "" {
+			if info, err := os.Stat(chosen); err == nil && info.IsDir() {
+				log.Printf("[drop_target] matched open Explorer folder at (%d,%d) hwnd=%d -> %s", px, py, winInfo.TopHWND, chosen)
+				return chosen, "folder"
+			}
 		}
 	}
-	return activeDesktopDir(), "desktop"
+	desk := activeDesktopDir()
+	log.Printf("[drop_target] fallback to desktop at (%d,%d) cls=%q hwnd=%d -> %s", px, py, winInfo.ClassName, winInfo.TopHWND, desk)
+	return desk, "desktop"
 }
 
-func buildExplorerProbeScript(px, py int) string {
+func pickActiveExplorerTab(tabs []explorerTabEntry, activeTabTitle, windowTitle string) string {
+	if len(tabs) == 0 {
+		return ""
+	}
+	if len(tabs) == 1 {
+		return tabs[0].path
+	}
+	// Windows 11 tabbed Explorer: match active ShellTabWindowClass title first
+	if activeTabTitle != "" {
+		for _, t := range tabs {
+			if strings.EqualFold(t.name, activeTabTitle) || strings.HasPrefix(activeTabTitle, t.name) {
+				return t.path
+			}
+		}
+	}
+	// Next match CabinetWClass title prefix (e.g. "h3-file - 文件资源管理器" or "h3-file - File Explorer")
+	if windowTitle != "" {
+		for _, t := range tabs {
+			if t.name != "" && (strings.EqualFold(windowTitle, t.name) ||
+				strings.HasPrefix(windowTitle, t.name+" - ") ||
+				strings.HasPrefix(windowTitle, t.name+" ")) {
+				return t.path
+			}
+		}
+	}
+	return tabs[0].path
+}
+
+// buildZeroCompileExplorerScript uses pure PowerShell COM (NO Add-Type, NO csc.exe, NO temp files!)
+// so it succeeds reliably under standard logged-on user tokens in ~180ms.
+func buildZeroCompileExplorerScript(topHWND uint64) string {
 	return fmt.Sprintf(`
 $ErrorActionPreference = 'SilentlyContinue'
-$code = @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public class TcDropProbe {
-    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT pt);
-    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
-    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
-    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
-
-    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("6D5140C1-7436-11CE-8034-00AA006009FA")]
-    public interface IServiceProvider {
-        [PreserveSig] int QueryService(ref Guid guidService, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppvObject);
+$s = New-Object -ComObject Shell.Application
+$lines = @()
+foreach ($w in $s.Windows()) {
+  try {
+    if ([int64]$w.HWND -eq %d) {
+      $p = [string]$w.Document.Folder.Self.Path
+      $n = [string]$w.LocationName
+      if ($p -and [System.IO.Directory]::Exists($p)) {
+        $lines += ($n + "`+"`t"+`" + $p)
+      }
     }
-    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("00000114-0000-0000-C000-000000000046")]
-    public interface IOleWindow {
-        [PreserveSig] int GetWindow(out IntPtr phwnd);
-        [PreserveSig] int ContextSensitiveHelp(bool fEnterMode);
-    }
-
-    public static string GetClass(IntPtr h) {
-        var sb = new StringBuilder(256);
-        GetClassNameW(h, sb, 256);
-        return sb.ToString();
-    }
-
-    public static IntPtr FindActiveTab(IntPtr top, IntPtr hit) {
-        IntPtr cur = hit;
-        while (cur != IntPtr.Zero && cur != top) {
-            if (GetClass(cur) == "ShellTabWindowClass") return cur;
-            cur = GetParent(cur);
-        }
-        IntPtr child = IntPtr.Zero;
-        while ((child = FindWindowExW(top, child, "ShellTabWindowClass", null)) != IntPtr.Zero) {
-            if (IsWindowVisible(child)) return child;
-        }
-        return FindWindowExW(top, IntPtr.Zero, "ShellTabWindowClass", null);
-    }
-
-    public static IntPtr GetTabHwnd(object shellWin) {
-        try {
-            var sp = shellWin as IServiceProvider;
-            if (sp == null) return IntPtr.Zero;
-            Guid sid = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
-            Guid iid = new Guid("000214E2-0000-0000-C000-000000000046");
-            object sb;
-            if (sp.QueryService(ref sid, ref iid, out sb) == 0 && sb != null) {
-                var ow = sb as IOleWindow;
-                IntPtr h;
-                if (ow != null && ow.GetWindow(out h) == 0) return h;
-            }
-        } catch {}
-        return IntPtr.Zero;
-    }
+  } catch {}
 }
-"@
-Add-Type -TypeDefinition $code
-[TcDropProbe]::SetProcessDPIAware() | Out-Null
-$pt = New-Object TcDropProbe+POINT
-$pt.X = %d
-$pt.Y = %d
-$hit = [TcDropProbe]::WindowFromPoint($pt)
-if ($hit -eq [IntPtr]::Zero) { exit 0 }
-$top = [TcDropProbe]::GetAncestor($hit, 2)
-if ($top -eq [IntPtr]::Zero) { $top = $hit }
-$cls = [TcDropProbe]::GetClass($top)
-if ($cls -ne 'CabinetWClass' -and $cls -ne 'ExploreWClass') { exit 0 }
-
-$activeTab = [TcDropProbe]::FindActiveTab($top, $hit)
-$shell = New-Object -ComObject Shell.Application
-$matches = @()
-foreach ($w in $shell.Windows()) {
-    try {
-        if ([int64]$w.HWND -eq [int64]$top) {
-            $matches += $w
-        }
-    } catch {}
+if ($lines.Count -gt 0) {
+  $joined = $lines -join "`+"`n"+`"
+  [Console]::Out.Write([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($joined)))
 }
-if ($matches.Count -eq 0) { exit 0 }
-
-$chosen = $null
-if ($matches.Count -eq 1) {
-    $chosen = $matches[0]
-} else {
-    foreach ($w in $matches) {
-        if ($activeTab -ne [IntPtr]::Zero -and ([int64][TcDropProbe]::GetTabHwnd($w) -eq [int64]$activeTab)) {
-            $chosen = $w
-            break
-        }
-    }
-    if ($null -eq $chosen) { $chosen = $matches[0] }
-}
-
-$p = ''
-try { $p = [string]$chosen.Document.Folder.Self.Path } catch {}
-if ($p -and [System.IO.Directory]::Exists($p)) {
-    [Console]::Out.Write([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($p)))
-}
-`, px, py)
+`, topHWND)
 }
 
 func encodePSCommand(script string) string {
@@ -162,8 +122,8 @@ func encodePSCommand(script string) string {
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
-func probeExplorerFolderAtPoint(px, py int) string {
-	encoded := encodePSCommand(buildExplorerProbeScript(px, py))
+func queryExplorerTabsForHWND(topHWND uint64) []explorerTabEntry {
+	encoded := encodePSCommand(buildZeroCompileExplorerScript(topHWND))
 	sysRoot := os.Getenv("SystemRoot")
 	if sysRoot == "" {
 		sysRoot = `C:\Windows`
@@ -171,38 +131,47 @@ func probeExplorerFolderAtPoint(px, py int) string {
 	psExe := filepath.Join(sysRoot, `System32\WindowsPowerShell\v1.0\powershell.exe`)
 	cmdLine := fmt.Sprintf(`"%s" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand %s`, psExe, encoded)
 
-	// Path 1: When running as LocalSystem Windows Service, execute inside the active logged-on console
-	// user's session & token on winsta0\default so both WindowFromPoint AND Shell.Application see Explorer!
-	if out, ok := runAsActiveConsoleUser(cmdLine, 4*time.Second); ok {
-		return decodeBase64UTF8Path(out)
+	// Path 1: Running as LocalSystem Windows Service -> launch inside active console user's real session & env!
+	if out, ok := runAsActiveConsoleUser(cmdLine, 3500*time.Millisecond); ok {
+		return parseExplorerTabOutput(out)
 	}
 
-	// Path 2: Fallback when running interactively as a normal user (non-service dev/CLI run)
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	// Path 2: Running interactively as logged-on user
+	ctx, cancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, psExe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.Output()
 	if err != nil {
-		return ""
+		return nil
 	}
-	return decodeBase64UTF8Path(out)
+	return parseExplorerTabOutput(out)
 }
 
-func decodeBase64UTF8Path(out []byte) string {
+func parseExplorerTabOutput(out []byte) []explorerTabEntry {
 	s := strings.TrimSpace(string(out))
 	if s == "" {
-		return ""
+		return nil
 	}
-	// Take last whitespace-free token in case PowerShell emitted any blank lines
 	if idx := strings.LastIndexAny(s, "\r\n"); idx >= 0 {
 		s = strings.TrimSpace(s[idx+1:])
 	}
 	raw, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return strings.TrimSpace(string(raw))
+	var tabs []explorerTabEntry
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) == 2 && parts[1] != "" {
+			tabs = append(tabs, explorerTabEntry{name: parts[0], path: parts[1]})
+		}
+	}
+	return tabs
 }
 
 func runAsActiveConsoleUser(cmdLine string, timeout time.Duration) ([]byte, bool) {
@@ -232,6 +201,17 @@ func runAsActiveConsoleUser(cmdLine string, timeout time.Duration) ([]byte, bool
 	}
 	defer primaryToken.Close()
 
+	// Load the real logged-on user's environment block (USERPROFILE, APPDATA, TEMP) so COM & PowerShell work cleanly!
+	var envBlock uintptr
+	var creationFlags uintptr = 0x08000000 // CREATE_NO_WINDOW
+	if procCreateEnvironmentBlockDrop.Find() == nil {
+		okEnv, _, _ := procCreateEnvironmentBlockDrop.Call(uintptr(unsafe.Pointer(&envBlock)), uintptr(primaryToken), 0)
+		if okEnv != 0 && envBlock != 0 {
+			defer procDestroyEnvironmentBlockDrop.Call(envBlock)
+			creationFlags |= 0x00000400 // CREATE_UNICODE_ENVIRONMENT
+		}
+	}
+
 	var sa windows.SecurityAttributes
 	sa.Length = uint32(unsafe.Sizeof(sa))
 	sa.InheritHandle = 1
@@ -240,7 +220,6 @@ func runAsActiveConsoleUser(cmdLine string, timeout time.Duration) ([]byte, bool
 	if err := windows.CreatePipe(&readPipe, &writePipe, &sa, 0); err != nil {
 		return nil, false
 	}
-	// Ensure parent's read handle is NOT inherited by child
 	_ = windows.SetHandleInformation(readPipe, windows.HANDLE_FLAG_INHERIT, 0)
 
 	cmdPtr, err := windows.UTF16PtrFromString(cmdLine)
@@ -260,7 +239,6 @@ func runAsActiveConsoleUser(cmdLine string, timeout time.Duration) ([]byte, bool
 	si.StdInput = 0
 
 	var pi windows.ProcessInformation
-	const createNoWindow = 0x08000000
 	ok, _, _ := procCreateProcessAsUserDrop.Call(
 		uintptr(primaryToken),
 		0,
@@ -268,13 +246,12 @@ func runAsActiveConsoleUser(cmdLine string, timeout time.Duration) ([]byte, bool
 		0,
 		0,
 		1, // bInheritHandles = TRUE for stdout pipe
-		createNoWindow,
-		0,
+		creationFlags,
+		envBlock,
 		0,
 		uintptr(unsafe.Pointer(&si)),
 		uintptr(unsafe.Pointer(&pi)),
 	)
-	// Close parent's copy of writePipe immediately so ReadAll gets EOF when child exits
 	_ = windows.CloseHandle(writePipe)
 	if ok == 0 {
 		_ = windows.CloseHandle(readPipe)

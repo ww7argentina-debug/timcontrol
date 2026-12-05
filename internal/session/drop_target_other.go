@@ -2,6 +2,6 @@
 
 package session
 
-func resolveDropTarget(px, py int) (string, string) {
+func resolveDropTarget(px, py int, _ WindowAtPointInfo) (string, string) {
 	return activeDesktopDir(), "desktop"
 }

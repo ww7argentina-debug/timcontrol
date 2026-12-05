@@ -2,11 +2,14 @@ import { completeClientHandshake, createClientAuthInit, E2EECipher, AuthRespMsg 
 import {
   ClipboardPayload,
   ControlResp,
+  decodeFileChunkAck,
   decodeFramePacket,
   decodeH264FramePacket,
   decodeJSONPayload,
+  encodeFileChunkBin,
   encodeFrameAck,
   encodeJSONMessage,
+  FileChunkAck,
   FileResp,
   FramePacket,
   H264FramePacket,
@@ -30,6 +33,7 @@ export interface SessionCallbacks {
   onTermData?: (id: string, dataBase64: string) => void;
   onTermClose?: (id: string, reason: string) => void;
   onFileResp?: (resp: FileResp) => void;
+  onFileChunkAck?: (ack: FileChunkAck) => void;
   onControlResp?: (resp: ControlResp) => void;
   onLatency?: (ms: number, rawMs?: number) => void;
 }
@@ -847,6 +851,13 @@ export class TimControlSession {
         this.cb.onFileResp?.(decodeJSONPayload<FileResp>(payload));
         break;
       }
+      case MsgType.FileChunkAck: {
+        const ack = decodeFileChunkAck(payload);
+        if (ack) {
+          this.cb.onFileChunkAck?.(ack);
+        }
+        break;
+      }
       case MsgType.ControlResp: {
         this.cb.onControlResp?.(decodeJSONPayload<ControlResp>(payload));
         break;
@@ -984,6 +995,10 @@ export class TimControlSession {
 
   public sendFileReq(req: Record<string, unknown>): void {
     this.sendJSON(MsgType.FileReq, req);
+  }
+
+  public sendFileChunkBin(seq: number, transferId: string, chunk: Uint8Array): void {
+    this.sendRaw(encodeFileChunkBin(seq, transferId, chunk));
   }
 
   public updateAccessSecret(secret: string): void {

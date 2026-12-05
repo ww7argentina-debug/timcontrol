@@ -20,12 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
+import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
 import {
-  bytesToBase64,
   ClipboardPayload,
   ControlResp,
+  FileChunkAck,
   FileResp,
   FramePacket,
   H264FramePacket,
@@ -205,6 +206,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const termDataListenersRef = useRef<Set<(id: string, b64: string) => void>>(new Set());
   const termCloseListenersRef = useRef<Set<(id: string, reason: string) => void>>(new Set());
   const fileListenersRef = useRef<Set<(resp: FileResp) => void>>(new Set());
+  const fileChunkAckListenersRef = useRef<Set<(ack: FileChunkAck) => void>>(new Set());
 
   const registerTermData = useCallback((fn: (id: string, b64: string) => void) => {
     termDataListenersRef.current.add(fn);
@@ -224,6 +226,13 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     fileListenersRef.current.add(fn);
     return () => {
       fileListenersRef.current.delete(fn);
+    };
+  }, []);
+
+  const registerFileChunkAck = useCallback((fn: (ack: FileChunkAck) => void) => {
+    fileChunkAckListenersRef.current.add(fn);
+    return () => {
+      fileChunkAckListenersRef.current.delete(fn);
     };
   }, []);
 
@@ -360,6 +369,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             return;
           }
           fileListenersRef.current.forEach((fn) => fn(resp));
+        },
+        onFileChunkAck: (ack) => {
+          fileChunkAckListenersRef.current.forEach((fn) => fn(ack));
         },
         onControlResp: (resp) => {
           const pending = pendingControlRef.current.get(resp.req_id);
@@ -778,7 +790,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
-  const sendDropFileReq = (req: Record<string, unknown>): Promise<FileResp> => {
+  const sendDropFileReq = (req: Record<string, unknown>, timeoutMs = 45000): Promise<FileResp> => {
     const sess = sessionRef.current;
     if (!sess) {
       return Promise.resolve({ req_id: '', op: String(req.op || ''), ok: false, error: '连接已断开' });
@@ -788,7 +800,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       const timer = window.setTimeout(() => {
         pendingDropFileRef.current.delete(reqId);
         resolve({ req_id: reqId, op: String(req.op || ''), ok: false, error: '文件传输超时' });
-      }, 30000);
+      }, timeoutMs);
       pendingDropFileRef.current.set(reqId, (resp) => {
         clearTimeout(timer);
         resolve(resp);
@@ -939,17 +951,18 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         target.kind === 'folder' ? `文件夹「${folderBaseName(targetDir)}」` : '远程桌面';
       const isWin = (hostInfo?.os || tab.device.os) === 'windows' || targetDir.includes('\\');
       const sep = isWin ? '\\' : '/';
-      // 1 MB chunks cut per-chunk RTT stalls by 4x on LAN Wi-Fi while staying well under the 32 MB WS limit
-      const chunkSize = 1024 * 1024;
+      const useBin = supportsBinaryUpload(hostInfo?.agent_version);
       const startedAt = performance.now();
       let completedBytes = 0;
       let uploaded = 0;
+      let lastPaintAt = 0;
 
       for (let i = 0; i < files.length; i++) {
         if (dropAbortRef.current) break;
         const file = files[i];
-        const destPath = targetDir.endsWith(sep) ? targetDir + file.name : targetDir + sep + file.name;
-        const tid = `drop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const safeName = sanitizeRemoteFileName(file.name, isWin);
+        const destPath = targetDir.endsWith(sep) ? targetDir + safeName : targetDir + sep + safeName;
+        const tid = `d${Date.now().toString(36)}-${i}`;
 
         const startPct =
           totalBytes > 0
@@ -972,56 +985,43 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           pct: startPct,
         });
 
-        const startResp = await sendDropFileReq({ op: 'upload_start', path: destPath, transfer_id: tid });
-        if (!startResp.ok) {
-          throw new Error(startResp.error || `无法创建远程文件 ${file.name}`);
-        }
-
-        for (let off = 0; off < file.size; off += chunkSize) {
-          if (dropAbortRef.current) {
-            await sendDropFileReq({ op: 'upload_end', transfer_id: tid });
-            break;
-          }
-          const slice = file.slice(off, Math.min(file.size, off + chunkSize));
-          const buf = new Uint8Array(await slice.arrayBuffer());
-          const chunkResp = await sendDropFileReq({
-            op: 'upload_chunk',
-            transfer_id: tid,
-            data: bytesToBase64(buf),
-          });
-          if (!chunkResp.ok) {
-            throw new Error(chunkResp.error || `上传分块失败: ${file.name}`);
-          }
-          const fileDone = Math.min(file.size, off + buf.byteLength);
-          const overallDone = completedBytes + fileDone;
-          const totalPct =
-            totalBytes > 0
-              ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
-              : Math.round(((i + 1) / files.length) * 100);
-          const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-          const bytesPerSec = overallDone / elapsedSec;
-
-          showTimedDropToast({
-            kind: 'uploading',
-            isTransfer: true,
-            title: `复制到${targetLabel}`,
-            fileIndex: i + 1,
-            fileCount: files.length,
-            doneBytes: overallDone,
-            totalBytes,
-            speed: formatSpeed(bytesPerSec),
-            eta: formatETA(totalBytes - overallDone, bytesPerSec),
-            detail: file.name,
-            pct: totalPct,
-          });
-        }
+        await streamUploadFile({
+          session: sessionRef.current,
+          file,
+          remotePath: destPath,
+          transferId: tid,
+          useBinary: useBin,
+          shouldAbort: () => dropAbortRef.current,
+          sendFileReqTracked: sendDropFileReq,
+          registerChunkAck: registerFileChunkAck,
+          onBytesConfirmed: (fileDone) => {
+            const now = performance.now();
+            if (now - lastPaintAt < 80 && fileDone < file.size) return;
+            lastPaintAt = now;
+            const overallDone = completedBytes + fileDone;
+            const totalPct =
+              totalBytes > 0
+                ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
+                : Math.round(((i + 1) / files.length) * 100);
+            const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+            const bytesPerSec = overallDone / elapsedSec;
+            showTimedDropToast({
+              kind: 'uploading',
+              isTransfer: true,
+              title: `复制到${targetLabel}`,
+              fileIndex: i + 1,
+              fileCount: files.length,
+              doneBytes: overallDone,
+              totalBytes,
+              speed: formatSpeed(bytesPerSec),
+              eta: formatETA(totalBytes - overallDone, bytesPerSec),
+              detail: file.name,
+              pct: totalPct,
+            });
+          },
+        });
 
         if (dropAbortRef.current) break;
-
-        const endResp = await sendDropFileReq({ op: 'upload_end', transfer_id: tid });
-        if (!endResp.ok) {
-          throw new Error(endResp.error || `完成写入失败: ${file.name}`);
-        }
         completedBytes += file.size;
         uploaded += 1;
       }
@@ -1498,7 +1498,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         connected={status === 'connected'}
         active={tab.activeView === 'files'}
         remoteOS={hostInfo?.os || tab.device.os}
+        agentVersion={hostInfo?.agent_version}
         registerFileListener={registerFileListener}
+        registerFileChunkAck={registerFileChunkAck}
       />
 
       {dropToast && (

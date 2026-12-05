@@ -20,8 +20,10 @@ const (
 	MsgTermResize byte = 0x12 // Client -> Agent: resize PTY cols/rows
 	MsgTermClose  byte = 0x13 // Bidirectional: close PTY
 
-	MsgFileReq  byte = 0x20 // Client -> Agent: filesystem operations
-	MsgFileResp byte = 0x21 // Agent -> Client: filesystem response / chunks
+	MsgFileReq      byte = 0x20 // Client -> Agent: filesystem operations
+	MsgFileResp     byte = 0x21 // Agent -> Client: filesystem response / chunks
+	MsgFileChunkBin byte = 0x22 // Client -> Agent: raw binary upload chunk (zero base64/JSON for Gigabit LAN)
+	MsgFileChunkAck byte = 0x23 // Agent -> Client: compact binary upload chunk ack
 
 	MsgPing byte = 0x30 // Bidirectional: RTT ping
 	MsgPong byte = 0x31 // Bidirectional: RTT pong
@@ -259,6 +261,41 @@ type FramePacket struct {
 	DisplayIdx uint8
 	Flags      uint8
 	Rects      []FrameRect
+}
+
+// DecodeFileChunkBin parses a MsgFileChunkBin payload (after the leading MsgType byte).
+// Format: [4B seqBE][1B tidLen][tid bytes][raw data...]
+func DecodeFileChunkBin(payload []byte) (seq uint32, tid string, data []byte, ok bool) {
+	if len(payload) < 5 {
+		return 0, "", nil, false
+	}
+	seq = binary.BigEndian.Uint32(payload[0:4])
+	tidLen := int(payload[4])
+	if 5+tidLen > len(payload) {
+		return 0, "", nil, false
+	}
+	tid = string(payload[5 : 5+tidLen])
+	data = payload[5+tidLen:]
+	return seq, tid, data, true
+}
+
+// EncodeFileChunkAck builds a full MsgFileChunkAck message (including leading MsgType byte).
+// Format: [1B 0x23][4B seqBE][1B okFlag][1B tidLen][tid bytes][err UTF-8 bytes]
+func EncodeFileChunkAck(seq uint32, okFlag bool, tid string, errMsg string) []byte {
+	if len(tid) > 255 {
+		tid = tid[:255]
+	}
+	errBytes := []byte(errMsg)
+	buf := make([]byte, 1+4+1+1+len(tid)+len(errBytes))
+	buf[0] = MsgFileChunkAck
+	binary.BigEndian.PutUint32(buf[1:5], seq)
+	if okFlag {
+		buf[5] = 1
+	}
+	buf[6] = byte(len(tid))
+	copy(buf[7:7+len(tid)], tid)
+	copy(buf[7+len(tid):], errBytes)
+	return buf
 }
 
 // EncodeFrame serializes FramePacket including the leading MsgFrame byte.

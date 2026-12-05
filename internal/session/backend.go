@@ -17,6 +17,20 @@ type RawCapturer interface {
 	CaptureRGBA(displayIdx int, scale float64) (*image.RGBA, protocol.DisplayInfo, error)
 }
 
+// WindowAtPointInfo describes the interactive top-level window directly under a physical screen pixel.
+type WindowAtPointInfo struct {
+	TopHWND        uint64 `json:"top_hwnd"`
+	ClassName      string `json:"class_name"`
+	Title          string `json:"title"`
+	ActiveTabTitle string `json:"active_tab_title"`
+}
+
+// WindowInspector is implemented by desktop backends that can inspect the window under (px, py)
+// inside the active interactive user desktop session.
+type WindowInspector interface {
+	WindowAtPoint(px, py int) (WindowAtPointInfo, error)
+}
+
 // DesktopBackend abstracts desktop capture, input injection, and clipboard access
 // so both in-process mode and Windows Session-0 Service <-> Active-Session Worker mode share one session engine.
 type DesktopBackend interface {
@@ -142,6 +156,10 @@ func (b *LocalBackend) WriteClipboard(msg protocol.ClipboardMsg) error {
 
 func (b *LocalBackend) ResetDiffer() {
 	b.differ.Reset()
+}
+
+func (b *LocalBackend) WindowAtPoint(px, py int) (WindowAtPointInfo, error) {
+	return InspectWindowAtPoint(px, py)
 }
 
 func (b *LocalBackend) Close() error {

@@ -35,6 +35,7 @@ type Handler struct {
 	transportTag string // "LAN", "IPv6", "P2P", or "Relay"
 
 	cipher  *crypto.SessionCipher
+	sendMu  sync.Mutex
 	closed  atomic.Bool
 	done    chan struct{}
 
@@ -182,6 +183,13 @@ func (h *Handler) closeH264() {
 }
 
 func (h *Handler) sendEncryptedRaw(payload []byte) error {
+	if h.closed.Load() {
+		return errors.New("session closed")
+	}
+	// Atomically pair sequence-number assignment (Encrypt) with wire transmission (WriteBinary)
+	// so concurrent goroutines (screenLoop, file ACKs, Pong, clipboard, terminal) can NEVER send out-of-order seqs!
+	h.sendMu.Lock()
+	defer h.sendMu.Unlock()
 	if h.closed.Load() {
 		return errors.New("session closed")
 	}
@@ -527,13 +535,25 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 		var req protocol.FileReq
 		if json.Unmarshal(payload, &req) == nil {
 			var disps []protocol.DisplayInfo
+			var insp WindowInspector
 			if req.Op == "drop_target" {
 				disps = h.backend.Displays()
+				if wi, ok := h.backend.(WindowInspector); ok {
+					insp = wi
+				}
 			}
-			h.files.handle(req, disps, func(resp protocol.FileResp) {
+			h.files.handle(req, disps, insp, func(resp protocol.FileResp) {
 				_ = h.sendJSON(protocol.MsgFileResp, resp)
 			})
 		}
+
+	case protocol.MsgFileChunkBin:
+		h.files.handleBinaryChunk(payload, func(seq uint32, ok bool, tid string, errMsg string) {
+			ack := protocol.EncodeFileChunkAck(seq, ok, tid, errMsg)
+			go func(pkt []byte) {
+				_ = h.sendEncryptedRaw(pkt)
+			}(ack)
+		})
 
 	case protocol.MsgPing:
 		var p protocol.PingPongMsg

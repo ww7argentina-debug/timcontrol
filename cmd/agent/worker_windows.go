@@ -112,6 +112,13 @@ func runDesktopWorker(addr, token string) error {
 		backend.ResetDiffer()
 		w.WriteHeader(http.StatusOK)
 	}))
+	mux.HandleFunc("/window-at", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		px, _ := strconv.Atoi(q.Get("x"))
+		py, _ := strconv.Atoi(q.Get("y"))
+		info, _ := session.InspectWindowAtPoint(px, py)
+		_ = json.NewEncoder(w).Encode(info)
+	}))
 
 	log.Printf("[worker] desktop session worker listening on %s", addr)
 	return http.ListenAndServe(addr, mux)
@@ -404,6 +411,19 @@ func (b *SessionWorkerBackend) ResetDiffer() {
 	if resp, err := b.doReq(http.MethodPost, "/reset", nil); err == nil {
 		_ = resp.Body.Close()
 	}
+}
+
+func (b *SessionWorkerBackend) WindowAtPoint(px, py int) (session.WindowAtPointInfo, error) {
+	resp, err := b.doReq(http.MethodGet, fmt.Sprintf("/window-at?x=%d&y=%d", px, py), nil)
+	if err != nil {
+		return session.WindowAtPointInfo{}, err
+	}
+	defer resp.Body.Close()
+	var info session.WindowAtPointInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return session.WindowAtPointInfo{}, err
+	}
+	return info, nil
 }
 
 func (b *SessionWorkerBackend) Close() error {
