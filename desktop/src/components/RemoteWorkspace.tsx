@@ -1714,8 +1714,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       </div>
 
       {showUpgradeConfirm && (
-        <div className="modal-backdrop" onClick={() => setShowUpgradeConfirm(false)}>
-          <div className="modal-card" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ width: 440 }}>
             <div className="modal-title" style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
                 <span className="settings-nav-icon green">
@@ -1723,7 +1723,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 </span>
                 <span>远程升级被控端</span>
               </div>
-              <button className="btn btn-icon" onClick={() => setShowUpgradeConfirm(false)}>
+              <button className="btn btn-icon" onClick={() => setShowUpgradeConfirm(false)} title="关闭" aria-label="关闭">
                 <X size={14} />
               </button>
             </div>

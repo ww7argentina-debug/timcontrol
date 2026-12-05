@@ -18,3 +18,9 @@
 - Internal identifiers remain `TimControl.app`, `com.timcontrol.desktop`, `TimControlAgent`, and `timcontrol_*` storage keys so upgrades and macOS Local Network permissions never break.
 - Never show `GitHub`, repository owner/name, or `Token` copy in user-facing UI (this is a private personal app; background auto-update config stays silent).
 - Preserve macOS 15 Sequoia `LC_UUID` patching + network entitlements re-signing in `desktop/scripts/afterPack.cjs`.
+
+## 3. Modal & Dialog Dismissal Standard (MANDATORY)
+- **NEVER close modals or dialogs when clicking outside on the backdrop/overlay (or accidentally pressing `Escape`).**
+- Every modal/dialog MUST have an explicit top-right `X` close button (and explicit `取消` action button where applicable); only clicking those explicit close controls (or completing the form action) may dismiss the modal.
+- Lightweight ephemeral popovers/context menus (e.g. right-click menu, dropdown selector) may still close on outside click, but all modal windows / form dialogs / confirmation dialogs MUST strictly forbid backdrop click-to-close.
+

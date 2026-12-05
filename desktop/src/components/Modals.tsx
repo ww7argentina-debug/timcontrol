@@ -61,7 +61,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.8');
+  const [appVersion, setAppVersion] = useState('0.6.9');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [copiedAccess, setCopiedAccess] = useState(false);
@@ -77,14 +77,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (v) setAppVersion(v.replace(/^v/, ''));
     });
   }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !installing) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [installing, onClose]);
 
   const formRelays = form.relays || [];
   const enabledRelayCount = formRelays.filter((r) => r.enabled && r.url.trim()).length;
@@ -222,8 +214,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => !installing && onClose()}>
-      <div className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <div className="modal-card settings-modal">
         {/* Left macOS System Settings Rail */}
         <aside className="settings-nav">
           <div>
@@ -692,14 +684,6 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
   const [accessSecret, setAccessSecret] = useState('');
   const [showSec, setShowSec] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const submit = () => {
     if (!host.trim()) return;
     onAdd({
@@ -715,8 +699,8 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ width: 476 }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: 476 }}>
         <div className="modal-title" style={{ marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <span className="settings-nav-icon blue">
@@ -724,7 +708,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ onAdd, onClose }
             </span>
             <span>手动添加直连主机</span>
           </div>
-          <button className="btn btn-icon" onClick={onClose}>
+          <button className="btn btn-icon" onClick={onClose} title="关闭" aria-label="关闭">
             <X size={14} />
           </button>
         </div>
@@ -912,15 +896,15 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => !rotating && onClose()}>
-      <div className="modal-card" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: 460 }}>
         <div className="modal-title">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {editOnly ? `设备密钥管理 — ${deviceName}` : `密钥连接 — ${deviceName}`}
             </span>
           </div>
-          <button className="btn btn-icon" onClick={onClose} disabled={rotating}>
+          <button className="btn btn-icon" onClick={onClose} disabled={rotating} title="关闭" aria-label="关闭">
             <X size={14} />
           </button>
         </div>
