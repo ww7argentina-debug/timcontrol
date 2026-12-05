@@ -88,35 +88,28 @@ timcontrol-ctl uninstall   # 卸载服务与防火墙规则（加 -Purge 清理�
 
 ---
 
-### 3. Ubuntu 24.04 桌面版被控端（局域网直连）
+### 3. Ubuntu 24.04 桌面版被控端（一行命令全自动，直接生成密钥）
 
-#### 第 1 步：一键安装 `root` 系统服务
-在 Ubuntu 桌面打开终端（`Ctrl + Alt + T`）执行（省略 `--access-secret` 会自动生成并在终端打印）：
+在 Ubuntu 桌面打开终端（`Ctrl + Alt + T`）直接粘贴这一行（无需任何参数）：
+
 ```bash
-curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/timcontrol-linux.sh && \
-chmod +x /tmp/timcontrol-linux.sh && \
-sudo /tmp/timcontrol-linux.sh install-agent --name "Ubuntu-24" --group "Home LAN" --access-secret "你的访问密钥"
+curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
 ```
 
-脚本会自动安装 `timcontrol-agent`（自动识别 `amd64` / `arm64`）、`xclip`、`xdotool`、`ffmpeg`、开启 `/dev/uinput`、注册开机自启的 `timcontrol-agent.service` 并在 UFW 启用时放行 `17890/tcp` 与 `17891/udp`。
+脚本会自动完成全部操作：
+- 自动下载最新版 `timcontrol-agent`（自动识别 `amd64` / `arm64`）并安装 `xclip`、`xdotool`、`ffmpeg`、开启 `/dev/uinput`；
+- **自动配置 Ubuntu 24.04 GDM3 切换到 X11 兼容模式**（避免 Wayland 黑屏）；
+- 自动注册开机自启的 `root` 服务 `timcontrol-agent`、放行 UFW 防火墙（`17890/tcp`、`17891/udp`）并归入 `Home LAN`；
+- **自动生成连接密钥**，安装结束直接在终端框出 **设备名称 + 局域网 IP + 连接密钥**（如果当前正在 Wayland 会话，末尾会自动提醒你执行一次 `sudo reboot` 即可生效）。
 
-#### 第 2 步：确认桌面运行在 X11（Ubuntu 24.04 必查！）
-Ubuntu 24.04 默认使用 Wayland，而当前 Linux 高速抓屏基于 X11，Wayland 会话下远程桌面会黑屏。先检查当前会话：
-```bash
-echo $XDG_SESSION_TYPE
-```
-- 输出 **`x11`**：直接完成，去 Mac 点击「扫描局域网」连接即可。
-- 输出 **`wayland`**：执行以下命令将 GDM 永久切换为 Xorg（X11）并重启：
-  ```bash
-  sudo sed -i 's/^#WaylandEnable=false/WaylandEnable=false/' /etc/gdm3/custom.conf
-  grep -q '^WaylandEnable=false' /etc/gdm3/custom.conf || sudo sed -i '/^\[daemon\]/a WaylandEnable=false' /etc/gdm3/custom.conf
-  sudo reboot
-  ```
-  > 重启后连 Ubuntu 的 GDM 登录界面也能直接从 Mac 远程看到并输入密码登录。
+> 如果想自定义设备名或沿用现有密钥，也可这样传参：
+> ```bash
+> curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- --name "Ubuntu-24" --access-secret "你的访问密钥"
+> ```
 
 #### 常用管理命令
 ```bash
-sudo timcontrol-ctl status            # 查看版本与服务状态
+sudo timcontrol-ctl status            # 随时查看服务状态、局域网 IP 与连接密钥
 sudo timcontrol-ctl upgrade           # 一键在线升级（保留全部配置和密钥）
 sudo timcontrol-ctl uninstall         # 卸载服务（加 --purge 清理 /etc/timcontrol）
 sudo journalctl -u timcontrol-agent -n 50 --no-pager   # 查看实时运行日志
