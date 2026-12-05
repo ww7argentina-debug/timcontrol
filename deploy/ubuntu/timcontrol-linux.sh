@@ -855,10 +855,15 @@ do_install_vps() {
     [[ "$TLS_PORT" != "443" ]] && preferred_url="wss://${DOMAIN}:${TLS_PORT}"
   fi
 
-  # 3. Auto-enable native TLS right away when --domain is provided and TLS_PORT (443) is free:
-  #    - If an existing cert is found (acme.sh / Let's Encrypt / BT / Nginx), load it with hot-reload;
-  #    - Otherwise (brand-new clean VPS with no cert yet), automatically enable built-in Let's Encrypt Auto-TLS on :443!
+  # 3. Fully automatic TLS provisioning when --domain is provided:
+  #    - Case 1: TLS_PORT (443) free + existing cert -> native TLS on :443 (hot-reload)
+  #    - Case 2: TLS_PORT (443) free + no existing cert -> built-in Let's Encrypt autocert on :443
+  #    - Case 3: TLS_PORT (443) occupied (e.g. Nginx/Caddy) + existing cert -> DO NOT touch 443;
+  #              automatically enable native TLS on free port 17881 (wss://<domain>:17881)!
+  #    - Case 4: TLS_PORT (443) occupied + no cert -> keep :17880 & print reverse-proxy snippet.
   local auto_tls_enabled="0"
+  local tls_fallback_from_443="0"
+  local port443_owner=""
   if [[ -n "$DOMAIN" ]]; then
     local sock_tls proc_tls proc_tls_lc
     sock_tls="$(detect_port_listener "$TLS_PORT")"
@@ -875,6 +880,25 @@ do_install_vps() {
         echo "[Auto-TLS] 检测到 443 端口空闲且本机暂无 ${DOMAIN} 证书，自动启用内置 Let's Encrypt 免费签发模式（免 Nginx/Caddy/80端口）..."
         do_enable_tls
         auto_tls_enabled="1"
+      fi
+    elif find_cert_pair_for_domain "$DOMAIN"; then
+      port443_owner="${proc_tls:-其他服务}"
+      local alt_port="17881"
+      if [[ "$alt_port" == "$RELAY_PORT" ]]; then
+        alt_port="17882"
+      fi
+      local alt_sock alt_proc alt_proc_lc
+      alt_sock="$(detect_port_listener "$alt_port")"
+      alt_proc="$(extract_proc_name "$alt_sock")"
+      alt_proc_lc="$(echo "${alt_proc:-}" | tr '[:upper:]' '[:lower:]')"
+      if [[ -z "$alt_sock" || "$alt_proc_lc" == *timcontrol-rela* ]]; then
+        echo ""
+        echo "[Auto-TLS] 检测到 ${TLS_PORT} 端口正被 ${port443_owner} 占用，为不影响现有服务，自动改用 ${alt_port} 端口加载已有证书启用原生 WSS..."
+        TLS_PORT="$alt_port"
+        preferred_url="wss://${DOMAIN}:${TLS_PORT}"
+        do_enable_tls
+        auto_tls_enabled="1"
+        tls_fallback_from_443="1"
       fi
     fi
   fi
@@ -897,7 +921,12 @@ do_install_vps() {
   echo "  中继密钥 (Relay) : ${RELAY_SECRET}"
   if [[ -n "$DOMAIN" ]]; then
     if [[ "$auto_tls_enabled" == "1" ]]; then
-      echo "  中继地址 (就绪)  : ${preferred_url}  （原生 TLS 已自动启用，请确认安全组已放行 TCP ${TLS_PORT}）"
+      if [[ "$tls_fallback_from_443" == "1" ]]; then
+        echo "  443 保护状态     : 443 仍归 ${port443_owner} 独享（零影响）"
+        echo "  中继地址 (就绪)  : ${preferred_url}  （请把 Mac 端该节点地址填为含 :${TLS_PORT} 端口！）"
+      else
+        echo "  中继地址 (就绪)  : ${preferred_url}  （原生 TLS 已自动启用，请确认安全组已放行 TCP ${TLS_PORT}）"
+      fi
     else
       echo "  中继地址 (推荐)  : ${preferred_url}  （完成上方 443 反代/证书配置后可用）"
       echo "  中继地址 (直连)  : ws://${DOMAIN}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
@@ -972,6 +1001,11 @@ do_enable_tls() {
     exit 1
   fi
 
+  local local_loopback_port="$RELAY_PORT"
+  if [[ "$TLS_PORT" == "$local_loopback_port" ]]; then
+    local_loopback_port="17889"
+  fi
+
   if [[ "$tls_mode" == "file" ]]; then
     if [[ ! -s "$cert" || ! -s "$key" ]]; then
       echo "证书或私钥文件不存在或为空：cert=${cert} key=${key}" >&2
@@ -980,10 +1014,10 @@ do_enable_tls() {
     echo "[TLS 1/4] 检测到本机已有证书文件（将自动热重载续期证书）："
     echo "  Cert : ${cert}"
     echo "  Key  : ${key}"
-    echo "[TLS 2/4] 写入原生 TLS 配置（公网 :${TLS_PORT} HTTPS/WSS + 本地回环 127.0.0.1:${RELAY_PORT}）..."
+    echo "[TLS 2/4] 写入原生 TLS 配置（公网 :${TLS_PORT} HTTPS/WSS + 本地回环 127.0.0.1:${local_loopback_port}）..."
     "$RELAY_BIN" --config "${CONFIG_DIR}/relay.json" \
       --listen ":${TLS_PORT}" \
-      --local-listen "127.0.0.1:${RELAY_PORT}" \
+      --local-listen "127.0.0.1:${local_loopback_port}" \
       --tls-cert "$cert" \
       --tls-key "$key" \
       --save --print-config >/dev/null
@@ -991,10 +1025,10 @@ do_enable_tls() {
     echo "[TLS 1/4] 本机暂无 ${DOMAIN} 现成证书，启用内置 Let's Encrypt 自动签发（TLS-ALPN-01，仅需 443 端口）..."
     mkdir -p "${CONFIG_DIR}/certs"
     chmod 700 "${CONFIG_DIR}/certs"
-    echo "[TLS 2/4] 写入内置 Auto-TLS 配置（公网 :443 HTTPS/WSS + 本地回环 127.0.0.1:${RELAY_PORT}）..."
+    echo "[TLS 2/4] 写入内置 Auto-TLS 配置（公网 :443 HTTPS/WSS + 本地回环 127.0.0.1:${local_loopback_port}）..."
     "$RELAY_BIN" --config "${CONFIG_DIR}/relay.json" \
       --listen ":443" \
-      --local-listen "127.0.0.1:${RELAY_PORT}" \
+      --local-listen "127.0.0.1:${local_loopback_port}" \
       --auto-tls-domain "$DOMAIN" \
       --auto-tls-cache "${CONFIG_DIR}/certs" \
       --save --print-config >/dev/null

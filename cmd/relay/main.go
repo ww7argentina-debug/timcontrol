@@ -19,8 +19,21 @@ import (
 	"github.com/timcontrol/timcontrol/pkg/updater"
 )
 
+func addrPort(addr string) string {
+	idx := strings.LastIndex(addr, ":")
+	if idx < 0 {
+		return ""
+	}
+	return addr[idx+1:]
+}
+
 func startOptionalLocalLoopback(localAddr, mainListenAddr string, handler http.Handler) {
 	if localAddr == "" || localAddr == mainListenAddr {
+		return
+	}
+	// Avoid EADDRINUSE when mainListenAddr binds wildcard ":PORT" and localAddr binds "127.0.0.1:PORT"
+	if p := addrPort(localAddr); p != "" && p == addrPort(mainListenAddr) {
+		log.Printf("Skipping local loopback listener %s (same port as main listener %s)", localAddr, mainListenAddr)
 		return
 	}
 	go func() {
