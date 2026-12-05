@@ -636,6 +636,7 @@ app.whenReady().then(() => {
           await execFileAsync('rm', ['-rf', dstApp]);
           await execFileAsync('ditto', [srcApp, dstApp]);
           await execFileAsync('xattr', ['-cr', dstApp]).catch(() => {});
+          await execFileAsync('touch', [dstApp]).catch(() => {});
           // Keep the CI unique-LC_UUID + entitlements signature intact; if user installed a persistent
           // local signing cert ("TimControl Local Sign"), re-sign preserving entitlements so macOS 15
           // keeps the Local Network grant permanently across upgrades!
