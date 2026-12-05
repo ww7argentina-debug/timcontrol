@@ -16,12 +16,14 @@ import (
 
 func main() {
 	cfgPath := flag.String("config", config.DefaultAgentConfigPath(), "path to agent config JSON")
-	relayURL := flag.String("relay", "", "VPS relay URL (e.g. wss://vps.example.com:17880)")
+	relayURL := flag.String("relay", "", "primary VPS relay URL (e.g. wss://vps.example.com:17880; supports comma-separated URLs)")
+	addRelayURL := flag.String("add-relay", "", "append/update an additional VPS relay URL for multi-relay failover")
 	relaySecret := flag.String("relay-secret", "", "shared relay secret")
 	accessSecret := flag.String("access-secret", "", "E2EE access secret for connecting from Mac")
 	deviceName := flag.String("name", "", "friendly device name")
 	group := flag.String("group", "", "device group (e.g. 'Unraid VM', 'Home LAN', 'Overseas VPS')")
 	lanPort := flag.Int("lan-port", 0, "local LAN direct port (default 17890)")
+	noLan := flag.Bool("no-lan", false, "disable direct LAN listener & UDP beacon (recommended for public VPS behind relay)")
 	githubRepo := flag.String("github-repo", "", "GitHub repository owner/name for one-click upgrades")
 	githubToken := flag.String("github-token", "", "GitHub token for private repo release upgrades")
 	forceUpgrade := flag.Bool("force", false, "force reinstall even if already on latest version")
@@ -83,8 +85,11 @@ func main() {
 	if *relayURL != "" {
 		cfg.RelayURL = *relayURL
 	}
-	if *relaySecret != "" {
+	if *relaySecret != "" && *addRelayURL == "" {
 		cfg.RelaySecret = *relaySecret
+	}
+	if *addRelayURL != "" {
+		cfg.UpsertRelay(*addRelayURL, *relaySecret)
 	}
 	if *accessSecret != "" {
 		cfg.AccessSecret = *accessSecret
@@ -97,6 +102,10 @@ func main() {
 	}
 	if *lanPort > 0 {
 		cfg.LANPort = *lanPort
+	}
+	if *noLan {
+		cfg.EnableLAN = false
+		cfg.EnableBeacon = false
 	}
 	if *githubRepo != "" {
 		cfg.GitHubRepo = *githubRepo

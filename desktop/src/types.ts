@@ -1,9 +1,18 @@
 import { DeviceInfo } from './lib/protocol';
 import { MacKeymapMode } from './lib/keymap';
 
+export interface RelayEntry {
+  id: string;
+  name: string;
+  url: string;
+  secret: string;
+  enabled: boolean;
+}
+
 export interface AppSettings {
   relayUrl: string;
   relaySecret: string;
+  relays?: RelayEntry[];
   defaultAccessSecret: string;
   macKeymapMode: MacKeymapMode;
   defaultQuality: number;

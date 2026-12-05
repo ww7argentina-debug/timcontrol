@@ -36,6 +36,12 @@ export interface DisplayInfo {
   primary: boolean;
 }
 
+export interface RelayEndpointRef {
+  url: string;
+  secret: string;
+  name?: string;
+}
+
 export interface DeviceInfo {
   id: string;
   name: string;
@@ -55,6 +61,7 @@ export interface DeviceInfo {
   // Local UI metadata
   source?: 'relay' | 'lan' | 'manual';
   access_secret?: string;
+  relay_endpoints?: RelayEndpointRef[];
 }
 
 export interface ClipboardPayload {

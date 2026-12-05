@@ -25,6 +25,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
+import { getEnabledRelays } from '../lib/relayClient';
 import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
 import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
@@ -172,6 +173,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const fullscreen = isWindowFullscreen || domFullscreen;
   const isFloatingFs = fullscreen && tab.activeView === 'desktop';
   const userPickedPresetRef = useRef(false);
+  const autoSwitchedTerminalRef = useRef(false);
+  const activeViewRef = useRef(tab.activeView);
+  activeViewRef.current = tab.activeView;
+  const onChangeViewRef = useRef(onChangeView);
+  onChangeViewRef.current = onChangeView;
   const deviceRef = useRef(tab.device);
   deviceRef.current = tab.device;
   const accessSecretRef = useRef(tab.accessSecret);
@@ -354,6 +360,13 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  const enabledRelays = getEnabledRelays(settings);
+  const enabledRelaysKey = JSON.stringify(enabledRelays.map((r) => [r.url, r.secret, r.name]));
+
+  useEffect(() => {
+    autoSwitchedTerminalRef.current = false;
+  }, [tab.tabId]);
+
   useEffect(() => {
     const sess = new TimControlSession(
       {
@@ -361,6 +374,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         accessSecret: accessSecretRef.current,
         relayUrl: settings.relayUrl,
         relaySecret: settings.relaySecret,
+        relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
         routeMode: tab.routeMode,
       },
       {
@@ -384,6 +398,19 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (gotVer) {
             hostVersionRef.current = gotVer;
             onAgentVersionChange?.(deviceRef.current.id, info.agent_version);
+          }
+          // Headless CLI-only Linux servers (e.g. 1C1G VPS) auto-switch to Terminal tab once upon connect!
+          const isHeadless =
+            (info.desktop_status || '').toLowerCase().startsWith('headless') ||
+            (info.os === 'linux' &&
+              Array.isArray(info.displays) &&
+              info.displays.length === 1 &&
+              (info.displays[0]?.name || '').toLowerCase() === 'headless');
+          if (isHeadless && !autoSwitchedTerminalRef.current) {
+            autoSwitchedTerminalRef.current = true;
+            if (activeViewRef.current === 'desktop') {
+              onChangeViewRef.current('terminal');
+            }
           }
           if (info.display_scale && info.display_scale > 0) {
             setWinScalePct(info.display_scale);
@@ -544,7 +571,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       sess.disconnect();
       sessionRef.current = null;
     };
-  }, [tab.tabId, tab.routeMode, settings.relayUrl, settings.relaySecret, paintFrame]);
+  }, [tab.tabId, tab.routeMode, enabledRelaysKey, paintFrame]);
 
   // Keep session access secret in sync without tearing down an active live session (e.g. after remote rotate_secret!)
   useEffect(() => {

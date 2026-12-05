@@ -2,14 +2,20 @@
 set -euo pipefail
 
 # WANG Control Ubuntu / Linux 一键安装与全生命周期管理工具
-# 最简局域网一键安装（自动配置 X11 + 防火墙 + root 服务 + 生成连接密钥）：
+#
+# 1) 家庭/局域网 Ubuntu 桌面一键安装（自动配置 X11 + 防火墙 + root 服务）：
 #   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
 #
-# 其他常用命令：
-#   sudo timcontrol-ctl status              # 查看状态、局域网地址与连接密钥
-#   sudo timcontrol-ctl upgrade [--force]   # 一键在线升级
-#   sudo timcontrol-ctl install-desktop     # 为无显示器服务器配置 1080p 虚拟桌面
-#   sudo timcontrol-ctl uninstall [--purge] # 一键卸载
+# 2) 公网 1C1G Ubuntu VPS 一键安装（中继 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）：
+#   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
+#
+# 3) 常用管理命令：
+#   sudo timcontrol-ctl status                                   # 查看状态、密钥与中继配置
+#   sudo timcontrol-ctl detect-proxy [--domain 你的域名]          # 检测 80/443 反代、面板与 SSL 证书
+#   sudo timcontrol-ctl add-relay --relay URL --relay-secret S   # 为本机追加/更新备用中继（多中继容灾）
+#   sudo timcontrol-ctl upgrade [--force]                        # 一键在线升级
+#   sudo timcontrol-ctl install-desktop                          # 为无显示器服务器配置 1080p 虚拟桌面
+#   sudo timcontrol-ctl uninstall [--purge]                      # 一键卸载
 
 DEFAULT_REPO="ww7argentina-debug/timcontrol"
 CONFIG_DIR="/etc/timcontrol"
@@ -26,12 +32,16 @@ fi
 REPO="${TIMCONTROL_GITHUB_REPO:-$DEFAULT_REPO}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 RELAY_URL=""
+ADD_RELAY_URL=""
 RELAY_SECRET=""
 ACCESS_SECRET=""
+DOMAIN=""
 DEVICE_NAME="$(hostname)"
 DEVICE_GROUP=""
 LAN_PORT="17890"
+LAN_PORT_SET="0"
 RELAY_PORT="17880"
+NO_LAN="0"
 WITH_DESKTOP="0"
 FORCE="0"
 PURGE="0"
@@ -56,12 +66,15 @@ while [[ $# -gt 0 ]]; do
     --repo) REPO="$2"; shift 2 ;;
     --token) TOKEN="$2"; shift 2 ;;
     --relay) RELAY_URL="$2"; shift 2 ;;
+    --add-relay) ADD_RELAY_URL="$2"; shift 2 ;;
     --relay-secret|--secret) RELAY_SECRET="$2"; shift 2 ;;
     --access-secret) ACCESS_SECRET="$2"; shift 2 ;;
+    --domain) DOMAIN="$2"; shift 2 ;;
     --name) DEVICE_NAME="$2"; shift 2 ;;
     --group) DEVICE_GROUP="$2"; shift 2 ;;
-    --lan-port) LAN_PORT="$2"; shift 2 ;;
+    --lan-port) LAN_PORT="$2"; LAN_PORT_SET="1"; shift 2 ;;
     --port) RELAY_PORT="$2"; shift 2 ;;
+    --no-lan) NO_LAN="1"; shift ;;
     --with-desktop) WITH_DESKTOP="1"; shift ;;
     --force) FORCE="1"; shift ;;
     --purge) PURGE="1"; shift ;;
@@ -70,8 +83,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Sanitize --domain (strip http(s)://, ws(s)://, and trailing path/slash)
+if [[ -n "$DOMAIN" ]]; then
+  DOMAIN="${DOMAIN#https://}"
+  DOMAIN="${DOMAIN#http://}"
+  DOMAIN="${DOMAIN#wss://}"
+  DOMAIN="${DOMAIN#ws://}"
+  DOMAIN="${DOMAIN%%/*}"
+fi
+
 if [[ -z "$DEVICE_GROUP" ]]; then
-  if [[ -n "$RELAY_URL" ]]; then
+  if [[ "$CMD" == "install-vps" ]]; then
+    DEVICE_GROUP="Overseas VPS"
+  elif [[ -n "$RELAY_URL" || -n "$ADD_RELAY_URL" ]]; then
     DEVICE_GROUP="Ubuntu / VPS"
   else
     DEVICE_GROUP="Home LAN"
@@ -97,6 +121,24 @@ detect_lan_ip() {
   echo "$(hostname -I 2>/dev/null | awk '{print $1}')"
 }
 
+detect_public_ip() {
+  local ip=""
+  ip="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || true)"
+  [[ -z "$ip" ]] && ip="$(curl -4 -fsSL --max-time 4 https://ifconfig.me/ip 2>/dev/null || true)"
+  [[ -z "$ip" ]] && ip="$(detect_lan_ip)"
+  echo "${ip:-YOUR_VPS_IP}"
+}
+
+has_graphical_desktop() {
+  if ls /tmp/.X11-unix/X* >/dev/null 2>&1 || ls /run/user/*/wayland-* >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ -d /etc/gdm3 || -d /etc/lightdm || -d /etc/sddm || -x /usr/bin/gnome-shell || -x /usr/bin/xfce4-session || -x /usr/bin/plasmashell ]]; then
+    return 0
+  fi
+  return 1
+}
+
 read_json_field() {
   local file="$1"
   local field="$2"
@@ -113,6 +155,34 @@ except Exception:
     pass' "$file" "$field"
   else
     grep -oE "\"${field}\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$file" | head -n 1 | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' || true
+  fi
+}
+
+read_agent_relays() {
+  local file="$1"
+  if [[ ! -f "$file" ]]; then
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    urls=[]
+    ru=(d.get("relay_url") or "").strip()
+    if ru:
+        for p in ru.split(","):
+            p=p.strip()
+            if p and p not in urls:
+                urls.append(p)
+    for ep in (d.get("relays") or []):
+        u=(ep.get("url") or "").strip()
+        if u and u not in urls:
+            urls.append(u)
+    print(", ".join(urls))
+except Exception:
+    pass' "$file"
+  else
+    read_json_field "$file" "relay_url"
   fi
 }
 
@@ -149,6 +219,19 @@ download_asset() {
     return
   fi
 
+  local tmpfile="${dst_path}.tmp"
+
+  # Public repo direct download avoids GitHub REST API 60/hr rate-limit on shared VPS IPs and needs no python3!
+  if [[ -z "$TOKEN" ]]; then
+    local direct_url="https://github.com/${REPO}/releases/latest/download/${asset_name}"
+    if curl -fSL --retry 2 --retry-delay 2 "$direct_url" -o "$tmpfile"; then
+      chmod 0755 "$tmpfile"
+      mv -f "$tmpfile" "$dst_path"
+      return
+    fi
+    rm -f "$tmpfile"
+  fi
+
   local json dl_url
   json="$(fetch_release_json)" || {
     echo "获取最新版本信息失败，请检查网络连接后重试。" >&2
@@ -166,7 +249,6 @@ for a in rel.get("assets", []):
 sys.exit(1)
 ' "$asset_name" "$([[ -n "$TOKEN" ]] && echo 1 || echo 0)" <<<"$json")"
 
-  local tmpfile="${dst_path}.tmp"
   if [[ -n "$TOKEN" ]]; then
     curl -fSL -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/octet-stream" "$dl_url" -o "$tmpfile"
   else
@@ -227,8 +309,183 @@ detect_desktop_status_hint() {
   elif ls /tmp/.X11-unix/X* >/dev/null 2>&1; then
     echo "X11 桌面已就绪（无需重启，立即可用）"
   else
-    echo "未检测到图形桌面（无显示器服务器可运行 sudo timcontrol-ctl install-desktop）"
+    echo "无图形桌面（纯终端/文件模式，Mac 连接后自动进入终端）"
   fi
+}
+
+detect_port_listener() {
+  local port="$1"
+  local line=""
+  if command -v ss >/dev/null 2>&1; then
+    line="$(ss -tlnp 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$" {print $0}' | head -n 1 || true)"
+  elif command -v netstat >/dev/null 2>&1; then
+    line="$(netstat -tlnp 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$" {print $0}' | head -n 1 || true)"
+  fi
+  echo "$line"
+}
+
+extract_proc_name() {
+  local sock_line="$1"
+  local proc=""
+  proc="$(echo "$sock_line" | sed -nE 's/.*users:\(\("([^"]+)".*/\1/p' || true)"
+  if [[ -z "$proc" ]]; then
+    proc="$(echo "$sock_line" | awk '{print $NF}' | sed -E 's|^[0-9]+/||' || true)"
+  fi
+  echo "$proc"
+}
+
+detect_vps_proxy_and_tls() {
+  local dom="${DOMAIN:-}"
+  local display_dom="${dom:-relay.你的域名.com}"
+  local pub_ip
+  pub_ip="$(detect_public_ip)"
+
+  local sock443 sock80 proc443 proc80
+  sock443="$(detect_port_listener 443)"
+  sock80="$(detect_port_listener 80)"
+  proc443="$(extract_proc_name "$sock443")"
+  proc80="$(extract_proc_name "$sock80")"
+
+  # Detect panels & installed web/proxy servers
+  local panels=()
+  if [[ -d /opt/1panel ]] || command -v 1pctl >/dev/null 2>&1; then panels+=("1Panel"); fi
+  if [[ -d /www/server/panel ]]; then panels+=("宝塔面板(BT)"); fi
+  if [[ -d /etc/caddy ]] || command -v caddy >/dev/null 2>&1; then panels+=("Caddy"); fi
+  if [[ -d /etc/nginx || -d /www/server/nginx ]] || command -v nginx >/dev/null 2>&1; then panels+=("Nginx"); fi
+  if [[ -d /opt/1panel/apps/openresty ]] || command -v openresty >/dev/null 2>&1; then panels+=("OpenResty"); fi
+  if command -v apache2 >/dev/null 2>&1; then panels+=("Apache2"); fi
+  if command -v traefik >/dev/null 2>&1; then panels+=("Traefik"); fi
+  if command -v haproxy >/dev/null 2>&1; then panels+=("HAProxy"); fi
+
+  # Detect existing SSL cert directories (never prints private key contents!)
+  local cert_hits=()
+  local d base
+  for base in /etc/letsencrypt/live /www/server/panel/vhost/cert /etc/nginx/ssl /etc/nginx/certs /root/.acme.sh; do
+    if [[ -d "$base" ]]; then
+      for d in "$base"/*; do
+        [[ -e "$d" ]] || continue
+        local bname
+        bname="$(basename "$d")"
+        [[ "$bname" == "README" || "$bname" == "acme.sh" || "$bname" == "account.conf" || "$bname" == "ca" || "$bname" == "deploy" || "$bname" == "dnsapi" || "$bname" == "notify" || "$bname" == "http.header" ]] && continue
+        cert_hits+=("${base}/${bname}")
+        [[ ${#cert_hits[@]} -ge 6 ]] && break 2
+      done
+    fi
+  done
+  if [[ -d /opt/1panel/apps/openresty ]]; then
+    while IFS= read -r d; do
+      [[ -n "$d" ]] && cert_hits+=("$d")
+      [[ ${#cert_hits[@]} -ge 8 ]] && break
+    done < <(find /opt/1panel/apps/openresty -maxdepth 5 -type d -name ssl 2>/dev/null || true)
+  fi
+
+  local ufw_state="未安装/未启用"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw_state="已启用 (active)"
+  fi
+
+  local mem_mb
+  mem_mb="$(free -m 2>/dev/null | awk '/^Mem:/ {print $2}' || echo '?')"
+
+  echo ""
+  echo "================================================================"
+  echo "  WANG Control VPS 端口 / 反代 / 证书自动检测报告"
+  echo "----------------------------------------------------------------"
+  echo "  公网 IPv4       : ${pub_ip}"
+  [[ -n "$dom" ]] && echo "  目标域名        : ${dom}"
+  echo "  主机内存 / 架构 : ${mem_mb} MB / $(detect_arch)"
+  echo "  UFW 防火墙      : ${ufw_state}"
+  if [[ -n "$sock443" ]]; then
+    echo "  443 端口占用    : 已占用 → ${proc443:-未知进程}"
+  else
+    echo "  443 端口占用    : 空闲（未被占用）"
+  fi
+  if [[ -n "$sock80" ]]; then
+    echo "  80  端口占用    : 已占用 → ${proc80:-未知进程}"
+  else
+    echo "  80  端口占用    : 空闲（未被占用）"
+  fi
+  if [[ ${#panels[@]} -gt 0 ]]; then
+    echo "  检测到组件/面板 : ${panels[*]}"
+  else
+    echo "  检测到组件/面板 : 无（纯净系统）"
+  fi
+  if [[ ${#cert_hits[@]} -gt 0 ]]; then
+    echo "  发现证书目录    : ${cert_hits[*]}"
+  else
+    echo "  发现证书目录    : 未在常见路径发现现成证书"
+  fi
+  echo "----------------------------------------------------------------"
+
+  # Tailored recommendation based on what actually listens on 443!
+  local p443_lc
+  p443_lc="$(echo "${proc443:-}" | tr '[:upper:]' '[:lower:]')"
+
+  if [[ -z "$sock443" ]]; then
+    echo "  [检测结论] 443 端口空闲！推荐以下两种接入方式（任选其一）："
+    echo ""
+    echo "  ▶ 方式 A（推荐 · 域名 wss://${display_dom}，自动免费 HTTPS 证书）："
+    echo "    安装超轻量 Caddy 并写入 /etc/caddy/Caddyfile："
+    echo "      apt-get update && apt-get install -y caddy"
+    echo "      cat >/etc/caddy/Caddyfile <<'CADDY'"
+    echo "      ${display_dom} {"
+    echo "          reverse_proxy 127.0.0.1:${RELAY_PORT}"
+    echo "      }"
+    echo "      CADDY"
+    echo "      systemctl enable --now caddy && systemctl reload caddy"
+    echo "    （需在云厂商安全组放行 TCP 80 与 443；完成后 Mac 填 wss://${display_dom}）"
+    echo ""
+    echo "  ▶ 方式 B（零反代最快直用 · 端到端流量本就 AES-256-GCM 加密）："
+    echo "    在云厂商安全组放行 TCP ${RELAY_PORT}，Mac 直接填写："
+    if [[ -n "$dom" ]]; then
+      echo "      ws://${dom}:${RELAY_PORT}"
+    else
+      echo "      ws://${pub_ip}:${RELAY_PORT}"
+    fi
+  elif [[ "$p443_lc" == *nginx* || "$p443_lc" == *openresty* ]]; then
+    echo "  [检测结论] 443 端口正由 Nginx / OpenResty 占用！"
+    if [[ -d /www/server/panel ]]; then
+      echo "  ▶ 检测到【宝塔面板】：可在 网站 → ${display_dom} → 反向代理 中"
+      echo "    添加目标 URL: http://127.0.0.1:${RELAY_PORT}（务必勾选 WebSocket 支持）"
+    elif [[ -d /opt/1panel ]]; then
+      echo "  ▶ 检测到【1Panel】：可在 网站 → ${display_dom} → 反向代理 中"
+      echo "    添加代理地址: http://127.0.0.1:${RELAY_PORT}（或粘贴下方配置）"
+    fi
+    echo ""
+    echo "  ▶ Nginx / OpenResty 反代配置片段（复制进 ${display_dom} 的 443 server 块）："
+    echo "      location / {"
+    echo "          proxy_pass http://127.0.0.1:${RELAY_PORT};"
+    echo "          proxy_http_version 1.1;"
+    echo "          proxy_set_header Upgrade \$http_upgrade;"
+    echo "          proxy_set_header Connection \"upgrade\";"
+    echo "          proxy_set_header Host \$host;"
+    echo "          proxy_set_header X-Real-IP \$remote_addr;"
+    echo "          proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+    echo "          proxy_read_timeout 3600s;"
+    echo "          proxy_send_timeout 3600s;"
+    echo "      }"
+    echo "    重载命令：nginx -t && systemctl reload nginx（或面板内重载）"
+    echo "    完成后 Mac 填写：wss://${display_dom}"
+    echo "    （或先免改 Nginx 直接放行 TCP ${RELAY_PORT}，用 ws://${dom:-$pub_ip}:${RELAY_PORT}）"
+  elif [[ "$p443_lc" == *caddy* ]]; then
+    echo "  [检测结论] 443 端口正由 Caddy 占用！直接追加 3 行到 /etc/caddy/Caddyfile："
+    echo "      ${display_dom} {"
+    echo "          reverse_proxy 127.0.0.1:${RELAY_PORT}"
+    echo "      }"
+    echo "    然后执行：systemctl reload caddy"
+    echo "    完成后 Mac 填写：wss://${display_dom}"
+  elif [[ "$p443_lc" == *xray* || "$p443_lc" == *v2ray* || "$p443_lc" == *sing-box* || "$p443_lc" == *hysteria* || "$p443_lc" == *trojan* || "$p443_lc" == *realm* ]]; then
+    echo "  [检测结论] 443 端口正由网络代理服务 (${proc443}) 占用！"
+    echo "  ⚠ 强烈建议【不要】动 443 端口，避免影响原有服务。"
+    echo "  ▶ 推荐直接使用独立中继端口（所有桌面/终端/文件数据均已 ECDH + AES-256-GCM 端到端加密）："
+    echo "    1. 在云厂商安全组放行 TCP ${RELAY_PORT}"
+    echo "    2. Mac 端中继地址填写：ws://${dom:-$pub_ip}:${RELAY_PORT}"
+  else
+    echo "  [检测结论] 443 端口正由 ${proc443:-其他服务} 占用。"
+    echo "  ▶ 方案 1：在你现有的 ${proc443:-反代} 中，将 ${display_dom} 的 HTTPS/WebSocket 反代到 http://127.0.0.1:${RELAY_PORT}，Mac 填 wss://${display_dom}。"
+    echo "  ▶ 方案 2（最省事）：在云厂商安全组放行 TCP ${RELAY_PORT}，Mac 直接填 ws://${dom:-$pub_ip}:${RELAY_PORT}。"
+  fi
+  echo "================================================================"
 }
 
 setup_headless_desktop() {
@@ -296,16 +553,17 @@ EOF
 }
 
 do_install_relay() {
+  local quiet_summary="${1:-0}"
   local arch
   arch="$(detect_arch)"
   save_env
   install_self_ctl
 
-  echo "[1/4] 正在下载最新中继服务 timcontrol-relay-linux-${arch}..."
+  echo "[Relay 1/4] 正在下载最新中继服务 timcontrol-relay-linux-${arch}..."
   systemctl stop timcontrol-relay 2>/dev/null || true
   download_asset "timcontrol-relay-linux-${arch}" "$RELAY_BIN"
 
-  echo "[2/4] 生成配置文件 ${CONFIG_DIR}/relay.json..."
+  echo "[Relay 2/4] 生成配置文件 ${CONFIG_DIR}/relay.json..."
   mkdir -p "$CONFIG_DIR"
   if [[ -z "$RELAY_SECRET" ]]; then
     if [[ -f "${CONFIG_DIR}/relay.json" ]]; then
@@ -324,7 +582,7 @@ do_install_relay() {
 EOF
   chmod 600 "${CONFIG_DIR}/relay.json"
 
-  echo "[3/4] 注册并启动 systemd 服务..."
+  echo "[Relay 3/4] 注册并启动 systemd 服务..."
   cat >/etc/systemd/system/timcontrol-relay.service <<EOF
 [Unit]
 Description=TimControl VPS Rendezvous & Encrypted Relay Server
@@ -342,54 +600,75 @@ EOF
   systemctl daemon-reload
   systemctl enable --now timcontrol-relay
 
-  echo "[4/4] 放行 UFW 防火墙端口 ${RELAY_PORT}/tcp（如启用）..."
+  echo "[Relay 4/4] 放行 UFW 防火墙端口 ${RELAY_PORT}/tcp（如启用）..."
   if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
     ufw allow "${RELAY_PORT}/tcp" >/dev/null || true
   fi
 
-  local pub_ip
-  pub_ip="$(curl -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || echo 'YOUR_VPS_IP')"
-  echo ""
-  echo "=========================================================="
-  echo "  WANG Control 中继服务一键安装完成！"
-  echo "  Relay URL    : ws://${pub_ip}:${RELAY_PORT}"
-  echo "  Relay Secret : ${RELAY_SECRET}"
-  echo "  一键升级命令 : sudo timcontrol-ctl upgrade"
-  echo "  一键卸载命令 : sudo timcontrol-ctl uninstall"
-  echo "=========================================================="
+  if [[ "$quiet_summary" != "1" ]]; then
+    local pub_ip
+    pub_ip="$(detect_public_ip)"
+    echo ""
+    echo "================================================================"
+    echo "  WANG Control 中继服务一键安装完成！"
+    echo "----------------------------------------------------------------"
+    if [[ -n "$DOMAIN" ]]; then
+      echo "  推荐域名地址  : wss://${DOMAIN}（配置下方 443 反代后生效）"
+      echo "  直连端口地址  : ws://${DOMAIN}:${RELAY_PORT}"
+    else
+      echo "  Relay URL     : ws://${pub_ip}:${RELAY_PORT}"
+    fi
+    echo "  Relay Secret  : ${RELAY_SECRET}"
+    echo "  常用管理命令  : sudo timcontrol-ctl status | detect-proxy | upgrade"
+    echo "================================================================"
+    detect_vps_proxy_and_tls
+  fi
 }
 
 do_install_agent() {
+  local quiet_summary="${1:-0}"
   local arch
   arch="$(detect_arch)"
   save_env
   install_self_ctl
 
-  echo "[1/6] 正在下载最新被控端 timcontrol-agent-linux-${arch}..."
+  echo "[Agent 1/6] 正在下载最新被控端 timcontrol-agent-linux-${arch}..."
   systemctl stop timcontrol-agent 2>/dev/null || true
   download_asset "timcontrol-agent-linux-${arch}" "$AGENT_BIN"
 
-  echo "[2/6] 启用内核 uinput 模块、剪贴板/中文输入与 H.264 编码组件..."
-  modprobe uinput 2>/dev/null || true
-  echo "uinput" >/etc/modules-load.d/timcontrol-uinput.conf
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -qq || true
-    apt-get install -y -qq xclip xdotool ffmpeg >/dev/null 2>&1 || true
+  local is_headless="0"
+  if [[ "$WITH_DESKTOP" != "1" ]] && ! has_graphical_desktop; then
+    is_headless="1"
   fi
 
-  echo "[3/6] 配置桌面 X11 采集兼容性（Ubuntu 24.04 GDM3）..."
-  configure_ubuntu_x11
+  if [[ "$is_headless" == "1" ]]; then
+    echo "[Agent 2/6] 检测到无图形桌面服务器（1C1G 零冗余模式），跳过 ffmpeg/xclip/xdotool 与桌面依赖！"
+    echo "[Agent 3/6] 跳过 X11/GDM3 配置（纯终端 + 文件管理，零额外内存/磁盘占用）..."
+  else
+    echo "[Agent 2/6] 启用内核 uinput 模块、剪贴板/中文输入与 H.264 编码组件..."
+    modprobe uinput 2>/dev/null || true
+    echo "uinput" >/etc/modules-load.d/timcontrol-uinput.conf
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update -qq || true
+      apt-get install -y -qq xclip xdotool ffmpeg >/dev/null 2>&1 || true
+    fi
 
-  echo "[4/6] 生成并写入配置 ${CONFIG_DIR}/agent.json..."
+    echo "[Agent 3/6] 配置桌面 X11 采集兼容性（Ubuntu 24.04 GDM3）..."
+    configure_ubuntu_x11
+  fi
+
+  echo "[Agent 4/6] 生成并写入配置 ${CONFIG_DIR}/agent.json..."
   mkdir -p "$CONFIG_DIR"
   local args=(--config "${CONFIG_DIR}/agent.json" --name "$DEVICE_NAME" --group "$DEVICE_GROUP" --lan-port "$LAN_PORT" --github-repo "$REPO" --save --print-config)
+  [[ "$NO_LAN" == "1" ]] && args+=(--no-lan)
   [[ -n "$RELAY_URL" ]] && args+=(--relay "$RELAY_URL")
+  [[ -n "$ADD_RELAY_URL" ]] && args+=(--add-relay "$ADD_RELAY_URL")
   [[ -n "$RELAY_SECRET" ]] && args+=(--relay-secret "$RELAY_SECRET")
   [[ -n "$ACCESS_SECRET" ]] && args+=(--access-secret "$ACCESS_SECRET")
   [[ -n "$TOKEN" ]] && args+=(--github-token "$TOKEN")
   "$AGENT_BIN" "${args[@]}" >/dev/null
 
-  echo "[5/6] 注册并启动开机自启 root systemd 服务..."
+  echo "[Agent 5/6] 注册并启动开机自启 root systemd 服务..."
   cat >/etc/systemd/system/timcontrol-agent.service <<EOF
 [Unit]
 Description=TimControl Full-Privilege Remote Desktop Agent
@@ -408,39 +687,126 @@ EOF
   systemctl daemon-reload
   systemctl enable --now timcontrol-agent
 
-  echo "[6/6] 放行局域网防火墙端口（如启用 UFW）..."
-  if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-    ufw allow "${LAN_PORT}/tcp" >/dev/null || true
-    ufw allow 17891/udp >/dev/null || true
+  if [[ "$NO_LAN" == "1" ]]; then
+    echo "[Agent 6/6] 已禁用公网直连端口 17890（仅走加密中继，零额外端口暴露）..."
+  else
+    echo "[Agent 6/6] 放行局域网防火墙端口（如启用 UFW）..."
+    if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
+      ufw allow "${LAN_PORT}/tcp" >/dev/null || true
+      ufw allow 17891/udp >/dev/null || true
+    fi
   fi
 
   if [[ "$WITH_DESKTOP" == "1" ]]; then
     setup_headless_desktop
   fi
 
-  local final_name final_secret lan_ip desk_hint agent_ver
+  if [[ "$quiet_summary" != "1" ]]; then
+    local final_name final_secret lan_ip desk_hint agent_ver
+    final_name="$(read_json_field "${CONFIG_DIR}/agent.json" "device_name")"
+    [[ -z "$final_name" ]] && final_name="$DEVICE_NAME"
+    final_secret="$(read_json_field "${CONFIG_DIR}/agent.json" "access_secret")"
+    lan_ip="$(detect_lan_ip)"
+    [[ -z "$lan_ip" ]] && lan_ip="127.0.0.1"
+    desk_hint="$(detect_desktop_status_hint)"
+    agent_ver="$("$AGENT_BIN" --version 2>/dev/null || echo 'latest')"
+
+    echo ""
+    echo "================================================================"
+    echo "  WANG Control (Ubuntu 被控端) 一键安装完成！"
+    echo "----------------------------------------------------------------"
+    echo "  设备名称 (Name)     : ${final_name}"
+    echo "  安装版本 (Version)  : ${agent_ver}"
+    if [[ "$NO_LAN" != "1" ]]; then
+      echo "  局域网地址 (LAN)    : ${lan_ip}:${LAN_PORT}"
+    else
+      echo "  接入方式 (Mode)     : 纯加密中继模式（未开放 17890）"
+    fi
+    echo "  连接密钥 (Secret)   : ${final_secret}"
+    echo "  运行权限 (Service)  : root (systemd 开机自启)"
+    echo "  桌面状态 (Display)  : ${desk_hint}"
+    echo "----------------------------------------------------------------"
+    echo "  Mac 端连接：打开 WANG Control -> 发现此设备 -> 粘贴上方密钥即可！"
+    echo "  常用管理  ：sudo timcontrol-ctl status | add-relay | upgrade | uninstall"
+    echo "================================================================"
+  fi
+}
+
+do_install_vps() {
+  echo "================================================================"
+  echo "  WANG Control 1C1G 公网 VPS 一键部署（中继 + 零冗余无桌面被控端）"
+  echo "================================================================"
+  # On a public VPS, default to disabling direct 17890 listener unless user explicitly set --lan-port
+  if [[ "$LAN_PORT_SET" != "1" ]]; then
+    NO_LAN="1"
+  fi
+
+  # 1. Install & start Relay server first (populates RELAY_SECRET!)
+  do_install_relay "1"
+
+  # 2. Point local VPS Agent to its own loopback Relay (zero external hop!)
+  if [[ -z "$RELAY_URL" ]]; then
+    RELAY_URL="ws://127.0.0.1:${RELAY_PORT}"
+  fi
+  do_install_agent "1"
+
+  local pub_ip final_name final_secret agent_ver relay_ver
+  pub_ip="$(detect_public_ip)"
   final_name="$(read_json_field "${CONFIG_DIR}/agent.json" "device_name")"
   [[ -z "$final_name" ]] && final_name="$DEVICE_NAME"
   final_secret="$(read_json_field "${CONFIG_DIR}/agent.json" "access_secret")"
-  lan_ip="$(detect_lan_ip)"
-  [[ -z "$lan_ip" ]] && lan_ip="127.0.0.1"
-  desk_hint="$(detect_desktop_status_hint)"
   agent_ver="$("$AGENT_BIN" --version 2>/dev/null || echo 'latest')"
+  relay_ver="$("$RELAY_BIN" --version 2>/dev/null || echo 'latest')"
+
+  local preferred_url="ws://${pub_ip}:${RELAY_PORT}"
+  if [[ -n "$DOMAIN" ]]; then
+    preferred_url="wss://${DOMAIN}"
+  fi
+
+  # 3. Auto-detect 443 / Nginx / 1Panel / BT / Caddy / TLS Certs and print tailored config!
+  detect_vps_proxy_and_tls
 
   echo ""
   echo "================================================================"
-  echo "  WANG Control (Ubuntu 被控端) 一键安装完成！"
+  echo "  ✅ WANG Control VPS 一键部署全部完成！（1C1G 零冗余模式）"
   echo "----------------------------------------------------------------"
-  echo "  设备名称 (Name)     : ${final_name}"
-  echo "  安装版本 (Version)  : ${agent_ver}"
-  echo "  局域网地址 (LAN)    : ${lan_ip}:${LAN_PORT}"
-  echo "  连接密钥 (Secret)   : ${final_secret}"
-  echo "  运行权限 (Service)  : root (systemd 开机自启)"
-  echo "  桌面状态 (Display)  : ${desk_hint}"
+  echo "  已装组件         : ${relay_ver} + ${agent_ver}"
+  echo "  中继监听端口     : :${RELAY_PORT} (systemd 开机自启)"
+  echo "  中继密钥 (Relay) : ${RELAY_SECRET}"
+  if [[ -n "$DOMAIN" ]]; then
+    echo "  中继地址 (推荐)  : wss://${DOMAIN}  （完成上方 443 反代后可用）"
+    echo "  中继地址 (直连)  : ws://${DOMAIN}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
+  else
+    echo "  中继地址 (直连)  : ws://${pub_ip}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
+  fi
   echo "----------------------------------------------------------------"
-  echo "  Mac 端连接：打开 WANG Control -> 点「扫描局域网」-> 粘贴上方密钥即可！"
-  echo "  常用管理  ：sudo timcontrol-ctl status | upgrade | uninstall"
+  echo "  本 VPS 设备名    : ${final_name}（无桌面，Mac 连上自动进「终端」）"
+  echo "  本 VPS 访问密钥  : ${final_secret}"
+  echo "----------------------------------------------------------------"
+  echo "  下一步："
+  echo "    1. 在 Mac 端「偏好设置 → VPS 中继」点「添加中继」，填入上方中继地址和 Relay Secret。"
+  echo "    2. 侧边栏出现「${final_name}」后点击连接，填入上方「本 VPS 访问密钥」即可直达 Root 终端！"
+  echo "    3. 若也要把家里的 Ubuntu/Windows 挂到此中继，在家里 Ubuntu 执行："
+  echo "       sudo timcontrol-ctl add-relay --relay ${preferred_url} --relay-secret ${RELAY_SECRET}"
   echo "================================================================"
+}
+
+do_add_relay() {
+  local target_url="${ADD_RELAY_URL:-$RELAY_URL}"
+  if [[ ! -x "$AGENT_BIN" ]]; then
+    echo "本机尚未安装 timcontrol-agent，请先运行安装命令。" >&2
+    exit 1
+  fi
+  if [[ -z "$target_url" ]]; then
+    echo "请指定中继地址，例如：sudo timcontrol-ctl add-relay --relay wss://relay.example.com --relay-secret 你的密钥" >&2
+    exit 1
+  fi
+  local args=(--config "${CONFIG_DIR}/agent.json" --add-relay "$target_url" --save --print-config)
+  [[ -n "$RELAY_SECRET" ]] && args+=(--relay-secret "$RELAY_SECRET")
+  "$AGENT_BIN" "${args[@]}" >/dev/null
+  systemctl restart timcontrol-agent 2>/dev/null || true
+  echo "已追加/更新中继节点：${target_url}"
+  echo "当前已配置的全部中继：$(read_agent_relays "${CONFIG_DIR}/agent.json")"
 }
 
 do_upgrade() {
@@ -480,6 +846,9 @@ do_upgrade() {
     fi
   fi
 
+  # Also refresh timcontrol-ctl itself so new subcommands (detect-proxy / add-relay) stay up to date
+  download_asset "timcontrol-linux.sh" "$CTL_BIN" 2>/dev/null || true
+
   if [[ "$upgraded" == "0" ]]; then
     echo "本机尚未安装被控端或中继服务，请先运行安装命令。"
     exit 1
@@ -515,18 +884,25 @@ do_status() {
   if [[ -x "$AGENT_BIN" ]]; then
     echo -n "Agent 版本 : "; "$AGENT_BIN" --version 2>/dev/null || echo "unknown"
     echo -n "Agent 服务 : "; systemctl is-active timcontrol-agent 2>/dev/null || echo "inactive"
-    local ip sec name
+    local ip sec name relays
     ip="$(detect_lan_ip)"
     sec="$(read_json_field "${CONFIG_DIR}/agent.json" "access_secret")"
     name="$(read_json_field "${CONFIG_DIR}/agent.json" "device_name")"
+    relays="$(read_agent_relays "${CONFIG_DIR}/agent.json")"
     [[ -n "$name" ]] && echo "设备名称   : ${name}"
-    [[ -n "$ip" ]] && echo "局域网地址 : ${ip}:${LAN_PORT}"
-    [[ -n "$sec" ]] && echo "连接密钥   : ${sec}"
+    [[ -n "$ip" ]] && echo "本机 IP    : ${ip}"
+    [[ -n "$sec" ]] && echo "访问密钥   : ${sec}"
+    [[ -n "$relays" ]] && echo "已配中继   : ${relays}"
     echo "桌面状态   : $(detect_desktop_status_hint)"
   fi
   if [[ -x "$RELAY_BIN" ]]; then
     echo -n "Relay 版本 : "; "$RELAY_BIN" --version 2>/dev/null || echo "unknown"
     echo -n "Relay 服务 : "; systemctl is-active timcontrol-relay 2>/dev/null || echo "inactive"
+    local raddr rsec
+    raddr="$(read_json_field "${CONFIG_DIR}/relay.json" "listen_addr")"
+    rsec="$(read_json_field "${CONFIG_DIR}/relay.json" "relay_secret")"
+    [[ -n "$raddr" ]] && echo "中继监听   : ${raddr}"
+    [[ -n "$rsec" ]] && echo "中继密钥   : ${rsec}"
   fi
   if systemctl list-unit-files | grep -q "^timcontrol-desktop.service"; then
     echo -n "虚拟桌面   : "; systemctl is-active timcontrol-desktop 2>/dev/null || echo "inactive"
@@ -534,8 +910,11 @@ do_status() {
 }
 
 case "$CMD" in
+  install-vps)     do_install_vps ;;
   install-relay)   do_install_relay ;;
   install-agent)   do_install_agent ;;
+  add-relay)       do_add_relay ;;
+  detect-proxy)    detect_vps_proxy_and_tls ;;
   install-desktop) setup_headless_desktop ;;
   upgrade)         do_upgrade ;;
   uninstall)       do_uninstall ;;
@@ -543,16 +922,23 @@ case "$CMD" in
   *)
     cat <<EOF
 WANG Control Ubuntu / Linux 一键管理工具
-最简局域网一键安装（默认安装被控端并自动生成密钥）:
-  curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
+
+1) 局域网 Ubuntu 桌面一键安装（自动配置 X11 + 防火墙 + root 服务）:
+   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
+
+2) 公网 1C1G VPS 一键安装（中继 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）:
+   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
 
 子命令用法:
-  sudo timcontrol-ctl install-agent   [--name N] [--access-secret K] [--group G] [--relay URL --relay-secret S] [--with-desktop]
-  sudo timcontrol-ctl install-relay   [--port 17880] [--secret S]
-  sudo timcontrol-ctl install-desktop                             为无显示器服务器配置 1080p 虚拟桌面
-  sudo timcontrol-ctl upgrade         [--force]                   一键升级本机组件（保留配置）
-  sudo timcontrol-ctl uninstall       [--purge]                   一键卸载（加 --purge 连同配置清理）
-  sudo timcontrol-ctl status                                      查看服务状态、局域网 IP 与连接密钥
+  sudo timcontrol-ctl install-vps     [--domain D] [--port 17880] [--name N] [--access-secret K] [--relay-secret S]
+  sudo timcontrol-ctl install-agent   [--name N] [--access-secret K] [--group G] [--relay URL --relay-secret S] [--no-lan] [--with-desktop]
+  sudo timcontrol-ctl install-relay   [--domain D] [--port 17880] [--secret S]
+  sudo timcontrol-ctl add-relay       --relay URL [--relay-secret S]   为本机追加/更新备用中继
+  sudo timcontrol-ctl detect-proxy    [--domain D] [--port 17880]      自动检测 80/443 反代、面板与 SSL 证书
+  sudo timcontrol-ctl install-desktop                                  为无显示器服务器配置 1080p 虚拟桌面
+  sudo timcontrol-ctl upgrade         [--force]                        一键升级本机组件（保留配置）
+  sudo timcontrol-ctl uninstall       [--purge]                        一键卸载（加 --purge 连同配置清理）
+  sudo timcontrol-ctl status                                           查看服务状态、中继与访问密钥
 EOF
     ;;
 esac

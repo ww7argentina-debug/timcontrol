@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
-import { RelaySubscriber } from './lib/relayClient';
+import { getEnabledRelays, MultiRelayPool, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { AppSettings, ManualDevice, OpenTab, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
@@ -14,6 +14,7 @@ const DEVICE_SECRETS_KEY = 'timcontrol_device_secrets_v1';
 const DEFAULT_SETTINGS: AppSettings = {
   relayUrl: '',
   relaySecret: '',
+  relays: [],
   defaultAccessSecret: '',
   macKeymapMode: 'cmd-to-ctrl',
   defaultQuality: 65,
@@ -24,10 +25,22 @@ const DEFAULT_SETTINGS: AppSettings = {
   githubToken: '',
 };
 
+function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
+  const merged: AppSettings = { ...DEFAULT_SETTINGS, ...raw };
+  const relays = resolveRelayList(raw.relays, merged.relayUrl, merged.relaySecret);
+  const firstEnabled = relays.find((r) => r.enabled && r.url.trim());
+  return {
+    ...merged,
+    relays,
+    relayUrl: firstEnabled ? firstEnabled.url.trim() : '',
+    relaySecret: firstEnabled ? firstEnabled.secret : '',
+  };
+}
+
 function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) return normalizeSettings(JSON.parse(raw));
   } catch {
     // ignore
   }
@@ -65,6 +78,7 @@ export const App: React.FC = () => {
   const [lanDevices, setLanDevices] = useState<DeviceInfo[]>([]);
   const [relayConnected, setRelayConnected] = useState(false);
   const [relayStatusText, setRelayStatusText] = useState('未配置 VPS 中继');
+  const [relayStatusById, setRelayStatusById] = useState<Record<string, RelayNodeStatus>>({});
   const [scanningLan, setScanningLan] = useState(false);
   const [scanHint, setScanHint] = useState('');
 
@@ -153,8 +167,9 @@ export const App: React.FC = () => {
   }, []);
 
   const saveSettings = (next: AppSettings) => {
-    setSettings(next);
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+    const normalized = normalizeSettings(next);
+    setSettings(normalized);
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
   };
 
   const saveDeviceSecret = (deviceId: string, secret: string) => {
@@ -186,20 +201,26 @@ export const App: React.FC = () => {
     localStorage.setItem(MANUAL_KEY, JSON.stringify(next));
   };
 
-  // Subscribe to VPS Relay device updates
+  const enabledRelays = useMemo(() => getEnabledRelays(settings), [settings]);
+  const enabledRelaysKey = useMemo(
+    () => JSON.stringify(enabledRelays.map((r) => [r.id, r.name, r.url, r.secret])),
+    [enabledRelays]
+  );
+
+  // Subscribe to all enabled VPS Relays concurrently (active-active multi-relay pool)
   useEffect(() => {
-    const sub = new RelaySubscriber(
-      settings.relayUrl,
-      settings.relaySecret,
+    const pool = new MultiRelayPool(
+      enabledRelays,
       (devs) => setRelayDevices(devs),
-      (ok, text) => {
+      (ok, text, byId) => {
         setRelayConnected(ok);
         setRelayStatusText(text);
+        setRelayStatusById(byId);
       }
     );
-    sub.start();
-    return () => sub.stop();
-  }, [settings.relayUrl, settings.relaySecret]);
+    pool.start();
+    return () => pool.stop();
+  }, [enabledRelaysKey]);
 
   // Scan home LAN via Electron UDP broadcast + parallel /24 HTTP health sweep
   const scanLan = useCallback(async () => {
@@ -275,12 +296,18 @@ export const App: React.FC = () => {
       return;
     }
 
+    const isHeadlessDevice =
+      device.os === 'linux' &&
+      Array.isArray(device.displays) &&
+      device.displays.length === 1 &&
+      (device.displays[0]?.name || '').toLowerCase() === 'headless';
+
     const newTab: OpenTab = {
       tabId: `${device.id}-${Date.now()}`,
       device,
       accessSecret: secret,
       routeMode,
-      activeView: 'desktop',
+      activeView: isHeadlessDevice ? 'terminal' : 'desktop',
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.tabId);
@@ -344,7 +371,7 @@ export const App: React.FC = () => {
         savedSecretIds={deviceSecrets}
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
         connectedDeviceIds={connectedDeviceIds}
-        hasRelay={Boolean(settings.relayUrl.trim())}
+        hasRelay={enabledRelays.length > 0}
         relayConnected={relayConnected}
         relayStatusText={relayStatusText}
         scanningLan={scanningLan}
@@ -488,6 +515,7 @@ export const App: React.FC = () => {
         <SettingsModal
           settings={settings}
           initialTab={settingsModalTab}
+          relayStatusById={relayStatusById}
           onSave={saveSettings}
           onClose={() => setSettingsModalTab(null)}
         />

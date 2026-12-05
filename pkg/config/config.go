@@ -8,11 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 )
 
 const (
-	Version           = "0.6.7"
+	Version           = "0.6.8"
 	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -29,21 +30,95 @@ type RelayConfig struct {
 	GitHubToken string `json:"github_token,omitempty"`
 }
 
+// RelayEndpoint represents one configured VPS relay server (for multi-relay active-active failover).
+type RelayEndpoint struct {
+	URL    string `json:"url"`
+	Secret string `json:"secret,omitempty"`
+}
+
 // AgentConfig holds configuration for timcontrol-agent (installed on Windows / Ubuntu targets).
 type AgentConfig struct {
 	mu           sync.RWMutex
-	ConfigPath   string `json:"-"`
-	DeviceID     string `json:"device_id"`
-	DeviceName   string `json:"device_name"`
-	Group        string `json:"group"`
-	RelayURL     string `json:"relay_url"`      // e.g. wss://vps.example.com:17880 or ws://1.2.3.4:17880
-	RelaySecret  string `json:"relay_secret"`   // authenticates agent to VPS relay
-	AccessSecret string `json:"access_secret"`  // E2EE secret shared only between your Mac and this Agent
-	LANPort      int    `json:"lan_port"`       // local direct-connect WebSocket port (default 17890)
-	EnableLAN    bool   `json:"enable_lan"`     // allow ultra-low-latency direct LAN connection
-	EnableBeacon bool   `json:"enable_beacon"`  // broadcast presence on local LAN UDP 17891
-	GitHubRepo   string `json:"github_repo,omitempty"`
-	GitHubToken  string `json:"github_token,omitempty"`
+	ConfigPath   string          `json:"-"`
+	DeviceID     string          `json:"device_id"`
+	DeviceName   string          `json:"device_name"`
+	Group        string          `json:"group"`
+	RelayURL     string          `json:"relay_url"`        // primary relay URL (also supports comma-separated URLs)
+	RelaySecret  string          `json:"relay_secret"`     // primary/default relay secret
+	Relays       []RelayEndpoint `json:"relays,omitempty"` // optional additional relays for active-active multi-relay
+	AccessSecret string          `json:"access_secret"`    // E2EE secret shared only between your Mac and this Agent
+	LANPort      int             `json:"lan_port"`         // local direct-connect WebSocket port (default 17890)
+	EnableLAN    bool            `json:"enable_lan"`       // allow ultra-low-latency direct LAN connection
+	EnableBeacon bool            `json:"enable_beacon"`    // broadcast presence on local LAN UDP 17891
+	GitHubRepo   string          `json:"github_repo,omitempty"`
+	GitHubToken  string          `json:"github_token,omitempty"`
+}
+
+// AllRelays returns the deduplicated ordered list of all configured relay endpoints.
+func (c *AgentConfig) AllRelays() []RelayEndpoint {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	var out []RelayEndpoint
+	seen := make(map[string]struct{})
+	add := func(rawURL, sec string) {
+		u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+		if u == "" {
+			return
+		}
+		if sec == "" {
+			sec = c.RelaySecret
+		}
+		key := strings.ToLower(u)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, RelayEndpoint{URL: u, Secret: sec})
+	}
+
+	// Primary relay_url (supports optional comma-separated URLs)
+	for _, part := range strings.Split(c.RelayURL, ",") {
+		add(part, c.RelaySecret)
+	}
+	// Additional structured relays[]
+	for _, ep := range c.Relays {
+		add(ep.URL, ep.Secret)
+	}
+	return out
+}
+
+// UpsertRelay adds or updates an additional relay endpoint cleanly (deduplicated by URL).
+func (c *AgentConfig) UpsertRelay(rawURL, secret string) {
+	u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if u == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if strings.EqualFold(strings.TrimRight(strings.TrimSpace(c.RelayURL), "/"), u) {
+		if secret != "" {
+			c.RelaySecret = secret
+		}
+		return
+	}
+	if strings.TrimSpace(c.RelayURL) == "" {
+		c.RelayURL = u
+		if secret != "" {
+			c.RelaySecret = secret
+		}
+		return
+	}
+	for i := range c.Relays {
+		if strings.EqualFold(strings.TrimRight(strings.TrimSpace(c.Relays[i].URL), "/"), u) {
+			c.Relays[i].URL = u
+			if secret != "" {
+				c.Relays[i].Secret = secret
+			}
+			return
+		}
+	}
+	c.Relays = append(c.Relays, RelayEndpoint{URL: u, Secret: secret})
 }
 
 // GetAccessSecret safely reads the live E2EE access secret.

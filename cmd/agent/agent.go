@@ -41,6 +41,14 @@ func NewAgent(cfg *config.AgentConfig, backend session.DesktopBackend) *Agent {
 
 func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 	priv, label := sysinfo.PrivilegeStatus()
+	var lanIPs []string
+	var ipv6s []string
+	lanPort := 0
+	if a.cfg.EnableLAN {
+		lanIPs = sysinfo.LocalIPv4s()
+		ipv6s = sysinfo.LocalIPv6s()
+		lanPort = a.cfg.LANPort
+	}
 	return &protocol.DeviceInfo{
 		ID:             a.cfg.DeviceID,
 		Name:           a.cfg.DeviceName,
@@ -48,9 +56,9 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
 		Version:        config.Version,
-		LANIPs:         sysinfo.LocalIPv4s(),
-		IPv6s:          sysinfo.LocalIPv6s(),
-		LANPort:        a.cfg.LANPort,
+		LANIPs:         lanIPs,
+		IPv6s:          ipv6s,
+		LANPort:        lanPort,
 		Privileged:     priv,
 		PrivilegeLabel: label,
 		Displays:       a.backend.Displays(),
@@ -68,8 +76,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	if v6 := sysinfo.LocalIPv6s(); len(v6) > 0 {
 		log.Printf("  Public IPv6:%v (direct WAN enabled!)", v6)
 	}
-	if a.cfg.RelayURL != "" {
-		log.Printf("  VPS Relay:  %s", a.cfg.RelayURL)
+	relays := a.cfg.AllRelays()
+	if len(relays) > 0 {
+		for i, ep := range relays {
+			log.Printf("  VPS Relay #%d: %s", i+1, ep.URL)
+		}
 	} else {
 		log.Printf("  VPS Relay:  (not configured - LAN direct only)")
 	}
@@ -80,8 +91,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.cfg.EnableBeacon {
 		go a.serveLANBeacon(ctx)
 	}
-	if a.cfg.RelayURL != "" {
-		go a.relayLoop(ctx)
+	for _, ep := range relays {
+		go a.relayLoop(ctx, ep)
 	}
 
 	<-ctx.Done()
@@ -172,7 +183,7 @@ func buildWSURL(base, path, query string) (string, error) {
 	return u.String(), nil
 }
 
-func (a *Agent) relayLoop(ctx context.Context) {
+func (a *Agent) relayLoop(ctx context.Context, ep config.RelayEndpoint) {
 	backoff := 1 * time.Second
 	for {
 		select {
@@ -181,12 +192,15 @@ func (a *Agent) relayLoop(ctx context.Context) {
 		default:
 		}
 
-		err := a.connectRelayOnce(ctx)
+		registered, err := a.connectRelayOnce(ctx, ep)
 		if ctx.Err() != nil {
 			return
 		}
+		if registered {
+			backoff = 1 * time.Second
+		}
 		if err != nil {
-			log.Printf("[agent] relay disconnected (%v); reconnecting in %s", err, backoff)
+			log.Printf("[agent] relay %s disconnected (%v); reconnecting in %s", ep.URL, err, backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -200,37 +214,37 @@ func (a *Agent) relayLoop(ctx context.Context) {
 	}
 }
 
-func (a *Agent) connectRelayOnce(ctx context.Context) error {
-	wsURL, err := buildWSURL(a.cfg.RelayURL, "/ws/agent", "")
+func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (bool, error) {
+	wsURL, err := buildWSURL(ep.URL, "/ws/agent", "")
 	if err != nil {
-		return err
+		return false, err
 	}
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	ws, _, err := dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer ws.Close()
 
 	reg := protocol.RelayEnvelope{
 		Type:        "register",
-		RelaySecret: a.cfg.RelaySecret,
+		RelaySecret: ep.Secret,
 		Device:      a.deviceInfo(),
 	}
 	if err := ws.WriteJSON(reg); err != nil {
-		return err
+		return false, err
 	}
 
 	var resp protocol.RelayEnvelope
 	_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))
 	if err := ws.ReadJSON(&resp); err != nil {
-		return err
+		return false, err
 	}
 	if resp.Type != "registered" {
-		return fmt.Errorf("relay rejected registration: %s", resp.Error)
+		return false, fmt.Errorf("relay rejected registration: %s", resp.Error)
 	}
 	_ = ws.SetReadDeadline(time.Time{})
-	log.Printf("[agent] registered with VPS Relay (%s)", a.cfg.RelayURL)
+	log.Printf("[agent] registered with VPS Relay (%s)", ep.URL)
 
 	var wsWriteMu sync.Mutex
 	writeRelayJSON := func(v any) error {
@@ -267,12 +281,12 @@ func (a *Agent) connectRelayOnce(ctx context.Context) error {
 	for {
 		var cmd protocol.RelayEnvelope
 		if err := ws.ReadJSON(&cmd); err != nil {
-			return err
+			return true, err
 		}
 		switch cmd.Type {
 		case "open_tunnel":
 			if cmd.SessionID != "" {
-				go a.openRelayedTunnel(ctx, cmd.SessionID)
+				go a.openRelayedTunnel(ctx, ep, cmd.SessionID)
 			}
 		case "p2p_offer":
 			if cmd.SessionID != "" && cmd.SDP != "" {
@@ -293,8 +307,8 @@ func (a *Agent) connectRelayOnce(ctx context.Context) error {
 	}
 }
 
-func (a *Agent) openRelayedTunnel(ctx context.Context, sid string) {
-	tunnelURL, err := buildWSURL(a.cfg.RelayURL, "/ws/tunnel", "sid="+url.QueryEscape(sid)+"&role=agent")
+func (a *Agent) openRelayedTunnel(ctx context.Context, ep config.RelayEndpoint, sid string) {
+	tunnelURL, err := buildWSURL(ep.URL, "/ws/tunnel", "sid="+url.QueryEscape(sid)+"&role=agent")
 	if err != nil {
 		log.Printf("[agent] invalid tunnel URL: %v", err)
 		return
@@ -302,10 +316,10 @@ func (a *Agent) openRelayedTunnel(ctx context.Context, sid string) {
 	dialer := websocket.Dialer{HandshakeTimeout: 12 * time.Second}
 	ws, _, err := dialer.DialContext(ctx, tunnelURL, nil)
 	if err != nil {
-		log.Printf("[agent] failed to dial tunnel %s: %v", sid[:8], err)
+		log.Printf("[agent] failed to dial tunnel %s via %s: %v", sid[:8], ep.URL, err)
 		return
 	}
-	log.Printf("[agent] joined VPS Relay tunnel sid=%s", sid[:8])
+	log.Printf("[agent] joined VPS Relay tunnel sid=%s via %s", sid[:8], ep.URL)
 	h := session.NewHandler(session.NewWSTransport(ws), a.cfg, a.backend, "Relay")
 	h.Run()
 }

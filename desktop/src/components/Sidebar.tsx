@@ -197,6 +197,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
                 const compareTarget = normalizeVersion(latestReleaseVersion || appVersion);
                 const agentOutdated = Boolean(agentVer && compareTarget && isVersionOlder(agentVer, compareTarget));
+                const isHeadless =
+                  dev.os === 'linux' &&
+                  Array.isArray(dev.displays) &&
+                  dev.displays.length === 1 &&
+                  (dev.displays[0]?.name || '').toLowerCase() === 'headless';
                 return (
                   <div
                     key={dev.id}
@@ -229,6 +234,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                     <div className="device-meta">
                       <span>{dev.os}/{dev.arch}</span>
+                      {isHeadless && (
+                        <span className="badge badge-muted" title="无桌面服务器，连接后自动进入终端">
+                          无桌面
+                        </span>
+                      )}
                       {dev.lan_ips && dev.lan_ips[0] && (
                         <span>· {dev.lan_ips[0]}</span>
                       )}
@@ -275,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onClick={() => onConnect(dev, 'auto')}
                       >
                         <KeyRound size={12} />
-                        {isConnected ? '切换到桌面' : '密钥连接'}
+                        {isConnected ? (isHeadless ? '切换到终端' : '切换到桌面') : '密钥连接'}
                       </button>
 
                       <button

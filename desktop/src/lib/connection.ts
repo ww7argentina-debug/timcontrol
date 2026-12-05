@@ -16,9 +16,11 @@ import {
   HostInfo,
   InputEvent,
   MsgType,
+  RelayEndpointRef,
   SessionConfig,
   DeviceInfo,
 } from './protocol';
+import { normalizeRelayKey } from './relayClient';
 import { MainWSEvent, RouteMode } from '../types';
 
 export type SessionStatus = 'connecting' | 'authenticating' | 'connected' | 'reconnecting' | 'error' | 'closed';
@@ -43,7 +45,49 @@ export interface ConnectParams {
   accessSecret: string;
   relayUrl: string;
   relaySecret: string;
+  relays?: RelayEndpointRef[];
   routeMode: RouteMode;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`请求超时 (${Math.round(timeoutMs / 1000)}s)`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildCandidateRelays(params: ConnectParams): RelayEndpointRef[] {
+  const seen = new Set<string>();
+  const out: RelayEndpointRef[] = [];
+  const push = (ep?: RelayEndpointRef | null) => {
+    if (!ep) return;
+    const url = (ep.url || '').trim();
+    if (!url) return;
+    const key = normalizeRelayKey(url);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ url, secret: ep.secret || '', name: ep.name });
+  };
+  for (const ep of params.device.relay_endpoints || []) push(ep);
+  for (const ep of params.relays || []) push(ep);
+  if (params.relayUrl && params.relayUrl.trim()) {
+    for (const part of params.relayUrl.split(',')) {
+      push({ url: part.trim(), secret: params.relaySecret || '' });
+    }
+  }
+  return out;
 }
 
 interface ClientTransport {
@@ -428,14 +472,18 @@ async function dialWebRTCP2P(
     if (!localSDP) throw new Error('无法生成 P2P SDP Offer');
 
     const httpBase = toHTTPBase(relayUrl);
-    const resp = await fetch(`${httpBase}/api/p2p/offer`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(relaySecret ? { Authorization: `Bearer ${relaySecret}` } : {}),
+    const resp = await fetchWithTimeout(
+      `${httpBase}/api/p2p/offer`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(relaySecret ? { Authorization: `Bearer ${relaySecret}` } : {}),
+        },
+        body: JSON.stringify({ device_id: deviceId, sdp: localSDP }),
       },
-      body: JSON.stringify({ device_id: deviceId, sdp: localSDP }),
-    });
+      Math.min(timeoutMs, 4500)
+    );
     if (!resp.ok) {
       throw new Error(`P2P 信令失败 (${resp.status})`);
     }
@@ -644,16 +692,17 @@ export class TimControlSession {
   //   3. WebRTC P2P NAT Traversal Direct (15~40ms across IPv4 NAT!)
   //   4. Overseas VPS Encrypted Relay Fallback (100% reliable anywhere!)
   private async dialBestTransport(): Promise<{ transport: ClientTransport; kind: TransportKind }> {
-    const { device, routeMode, relayUrl, relaySecret } = this.params;
-    const port = device.lan_port || 17890;
-    const lanIPs = (device.lan_ips || []).filter(Boolean);
-    const ipv6s = (device.ipv6s || []).filter(Boolean);
+    const { device, routeMode } = this.params;
+    const port = device.lan_port === 0 ? 0 : device.lan_port || 17890;
+    const lanIPs = port > 0 ? (device.lan_ips || []).filter(Boolean) : [];
+    const ipv6s = port > 0 ? (device.ipv6s || []).filter(Boolean) : [];
+    const candidateRelays = buildCandidateRelays(this.params);
     let lastDirectErr = '';
 
     // Stage 1: Home LAN IPv4 Direct
     if ((routeMode === 'auto' || routeMode === 'lan') && lanIPs.length > 0) {
       this.cb.onStatus?.('connecting', `[1/4] 尝试局域网直连 (${lanIPs[0]}:${port})...`);
-      const lanTimeout = routeMode === 'lan' || !relayUrl ? 4000 : 1800;
+      const lanTimeout = routeMode === 'lan' || candidateRelays.length === 0 ? 4000 : 1800;
       try {
         const transport = await raceDirectWS(
           lanIPs.map((ip) => `ws://${ip}:${port}/ws/direct`),
@@ -684,46 +733,82 @@ export class TimControlSession {
       }
     }
 
-    if (!relayUrl) {
+    if (candidateRelays.length === 0) {
       const hostHint = lanIPs[0] ? `${lanIPs[0]}:${port}` : ipv6s[0] ? `[${ipv6s[0]}]:${port}` : undefined;
       throw new Error(formatDirectErrorFriendly(lastDirectErr, hostHint));
     }
 
-    // Stage 3: WebRTC P2P NAT Traversal Direct
+    // Stage 3: WebRTC P2P NAT Traversal Direct (tries prioritized online relay first)
     if (routeMode === 'auto' || routeMode === 'p2p') {
-      this.cb.onStatus?.('connecting', '[3/4] 正在尝试 WebRTC P2P 打洞直连...');
-      try {
-        const p2p = await dialWebRTCP2P(device.id, relayUrl, relaySecret, routeMode === 'p2p' ? 8000 : 4800);
-        return { transport: p2p, kind: 'P2P' };
-      } catch (e) {
-        if (routeMode === 'p2p') {
-          throw new Error(`P2P 打洞失败: ${e instanceof Error ? e.message : String(e)}`);
+      const p2pTargets = routeMode === 'p2p' ? candidateRelays : candidateRelays.slice(0, 1);
+      let lastP2PErr = '';
+      for (let i = 0; i < p2pTargets.length; i++) {
+        const ep = p2pTargets[i];
+        const label = ep.name?.trim() || ep.url.replace(/^wss?:\/\//i, '');
+        this.cb.onStatus?.(
+          'connecting',
+          p2pTargets.length > 1
+            ? `[3/4] 正在尝试 WebRTC P2P 打洞 (${i + 1}/${p2pTargets.length} · ${label})...`
+            : '[3/4] 正在尝试 WebRTC P2P 打洞直连...'
+        );
+        try {
+          const p2p = await dialWebRTCP2P(device.id, ep.url, ep.secret, routeMode === 'p2p' ? 8000 : 4800);
+          return { transport: p2p, kind: 'P2P' };
+        } catch (e) {
+          lastP2PErr = e instanceof Error ? e.message : String(e);
         }
+      }
+      if (routeMode === 'p2p') {
+        throw new Error(`P2P 打洞失败: ${lastP2PErr}`);
       }
     }
 
-    // Stage 4: Guaranteed Overseas VPS Encrypted Relay Fallback
-    this.cb.onStatus?.('connecting', '[4/4] 切换至海外 VPS 加密中继保底通道...');
-    const httpBase = toHTTPBase(relayUrl);
-    const resp = await fetch(`${httpBase}/api/tunnels`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(relaySecret ? { Authorization: `Bearer ${relaySecret}` } : {}),
-      },
-      body: JSON.stringify({ device_id: device.id }),
-    });
-    if (!resp.ok) {
-      const txt = await resp.text();
-      throw new Error(`VPS 中继创建隧道失败 (${resp.status}): ${txt || '目标设备离线'}`);
+    // Stage 4: Guaranteed Overseas VPS Encrypted Relay Fallback with Multi-Relay Failover
+    const relayErrors: string[] = [];
+    for (let i = 0; i < candidateRelays.length; i++) {
+      const ep = candidateRelays[i];
+      const label = ep.name?.trim() || ep.url.replace(/^wss?:\/\//i, '');
+      this.cb.onStatus?.(
+        'connecting',
+        candidateRelays.length > 1
+          ? `[4/4] 尝试 VPS 加密中继 (${i + 1}/${candidateRelays.length} · ${label})...`
+          : '[4/4] 切换至海外 VPS 加密中继保底通道...'
+      );
+      try {
+        const httpBase = toHTTPBase(ep.url);
+        const resp = await fetchWithTimeout(
+          `${httpBase}/api/tunnels`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(ep.secret ? { Authorization: `Bearer ${ep.secret}` } : {}),
+            },
+            body: JSON.stringify({ device_id: device.id }),
+          },
+          8000
+        );
+        if (!resp.ok) {
+          const txt = await resp.text();
+          throw new Error(`创建隧道失败 (${resp.status}): ${txt || '目标设备离线'}`);
+        }
+        const { session_id } = (await resp.json()) as { session_id: string };
+        const wsBase = toWSBase(ep.url);
+        const ws = await openWSWithTimeout(
+          `${wsBase}/ws/tunnel?sid=${encodeURIComponent(session_id)}&role=client`,
+          10000
+        );
+        return { transport: new WSClientTransport(ws), kind: 'Relay' };
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e);
+        relayErrors.push(candidateRelays.length > 1 ? `${label}: ${reason}` : `VPS 中继${reason}`);
+      }
     }
-    const { session_id } = (await resp.json()) as { session_id: string };
-    const wsBase = toWSBase(relayUrl);
-    const ws = await openWSWithTimeout(
-      `${wsBase}/ws/tunnel?sid=${encodeURIComponent(session_id)}&role=client`,
-      12000
-    );
-    return { transport: new WSClientTransport(ws), kind: 'Relay' };
+
+    if (candidateRelays.length === 1) {
+      throw new Error(relayErrors[0] || 'VPS 中继连接失败');
+    }
+    throw new Error(`全部 ${candidateRelays.length} 台 VPS 中继均连接失败（${relayErrors.join('；')}）`);
   }
 
   private performHandshake(transport: ClientTransport): Promise<{ cipher: E2EECipher; earlyPackets: Uint8Array[] }> {

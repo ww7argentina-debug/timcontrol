@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowUp,
   ArrowUpCircle,
   Check,
   Copy,
@@ -14,10 +15,12 @@ import {
   Shield,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wifi,
   X,
 } from 'lucide-react';
-import { AppSettings, ManualDevice, UpdateCheckResult } from '../types';
+import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
+import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
 
 export type SettingsTab = 'security' | 'relay' | 'update';
 
@@ -30,21 +33,37 @@ function generateRandomSecret(bytesLen = 8): string {
 interface SettingsModalProps {
   settings: AppSettings;
   initialTab?: SettingsTab;
+  relayStatusById?: Record<string, RelayNodeStatus>;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
+}
+
+function serializeRelaysForDiff(relays: RelayEntry[]): string {
+  return JSON.stringify(
+    relays
+      .filter((r) => r.url.trim() || r.secret.trim() || r.name.trim())
+      .map((r) => ({
+        name: r.name.trim(),
+        url: r.url.trim(),
+        secret: r.secret,
+        enabled: r.enabled,
+      }))
+  );
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   initialTab = 'security',
+  relayStatusById = {},
   onSave,
   onClose,
 }) => {
+  const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
-  const [form, setForm] = useState<AppSettings>({ ...settings });
-  const [appVersion, setAppVersion] = useState('0.5.4');
+  const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
+  const [appVersion, setAppVersion] = useState('0.6.8');
   const [showAccessSec, setShowAccessSec] = useState(false);
-  const [showRelaySec, setShowRelaySec] = useState(false);
+  const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [copiedAccess, setCopiedAccess] = useState(false);
 
   const [updateMsg, setUpdateMsg] = useState('');
@@ -67,13 +86,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [installing, onClose]);
 
+  const formRelays = form.relays || [];
+  const enabledRelayCount = formRelays.filter((r) => r.enabled && r.url.trim()).length;
+
   const isDirty =
-    form.relayUrl !== settings.relayUrl ||
-    form.relaySecret !== settings.relaySecret ||
+    serializeRelaysForDiff(formRelays) !== serializeRelaysForDiff(initialRelays) ||
     form.defaultAccessSecret !== settings.defaultAccessSecret ||
     form.macKeymapMode !== settings.macKeymapMode ||
     form.githubRepo !== settings.githubRepo ||
     form.githubToken !== settings.githubToken;
+
+  const addRelayEntry = () => {
+    const nextIdx = formRelays.length + 1;
+    const entry: RelayEntry = {
+      id: `relay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: nextIdx === 1 ? '主中继 VPS' : `备用中继 #${nextIdx}`,
+      url: '',
+      secret: '',
+      enabled: true,
+    };
+    setForm((prev) => ({ ...prev, relays: [...(prev.relays || []), entry] }));
+  };
+
+  const updateRelayEntry = (id: string, patch: Partial<RelayEntry>) => {
+    setForm((prev) => ({
+      ...prev,
+      relays: (prev.relays || []).map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    }));
+  };
+
+  const removeRelayEntry = (id: string) => {
+    setForm((prev) => ({
+      ...prev,
+      relays: (prev.relays || []).filter((r) => r.id !== id),
+    }));
+  };
+
+  const moveRelayUp = (idx: number) => {
+    if (idx <= 0) return;
+    setForm((prev) => {
+      const arr = [...(prev.relays || [])];
+      const tmp = arr[idx - 1];
+      arr[idx - 1] = arr[idx];
+      arr[idx] = tmp;
+      return { ...prev, relays: arr };
+    });
+  };
 
   const handleCopyAccess = async () => {
     const val = form.defaultAccessSecret.trim();
@@ -198,7 +256,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Globe size={13} />
                 </span>
                 <span className="settings-nav-label">VPS 中继</span>
-                {form.relayUrl.trim() && <span className="settings-nav-dot online" title="已配置中继" />}
+                {enabledRelayCount > 0 && (
+                  <span
+                    className="settings-nav-count"
+                    title={`已启用 ${enabledRelayCount} 台中继服务器`}
+                  >
+                    {enabledRelayCount}
+                  </span>
+                )}
               </button>
 
               <button
@@ -334,72 +399,181 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'relay' && (
               <>
-                <div className={`relay-mode-banner ${form.relayUrl.trim() ? 'configured' : ''}`}>
-                  {form.relayUrl.trim() ? (
+                <div className={`relay-mode-banner ${enabledRelayCount > 0 ? 'configured' : ''}`}>
+                  {enabledRelayCount > 0 ? (
                     <>
                       <Globe size={15} color="#34d399" style={{ flexShrink: 0, marginTop: 2 }} />
-                      <div>
-                        <div className="relay-mode-title">双通道模式已启用（局域网优先 + 外出穿透）</div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="relay-mode-title">
+                          {enabledRelayCount > 1
+                            ? `多中继高可用已启用（已启用 ${enabledRelayCount} 台 · 局域网优先 + 自动容灾）`
+                            : '双通道模式已启用（局域网优先 + 外出穿透）'}
+                        </div>
                         <div className="relay-mode-sub">
-                          在家仍直连内网低延迟通道，外出或跨网时自动切换至下方 VPS 加密中继。
+                          在家仍直连内网低延迟通道，外出或跨网时按下方优先级自动连接在线中继，主节点故障秒切备用节点。
                         </div>
                       </div>
                     </>
                   ) : (
                     <>
                       <Wifi size={15} color="#60a5fa" style={{ flexShrink: 0, marginTop: 2 }} />
-                      <div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="relay-mode-title">当前为纯局域网直连模式</div>
                         <div className="relay-mode-sub">
-                          仅在家庭/公司局域网内使用时无需填写；如需外出远程控制，请填入你的海外 VPS 中继地址。
+                          可配置 1 台或多台海外/公网 VPS 中继；保存后本机同时订阅所有启用的中继，并自动聚合设备列表。
                         </div>
                       </div>
                     </>
                   )}
                 </div>
 
-                <div className="settings-group-card">
-                  <div className="field" style={{ marginBottom: 14 }}>
-                    <label>海外 VPS 中继服务器地址 (Relay URL)</label>
-                    <input
-                      className="glass-input"
-                      style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
-                      placeholder="例如 wss://relay.yourdomain.com 或 ws://1.2.3.4:17880"
-                      value={form.relayUrl}
-                      onChange={(e) => setForm({ ...form, relayUrl: e.target.value })}
-                    />
-                  </div>
+                <div className="relay-list-toolbar">
+                  <span className="relay-list-caption">
+                    中继服务器列表（按优先级从上到下自动故障切换）
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary relay-add-btn"
+                    onClick={addRelayEntry}
+                  >
+                    <Plus size={13} />
+                    添加中继
+                  </button>
+                </div>
 
-                  <div className="field" style={{ marginBottom: 0 }}>
-                    <label>中继服务器密钥 (Relay Secret)</label>
-                    <div className="secret-input-row">
-                      <input
-                        className="glass-input"
-                        style={{
-                          flex: 1,
-                          fontFamily: showRelaySec
-                            ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-                            : undefined,
-                        }}
-                        type={showRelaySec ? 'text' : 'password'}
-                        placeholder="与 VPS timcontrol-relay.json 中的 relay_secret 一致"
-                        value={form.relaySecret}
-                        onChange={(e) => setForm({ ...form, relaySecret: e.target.value })}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setShowRelaySec((v) => !v)}
-                        title={showRelaySec ? '隐藏' : '显示'}
-                      >
-                        {showRelaySec ? <EyeOff size={13} /> : <Eye size={13} />}
-                        {showRelaySec ? '隐藏' : '显示'}
-                      </button>
+                {formRelays.length === 0 ? (
+                  <div className="settings-group-card relay-empty-card">
+                    <Server size={20} color="#60a5fa" style={{ opacity: 0.85 }} />
+                    <div className="relay-empty-title">尚未添加任何 VPS 中继节点</div>
+                    <div className="relay-empty-sub">
+                      点击上方「添加中继」填入 <code>wss://你的域名</code>（或 <code>ws://IP:17880</code>）与中继密钥，支持添加多台互为备份。
                     </div>
-                    <div className="field-hint">
-                      仅用于向中继节点认证设备上下线，中继服务器全程无法解密端到端会话内容。
-                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      style={{ marginTop: 4 }}
+                      onClick={addRelayEntry}
+                    >
+                      <Plus size={13} />
+                      添加第一台中继服务器
+                    </button>
                   </div>
+                ) : (
+                  <div className="relay-entries-stack">
+                    {formRelays.map((entry, idx) => {
+                      const liveStatus = relayStatusById[entry.id];
+                      const showSec = Boolean(shownRelaySecs[entry.id]);
+                      const hasUrl = Boolean(entry.url.trim());
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`settings-group-card relay-entry-card ${!entry.enabled ? 'is-disabled' : ''}`}
+                        >
+                          <div className="relay-entry-head">
+                            <div className="relay-entry-head-left">
+                              <span className={`relay-priority-tag ${idx === 0 ? 'primary' : ''}`}>
+                                #{idx + 1} {idx === 0 ? '主' : '备'}
+                              </span>
+                              <input
+                                className="relay-name-input"
+                                placeholder={`中继节点 #${idx + 1}`}
+                                value={entry.name}
+                                onChange={(e) => updateRelayEntry(entry.id, { name: e.target.value })}
+                              />
+                            </div>
+                            <div className="relay-entry-head-actions">
+                              {entry.enabled && hasUrl && liveStatus ? (
+                                <span
+                                  className={`relay-live-pill ${liveStatus.connected ? 'online' : 'warn'}`}
+                                  title={liveStatus.text}
+                                >
+                                  <span className={`dot ${liveStatus.connected ? 'online' : 'warn'}`} />
+                                  <span>{liveStatus.connected ? '在线' : '重连中'}</span>
+                                </span>
+                              ) : (
+                                <span className="relay-live-pill idle">
+                                  <span className="dot offline" />
+                                  <span>{!entry.enabled ? '已停用' : '待保存'}</span>
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                className={`btn btn-sm relay-toggle-btn ${entry.enabled ? 'is-on' : ''}`}
+                                onClick={() => updateRelayEntry(entry.id, { enabled: !entry.enabled })}
+                                title={entry.enabled ? '点击暂时停用此中继' : '点击启用此中继'}
+                              >
+                                {entry.enabled ? '已启用' : '已停用'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-icon relay-mini-btn"
+                                disabled={idx === 0}
+                                onClick={() => moveRelayUp(idx)}
+                                title="上移优先级"
+                              >
+                                <ArrowUp size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-icon relay-mini-btn danger"
+                                onClick={() => removeRelayEntry(entry.id)}
+                                title="删除此中继"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="relay-entry-fields">
+                            <div className="field" style={{ marginBottom: 10 }}>
+                              <label>中继地址 (Relay URL)</label>
+                              <input
+                                className="glass-input"
+                                style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                                placeholder="例如 wss://relay.yourdomain.com 或 ws://1.2.3.4:17880"
+                                value={entry.url}
+                                onChange={(e) => updateRelayEntry(entry.id, { url: e.target.value })}
+                              />
+                            </div>
+
+                            <div className="field" style={{ marginBottom: 0 }}>
+                              <label>中继密钥 (Relay Secret)</label>
+                              <div className="secret-input-row">
+                                <input
+                                  className="glass-input"
+                                  style={{
+                                    flex: 1,
+                                    fontFamily: showSec
+                                      ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+                                      : undefined,
+                                  }}
+                                  type={showSec ? 'text' : 'password'}
+                                  placeholder="与该 VPS timcontrol-relay.json 中的 relay_secret 一致"
+                                  value={entry.secret}
+                                  onChange={(e) => updateRelayEntry(entry.id, { secret: e.target.value })}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-sm relay-eye-btn"
+                                  onClick={() =>
+                                    setShownRelaySecs((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                                  }
+                                  title={showSec ? '隐藏' : '显示'}
+                                >
+                                  {showSec ? <EyeOff size={13} /> : <Eye size={13} />}
+                                  {showSec ? '隐藏' : '显示'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="field-hint" style={{ marginTop: 0, lineHeight: 1.5 }}>
+                  提示：中继密钥仅用于节点认证，中继全程无法解密画面、键鼠与终端内容。被控端同样支持多中继同时注册（在被控机执行 <code>timcontrol-agent --add-relay &lt;新地址&gt; --relay-secret &lt;密钥&gt; --save</code>）。
                 </div>
               </>
             )}
@@ -477,7 +651,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="btn btn-primary"
                 disabled={installing}
                 onClick={() => {
-                  onSave(form);
+                  const cleanedRelays = (form.relays || [])
+                    .filter((r) => r.url.trim() || r.secret.trim())
+                    .map((r, i) => ({
+                      ...r,
+                      name: r.name.trim() || (i === 0 ? '主中继 VPS' : `备用中继 #${i + 1}`),
+                      url: r.url.trim(),
+                    }));
+                  const firstEnabled = cleanedRelays.find((r) => r.enabled && r.url);
+                  onSave({
+                    ...form,
+                    relays: cleanedRelays,
+                    relayUrl: firstEnabled ? firstEnabled.url : '',
+                    relaySecret: firstEnabled ? firstEnabled.secret : '',
+                  });
                   onClose();
                 }}
               >
