@@ -27,7 +27,13 @@ export type SessionStatus = 'connecting' | 'authenticating' | 'connected' | 'rec
 export type TransportKind = 'LAN' | 'IPv6' | 'P2P' | 'Relay';
 
 export interface SessionCallbacks {
-  onStatus?: (status: SessionStatus, detail?: string, transport?: TransportKind, relayName?: string) => void;
+  onStatus?: (
+    status: SessionStatus,
+    detail?: string,
+    transport?: TransportKind,
+    relayName?: string,
+    relayUrl?: string
+  ) => void;
   onHostInfo?: (info: HostInfo) => void;
   onFrame?: (frame: FramePacket) => void;
   onH264Frame?: (frame: H264FramePacket) => void;
@@ -624,7 +630,7 @@ export class TimControlSession {
     this.cb.onStatus?.('connecting', initMsg);
 
     try {
-      const { transport, kind, relayName } = await this.dialBestTransport();
+      const { transport, kind, relayName, relayUrl } = await this.dialBestTransport();
       if (this.closedByUser) {
         transport.close();
         return;
@@ -632,7 +638,7 @@ export class TimControlSession {
       this.transportObj = transport;
       this.transportKind = kind;
       const connLabel = kind === 'Relay' && relayName ? `${this.kindLabel(kind)} (${relayName})` : this.kindLabel(kind);
-      this.cb.onStatus?.('authenticating', `${connLabel}已连通，正在进行端到端加密握手...`, kind, relayName);
+      this.cb.onStatus?.('authenticating', `${connLabel}已连通，正在进行端到端加密握手...`, kind, relayName, relayUrl);
 
       const { cipher, earlyPackets } = await this.performHandshake(transport);
       if (this.closedByUser) {
@@ -642,7 +648,7 @@ export class TimControlSession {
       this.cipher = cipher;
       this.reconnectAttempts = 0;
       this.attachRuntimeHandlers(transport, earlyPackets);
-      this.cb.onStatus?.('connected', `${connLabel} (E2EE)`, kind, relayName);
+      this.cb.onStatus?.('connected', `${connLabel} (E2EE)`, kind, relayName, relayUrl);
       this.startPingLoop();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -719,7 +725,12 @@ export class TimControlSession {
   //   2. Public IPv6 Direct (10~30ms, skips overseas VPS when traveling!)
   //   3. WebRTC P2P NAT Traversal Direct (15~40ms across IPv4 NAT!)
   //   4. Overseas VPS Encrypted Relay Fallback (100% reliable anywhere!)
-  private async dialBestTransport(): Promise<{ transport: ClientTransport; kind: TransportKind; relayName?: string }> {
+  private async dialBestTransport(): Promise<{
+    transport: ClientTransport;
+    kind: TransportKind;
+    relayName?: string;
+    relayUrl?: string;
+  }> {
     const { device, routeMode } = this.params;
     const port = device.lan_port === 0 ? 0 : device.lan_port || 17890;
     const lanIPs = port > 0 ? (device.lan_ips || []).filter(Boolean) : [];
@@ -826,7 +837,7 @@ export class TimControlSession {
           `${wsBase}/ws/tunnel?sid=${encodeURIComponent(session_id)}&role=client`,
           10000
         );
-        return { transport: new WSClientTransport(ws), kind: 'Relay', relayName: label };
+        return { transport: new WSClientTransport(ws), kind: 'Relay', relayName: label, relayUrl: ep.url };
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);
         relayErrors.push(candidateRelays.length > 1 ? `${label}: ${reason}` : `中转 VPS ${reason}`);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
+import { TransportKind } from './lib/connection';
 import { getEnabledRelays, MultiRelayPool, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { AppSettings, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
@@ -97,6 +98,7 @@ export const App: React.FC = () => {
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [fullscreenBarPinned, setFullscreenBarPinned] = useState(false);
   const [connectedDeviceIds, setConnectedDeviceIds] = useState<string[]>([]);
+  const [sessionRouteVersion, setSessionRouteVersion] = useState(0);
   const [appVersion, setAppVersion] = useState<string>('');
   const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>('');
   const [liveAgentVersions, setLiveAgentVersions] = useState<Record<string, string>>({});
@@ -107,6 +109,9 @@ export const App: React.FC = () => {
         deviceId: string;
         rotateFn: (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
         syncRelaysFn?: (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>;
+        transport?: TransportKind;
+        relayName?: string;
+        relayUrl?: string;
       }
     >
   >(new Map());
@@ -160,7 +165,8 @@ export const App: React.FC = () => {
       syncRelaysFn?:
         | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
         | null,
-      tabId?: string
+      tabId?: string,
+      routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string }
     ) => {
       const key = tabId || deviceId;
       if (connected && rotateFn) {
@@ -168,6 +174,9 @@ export const App: React.FC = () => {
           deviceId,
           rotateFn,
           syncRelaysFn: syncRelaysFn || undefined,
+          transport: routeInfo?.transport,
+          relayName: routeInfo?.relayName,
+          relayUrl: routeInfo?.relayUrl,
         });
       } else {
         sessionRegistryRef.current.delete(key);
@@ -190,9 +199,25 @@ export const App: React.FC = () => {
       remoteRotateMapRef.current = nextRotate;
       remoteSyncRelaysMapRef.current = nextSync;
       setConnectedDeviceIds(Array.from(nextRotate.keys()));
+      setSessionRouteVersion((v) => v + 1);
     },
     []
   );
+
+  const activeRoutesByDevice = useMemo(() => {
+    const out: Record<string, { transport?: TransportKind; relayName?: string; relayUrl?: string }> = {};
+    for (const [tabKey, entry] of sessionRegistryRef.current.entries()) {
+      const isFocusedTab = Boolean(activeTabId && tabKey === activeTabId);
+      if (!out[entry.deviceId] || isFocusedTab) {
+        out[entry.deviceId] = {
+          transport: entry.transport,
+          relayName: entry.relayName,
+          relayUrl: entry.relayUrl,
+        };
+      }
+    }
+    return out;
+  }, [activeTabId, sessionRouteVersion]);
 
   useEffect(() => {
     void window.timcontrol?.isFullscreen?.().then((fs) => {
@@ -401,6 +426,15 @@ export const App: React.FC = () => {
     preferredRelay?: { url: string; name?: string }
   ) => {
     const relayUrlKey = preferredRelay?.url || '';
+    if (routeMode === 'auto' && !relayUrlKey) {
+      const anyExisting =
+        tabs.find((t) => t.tabId === activeTabId && t.device.id === device.id) ||
+        tabs.find((t) => t.device.id === device.id);
+      if (anyExisting) {
+        setActiveTabId(anyExisting.tabId);
+        return;
+      }
+    }
     const existing = tabs.find(
       (t) =>
         t.device.id === device.id &&
@@ -555,6 +589,7 @@ export const App: React.FC = () => {
         savedSecretIds={deviceSecrets}
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
         connectedDeviceIds={connectedDeviceIds}
+        activeRoutesByDevice={activeRoutesByDevice}
         hasRelay={enabledRelays.length > 0}
         enabledRelays={enabledRelays}
         relayConnected={relayConnected}

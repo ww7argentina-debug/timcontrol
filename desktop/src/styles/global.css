@@ -3088,14 +3088,37 @@ select.select-sm {
   flex-shrink: 0;
 }
 
+.device-active-route-badge {
+  max-width: 108px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .device-relay-badge {
   max-width: 112px;
+}
+
+.device-relay-badge.is-standby {
+  opacity: 0.62;
 }
 
 .device-relay-badge-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.card-menu-active-tag {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(16, 185, 129, 0.42);
+  color: #6ee7b7;
+  flex-shrink: 0;
 }
 
 .relay-agent-card {

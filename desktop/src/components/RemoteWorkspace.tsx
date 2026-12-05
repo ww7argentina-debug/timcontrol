@@ -70,7 +70,8 @@ interface RemoteWorkspaceProps {
     syncRelaysFn?:
       | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
       | null,
-    tabId?: string
+    tabId?: string,
+    routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string }
   ) => void;
 }
 
@@ -140,6 +141,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [statusDetail, setStatusDetail] = useState('正在初始化连接...');
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
   const [activeRelayName, setActiveRelayName] = useState<string>('');
+  const [activeRelayUrl, setActiveRelayUrl] = useState<string>('');
   const [latency, setLatency] = useState<number | null>(null);
   const [rawLatency, setRawLatency] = useState<number | null>(null);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
@@ -389,7 +391,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         routeMode: tab.routeMode,
       },
       {
-        onStatus: (st, detail, tr, relayName) => {
+        onStatus: (st, detail, tr, relayName, relayUrl) => {
           setStatus(st);
           if (detail) setStatusDetail(detail);
           if (st !== 'connected') {
@@ -398,6 +400,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (tr) {
             setTransport(tr);
             setActiveRelayName(tr === 'Relay' ? relayName || tab.preferredRelayName || '' : '');
+            setActiveRelayUrl(tr === 'Relay' ? relayUrl || tab.preferredRelayUrl || '' : '');
             // Respect the user's manual quality choice (e.g. Native 4K) — never overwrite it on reconnect/maximize!
             if (st === 'connected' && !userPickedPresetRef.current) {
               setPreset(tr === 'Relay' ? 'travel' : 'lan-fast');
@@ -649,14 +652,27 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const devId = deviceRef.current.id;
     const tId = tab.tabId;
     if (status === 'connected') {
-      onConnectionChange?.(devId, true, rotateRemoteSecret, syncRemoteRelays, tId);
+      onConnectionChange?.(devId, true, rotateRemoteSecret, syncRemoteRelays, tId, {
+        transport,
+        relayName: activeRelayName || undefined,
+        relayUrl: activeRelayUrl || undefined,
+      });
     } else {
       onConnectionChange?.(devId, false, null, null, tId);
     }
     return () => {
       onConnectionChange?.(devId, false, null, null, tId);
     };
-  }, [status, tab.tabId, onConnectionChange, rotateRemoteSecret, syncRemoteRelays]);
+  }, [
+    status,
+    tab.tabId,
+    transport,
+    activeRelayName,
+    activeRelayUrl,
+    onConnectionChange,
+    rotateRemoteSecret,
+    syncRemoteRelays,
+  ]);
 
   useEffect(() => {
     setKeymapMode(settings.macKeymapMode);
