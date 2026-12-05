@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
-import { RouteMode } from '../types';
+import { RelayEntry, RouteMode } from '../types';
 import { SettingsTab } from './Modals';
 
 interface SidebarProps {
@@ -32,6 +32,7 @@ interface SidebarProps {
   hasDefaultSecret: boolean;
   connectedDeviceIds: string[];
   hasRelay: boolean;
+  enabledRelays?: RelayEntry[];
   relayConnected: boolean;
   relayStatusText: string;
   relayStatusTooltip?: string;
@@ -41,7 +42,7 @@ interface SidebarProps {
   onScanLan: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onOpenAddManual: () => void;
-  onConnect: (device: DeviceInfo, mode: RouteMode) => void;
+  onConnect: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
   onEditSecret: (device: DeviceInfo) => void;
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
@@ -59,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   hasDefaultSecret,
   connectedDeviceIds,
   hasRelay,
+  enabledRelays = [],
   relayConnected,
   relayStatusText,
   relayStatusTooltip,
@@ -486,18 +488,77 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
-              {(hasRelay || dev.source === 'relay') && (
-                <button
-                  className="card-menu-item"
-                  onClick={() => {
-                    setMenuState(null);
-                    onConnect(dev, 'relay');
-                  }}
-                >
-                  <Globe size={13} />
-                  <span>强制走中转 VPS</span>
-                </button>
-              )}
+              {(() => {
+                const rawMounted = dev.relay_endpoints || [];
+                let menuRelays: Array<{ url: string; name: string }> = [];
+                if (rawMounted.length > 0) {
+                  const mountedMap = new Map<string, string>();
+                  for (const ep of rawMounted) {
+                    const u = (ep.url || '').trim();
+                    if (!u) continue;
+                    mountedMap.set(u.replace(/\/+$/, ''), ep.name || u.replace(/^wss?:\/\//i, '').replace(/\/+$/, ''));
+                  }
+                  const seen = new Set<string>();
+                  for (const er of enabledRelays) {
+                    const key = er.url.trim().replace(/\/+$/, '');
+                    if (mountedMap.has(key) && !seen.has(key)) {
+                      seen.add(key);
+                      menuRelays.push({
+                        url: er.url.trim(),
+                        name: er.name.trim() || mountedMap.get(key) || key,
+                      });
+                    }
+                  }
+                  for (const ep of rawMounted) {
+                    const u = (ep.url || '').trim();
+                    const key = u.replace(/\/+$/, '');
+                    if (u && !seen.has(key)) {
+                      seen.add(key);
+                      menuRelays.push({
+                        url: u,
+                        name: ep.name || u.replace(/^wss?:\/\//i, '').replace(/\/+$/, ''),
+                      });
+                    }
+                  }
+                } else if (hasRelay && dev.source !== 'manual') {
+                  menuRelays = enabledRelays
+                    .filter((r) => r.enabled && r.url.trim())
+                    .map((r, i) => ({
+                      url: r.url.trim(),
+                      name: r.name.trim() || `中转 #${i + 1}`,
+                    }));
+                }
+
+                if (menuRelays.length === 0) {
+                  if (!(hasRelay || dev.source === 'relay')) return null;
+                  return (
+                    <button
+                      className="card-menu-item"
+                      onClick={() => {
+                        setMenuState(null);
+                        onConnect(dev, 'relay');
+                      }}
+                    >
+                      <Globe size={13} />
+                      <span>强制走中转 VPS</span>
+                    </button>
+                  );
+                }
+
+                return menuRelays.map((r) => (
+                  <button
+                    key={r.url}
+                    className="card-menu-item"
+                    onClick={() => {
+                      setMenuState(null);
+                      onConnect(dev, 'relay', { url: r.url, name: r.name });
+                    }}
+                  >
+                    <Globe size={13} />
+                    <span>通过中转：{r.name}</span>
+                  </button>
+                ));
+              })()}
 
               {dev.lan_ips && dev.lan_ips.length > 0 && dev.os === 'windows' && (
                 <>

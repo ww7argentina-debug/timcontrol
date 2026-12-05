@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   ArrowUpCircle,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -106,11 +107,38 @@ function buildVpsDeployCommand(rawUrl: string, secret: string, repo: string): st
   return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- ${args.join(' ')}`;
 }
 
+function buildNewAgentDeployCommand(relays: RelayEntry[], repo: string): string {
+  const cleanRepo = (repo || 'ww7argentina-debug/timcontrol').trim();
+  const active = relays.filter((r) => r.enabled && r.url.trim());
+  const args: string[] = ['install-agent', '--no-lan', '--group', shellSafeArg('Overseas VPS')];
+  if (active.length > 0) {
+    args.push('--relay', shellSafeArg(active[0].url.trim()));
+    const firstSec = active[0].secret.trim();
+    if (firstSec) {
+      args.push('--relay-secret', shellSafeArg(firstSec));
+    }
+    for (let i = 1; i < active.length; i++) {
+      const pair = `${active[i].url.trim()}|${active[i].secret.trim()}`;
+      args.push('--extra-relay', shellSafeArg(pair));
+    }
+  }
+  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- ${args.join(' ')}`;
+}
+
+export interface HostRelayStatusSummary {
+  id: string;
+  name: string;
+  connected: boolean;
+  mountedCount: number;
+  mountedNames: string[];
+}
+
 interface SettingsModalProps {
   settings: AppSettings;
   initialTab?: SettingsTab;
   relayStatusById?: Record<string, RelayNodeStatus>;
   connectedHosts?: Array<{ id: string; name: string }>;
+  hostRelayStatuses?: HostRelayStatusSummary[];
   onSyncRelaysToHosts?: (
     relays: RelayEntry[],
     targetIds?: string[]
@@ -137,6 +165,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'security',
   relayStatusById = {},
   connectedHosts = [],
+  hostRelayStatuses = [],
   onSyncRelaysToHosts,
   onSave,
   onClose,
@@ -144,16 +173,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.21');
+  const [appVersion, setAppVersion] = useState('0.6.22');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
   const [copiedRelayCmdId, setCopiedRelayCmdId] = useState<string | null>(null);
+  const [copiedNewAgentCmd, setCopiedNewAgentCmd] = useState(false);
   const [copiedAccess, setCopiedAccess] = useState(false);
   const [syncingRelays, setSyncingRelays] = useState(false);
+  const [syncJustSucceeded, setSyncJustSucceeded] = useState(false);
   const [relaySyncFeedback, setRelaySyncFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(
     null
   );
+  const syncSuccessTimerRef = useRef<number | null>(null);
+  const copiedAgentTimerRef = useRef<number | null>(null);
 
   const [updateMsg, setUpdateMsg] = useState('');
   const [updateMsgKind, setUpdateMsgKind] = useState<'info' | 'ok' | 'err'>('info');
@@ -165,6 +198,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void window.timcontrol?.getVersion?.().then((v) => {
       if (v) setAppVersion(v.replace(/^v/, ''));
     });
+    return () => {
+      if (syncSuccessTimerRef.current) window.clearTimeout(syncSuccessTimerRef.current);
+      if (copiedAgentTimerRef.current) window.clearTimeout(copiedAgentTimerRef.current);
+    };
   }, []);
 
   const formRelays = form.relays || [];
@@ -235,29 +272,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const cleaned = buildCleanedForm();
     onSave(cleaned);
     setSyncingRelays(true);
+    setSyncJustSucceeded(false);
+    if (syncSuccessTimerRef.current) {
+      window.clearTimeout(syncSuccessTimerRef.current);
+      syncSuccessTimerRef.current = null;
+    }
     setRelaySyncFeedback({
       kind: 'info',
       text: `正在将已启用的中继配置加密推送到 ${connectedHosts.length} 台已连接主机...`,
     });
     try {
       const res = await onSyncRelaysToHosts(cleaned.relays || []);
+      const nowStr = new Date().toTimeString().slice(0, 8);
       if (res.failed.length === 0) {
+        setSyncJustSucceeded(true);
+        syncSuccessTimerRef.current = window.setTimeout(() => {
+          setSyncJustSucceeded(false);
+          syncSuccessTimerRef.current = null;
+        }, 2500);
         setRelaySyncFeedback({
           kind: 'ok',
-          text: `已同步并热加载至 ${res.succeeded.join('、')}（无需重启，数秒内自动挂载上线）`,
+          text: `已同步并热加载至 ${res.succeeded.join('、')}（${nowStr} · 无需重启）`,
         });
       } else if (res.succeeded.length > 0) {
         const failDetail = res.failed.map((f) => `${f.name}（${f.error}）`).join('；');
         setRelaySyncFeedback({
           kind: 'err',
-          text: `部分成功：${res.succeeded.join('、')} 已生效；失败：${failDetail}`,
+          text: `部分成功（${nowStr}）：${res.succeeded.join('、')} 已生效；失败：${failDetail}`,
         });
       } else {
         const failDetail = res.failed.map((f) => `${f.name}（${f.error}）`).join('；');
-        setRelaySyncFeedback({ kind: 'err', text: `同步失败：${failDetail}` });
+        setRelaySyncFeedback({ kind: 'err', text: `同步失败（${nowStr}）：${failDetail}` });
       }
     } finally {
       setSyncingRelays(false);
+    }
+  };
+
+  const handleCopyNewAgentCmd = async () => {
+    const cleaned = buildCleanedForm();
+    const cmd = buildNewAgentDeployCommand(cleaned.relays || [], cleaned.githubRepo);
+    try {
+      if (window.timcontrol?.writeClipboard) {
+        await window.timcontrol.writeClipboard(cmd);
+      } else {
+        await navigator.clipboard.writeText(cmd);
+      }
+      setCopiedNewAgentCmd(true);
+      if (copiedAgentTimerRef.current) window.clearTimeout(copiedAgentTimerRef.current);
+      copiedAgentTimerRef.current = window.setTimeout(() => {
+        setCopiedNewAgentCmd(false);
+        copiedAgentTimerRef.current = null;
+      }, 2200);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -832,23 +900,96 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                       <button
                         type="button"
-                        className="btn btn-sm btn-primary relay-sync-btn"
+                        className={`btn btn-sm ${syncJustSucceeded ? 'relay-sync-btn succeeded' : 'btn-primary relay-sync-btn'}`}
                         disabled={syncingRelays || connectedHosts.length === 0}
                         onClick={() => void handlePushRelaysToConnected()}
                       >
-                        <RefreshCw size={12} className={syncingRelays ? 'spin' : ''} />
-                        {syncingRelays
-                          ? '同步中...'
-                          : connectedHosts.length > 0
-                          ? `一键同步 (${connectedHosts.length}台)`
-                          : '暂无在线主机'}
+                        {syncJustSucceeded ? (
+                          <>
+                            <Check size={13} />
+                            同步成功
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw size={12} className={syncingRelays ? 'spin' : ''} />
+                            {syncingRelays
+                              ? '同步中...'
+                              : connectedHosts.length > 0
+                              ? `一键同步 (${connectedHosts.length}台)`
+                              : '暂无在线主机'}
+                          </>
+                        )}
                       </button>
                     </div>
                     {relaySyncFeedback && (
-                      <div className={`modal-feedback ${relaySyncFeedback.kind}`} style={{ marginTop: 10 }}>
-                        {relaySyncFeedback.text}
+                      <div className={`modal-feedback relay-sync-feedback ${relaySyncFeedback.kind}`} style={{ marginTop: 10 }}>
+                        {relaySyncFeedback.kind === 'ok' && (
+                          <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                        )}
+                        <span>{relaySyncFeedback.text}</span>
                       </div>
                     )}
+                    {hostRelayStatuses.length > 0 && enabledRelayCount > 0 && (
+                      <div className="relay-host-chips-wrap">
+                        <span className="relay-host-chips-label">实时挂载状态</span>
+                        <div className="relay-host-chips">
+                          {hostRelayStatuses.map((h) => {
+                            const isFull = h.mountedCount >= enabledRelayCount;
+                            return (
+                              <span
+                                key={h.id}
+                                className={`relay-host-chip ${isFull ? 'is-full' : 'is-partial'}`}
+                                title={
+                                  h.mountedNames.length > 0
+                                    ? `${h.name} 已在线挂载 ${h.mountedCount}/${enabledRelayCount} 台中转：${h.mountedNames.join('、')}`
+                                    : `${h.name} 暂未在中转 VPS 上线`
+                                }
+                              >
+                                <span className="relay-host-chip-name">{h.name}</span>
+                                <span className="relay-host-chip-ratio">
+                                  {h.mountedCount}/{enabledRelayCount}
+                                </span>
+                                {isFull && <Check size={11} style={{ flexShrink: 0 }} />}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {enabledRelayCount > 0 && (
+                  <div className="settings-group-card relay-agent-card">
+                    <div className="relay-sync-row">
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="settings-group-title" style={{ marginBottom: 3 }}>
+                          <Terminal size={13} color="#34d399" />
+                          <span>接入新的普通被控 VPS</span>
+                        </div>
+                        <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
+                          免域名、免证书、免开端口：复制命令粘贴到新 Ubuntu / Debian VPS 执行，自动挂载上方全部 {enabledRelayCount} 台中转
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn-sm relay-agent-cmd-btn ${copiedNewAgentCmd ? 'copied' : ''}`}
+                        onClick={() => void handleCopyNewAgentCmd()}
+                        title="复制自动挂载所有已启用中转的被控端一键安装命令"
+                      >
+                        {copiedNewAgentCmd ? (
+                          <>
+                            <Check size={12} color="#34d399" />
+                            已复制命令
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={12} />
+                            复制接入命令
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 )}
 

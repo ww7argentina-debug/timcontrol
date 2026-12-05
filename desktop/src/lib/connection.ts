@@ -27,7 +27,7 @@ export type SessionStatus = 'connecting' | 'authenticating' | 'connected' | 'rec
 export type TransportKind = 'LAN' | 'IPv6' | 'P2P' | 'Relay';
 
 export interface SessionCallbacks {
-  onStatus?: (status: SessionStatus, detail?: string, transport?: TransportKind) => void;
+  onStatus?: (status: SessionStatus, detail?: string, transport?: TransportKind, relayName?: string) => void;
   onHostInfo?: (info: HostInfo) => void;
   onFrame?: (frame: FramePacket) => void;
   onH264Frame?: (frame: H264FramePacket) => void;
@@ -46,6 +46,8 @@ export interface ConnectParams {
   relayUrl: string;
   relaySecret: string;
   relays?: RelayEndpointRef[];
+  preferredRelayUrl?: string;
+  preferredRelayName?: string;
   routeMode: RouteMode;
 }
 
@@ -70,7 +72,7 @@ async function fetchWithTimeout(
 
 function buildCandidateRelays(params: ConnectParams): RelayEndpointRef[] {
   const seen = new Set<string>();
-  const out: RelayEndpointRef[] = [];
+  const all: RelayEndpointRef[] = [];
   const push = (ep?: RelayEndpointRef | null) => {
     if (!ep) return;
     const url = (ep.url || '').trim();
@@ -78,7 +80,7 @@ function buildCandidateRelays(params: ConnectParams): RelayEndpointRef[] {
     const key = normalizeRelayKey(url);
     if (!key || seen.has(key)) return;
     seen.add(key);
-    out.push({ url, secret: ep.secret || '', name: ep.name });
+    all.push({ url, secret: ep.secret || '', name: ep.name });
   };
   for (const ep of params.device.relay_endpoints || []) push(ep);
   for (const ep of params.relays || []) push(ep);
@@ -87,7 +89,24 @@ function buildCandidateRelays(params: ConnectParams): RelayEndpointRef[] {
       push({ url: part.trim(), secret: params.relaySecret || '' });
     }
   }
-  return out;
+
+  const prefKey = params.preferredRelayUrl ? normalizeRelayKey(params.preferredRelayUrl) : '';
+  if (prefKey) {
+    const idx = all.findIndex((ep) => normalizeRelayKey(ep.url) === prefKey);
+    const chosen: RelayEndpointRef =
+      idx >= 0
+        ? all[idx]
+        : {
+            url: params.preferredRelayUrl!.trim(),
+            secret: params.relaySecret || '',
+            name: params.preferredRelayName,
+          };
+    if (params.routeMode === 'relay') {
+      return [chosen];
+    }
+    return [chosen, ...all.filter((_, i) => i !== idx)];
+  }
+  return all;
 }
 
 interface ClientTransport {
@@ -594,17 +613,26 @@ export class TimControlSession {
   public async connect(): Promise<void> {
     this.closedByUser = false;
     this.clearTimers();
-    this.cb.onStatus?.('connecting', '正在竞速探测最佳线路（LAN → IPv6 → P2P → 中继）...');
+    const initMsg =
+      this.params.routeMode === 'relay' && this.params.preferredRelayName
+        ? `正在通过指定中转 VPS（${this.params.preferredRelayName}）连接...`
+        : this.params.routeMode === 'relay'
+        ? '正在通过中转 VPS 连接...'
+        : this.params.routeMode === 'lan'
+        ? '正在通过局域网直连（LAN）连接...'
+        : '正在竞速探测最佳线路（LAN → IPv6 → P2P → 中继）...';
+    this.cb.onStatus?.('connecting', initMsg);
 
     try {
-      const { transport, kind } = await this.dialBestTransport();
+      const { transport, kind, relayName } = await this.dialBestTransport();
       if (this.closedByUser) {
         transport.close();
         return;
       }
       this.transportObj = transport;
       this.transportKind = kind;
-      this.cb.onStatus?.('authenticating', `${this.kindLabel(kind)}已连通，正在进行端到端加密握手...`, kind);
+      const connLabel = kind === 'Relay' && relayName ? `${this.kindLabel(kind)} (${relayName})` : this.kindLabel(kind);
+      this.cb.onStatus?.('authenticating', `${connLabel}已连通，正在进行端到端加密握手...`, kind, relayName);
 
       const { cipher, earlyPackets } = await this.performHandshake(transport);
       if (this.closedByUser) {
@@ -614,7 +642,7 @@ export class TimControlSession {
       this.cipher = cipher;
       this.reconnectAttempts = 0;
       this.attachRuntimeHandlers(transport, earlyPackets);
-      this.cb.onStatus?.('connected', `${this.kindLabel(kind)} (E2EE)`, kind);
+      this.cb.onStatus?.('connected', `${connLabel} (E2EE)`, kind, relayName);
       this.startPingLoop();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -691,7 +719,7 @@ export class TimControlSession {
   //   2. Public IPv6 Direct (10~30ms, skips overseas VPS when traveling!)
   //   3. WebRTC P2P NAT Traversal Direct (15~40ms across IPv4 NAT!)
   //   4. Overseas VPS Encrypted Relay Fallback (100% reliable anywhere!)
-  private async dialBestTransport(): Promise<{ transport: ClientTransport; kind: TransportKind }> {
+  private async dialBestTransport(): Promise<{ transport: ClientTransport; kind: TransportKind; relayName?: string }> {
     const { device, routeMode } = this.params;
     const port = device.lan_port === 0 ? 0 : device.lan_port || 17890;
     const lanIPs = port > 0 ? (device.lan_ips || []).filter(Boolean) : [];
@@ -798,7 +826,7 @@ export class TimControlSession {
           `${wsBase}/ws/tunnel?sid=${encodeURIComponent(session_id)}&role=client`,
           10000
         );
-        return { transport: new WSClientTransport(ws), kind: 'Relay' };
+        return { transport: new WSClientTransport(ws), kind: 'Relay', relayName: label };
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);
         relayErrors.push(candidateRelays.length > 1 ? `${label}: ${reason}` : `VPS 中继${reason}`);

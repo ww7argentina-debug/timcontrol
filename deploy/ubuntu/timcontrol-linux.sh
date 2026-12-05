@@ -34,6 +34,7 @@ REPO="${TIMCONTROL_GITHUB_REPO:-$DEFAULT_REPO}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 RELAY_URL=""
 ADD_RELAY_URL=""
+EXTRA_RELAYS=()
 RELAY_SECRET=""
 ACCESS_SECRET=""
 DOMAIN=""
@@ -71,6 +72,7 @@ while [[ $# -gt 0 ]]; do
     --token) TOKEN="$2"; shift 2 ;;
     --relay) RELAY_URL="$2"; shift 2 ;;
     --add-relay) ADD_RELAY_URL="$2"; shift 2 ;;
+    --extra-relay) EXTRA_RELAYS+=("$2"); shift 2 ;;
     --relay-secret|--secret) RELAY_SECRET="$2"; shift 2 ;;
     --access-secret) ACCESS_SECRET="$2"; shift 2 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
@@ -758,6 +760,20 @@ do_install_agent() {
   [[ -n "$ACCESS_SECRET" ]] && args+=(--access-secret "$ACCESS_SECRET")
   [[ -n "$TOKEN" ]] && args+=(--github-token "$TOKEN")
   "$AGENT_BIN" "${args[@]}" >/dev/null
+
+  if [[ ${#EXTRA_RELAYS[@]} -gt 0 ]]; then
+    local er er_url er_sec
+    for er in "${EXTRA_RELAYS[@]}"; do
+      er_url="${er%%|*}"
+      er_sec="${er#*|}"
+      [[ "$er_url" == "$er" ]] && er_sec=""
+      if [[ -n "$er_url" ]]; then
+        local eargs=(--config "${CONFIG_DIR}/agent.json" --add-relay "$er_url" --save --print-config)
+        [[ -n "$er_sec" ]] && eargs+=(--relay-secret "$er_sec")
+        "$AGENT_BIN" "${eargs[@]}" >/dev/null
+      fi
+    done
+  fi
 
   echo "[Agent 5/6] 注册并启动开机自启 root systemd 服务..."
   cat >/etc/systemd/system/timcontrol-agent.service <<EOF

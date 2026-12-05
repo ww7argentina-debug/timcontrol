@@ -50,6 +50,8 @@ export interface OpenTab {
   device: DeviceInfo;
   accessSecret: string;
   routeMode: RouteMode;
+  preferredRelayUrl?: string;
+  preferredRelayName?: string;
   activeView: 'desktop' | 'terminal' | 'files';
 }
 

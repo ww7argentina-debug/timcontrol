@@ -89,6 +89,8 @@ export const App: React.FC = () => {
   const [pendingConnect, setPendingConnect] = useState<{
     device: DeviceInfo;
     routeMode: RouteMode;
+    preferredRelayUrl?: string;
+    preferredRelayName?: string;
     editOnly?: boolean;
   } | null>(null);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
@@ -98,6 +100,16 @@ export const App: React.FC = () => {
   const [appVersion, setAppVersion] = useState<string>('');
   const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>('');
   const [liveAgentVersions, setLiveAgentVersions] = useState<Record<string, string>>({});
+  const sessionRegistryRef = useRef<
+    Map<
+      string,
+      {
+        deviceId: string;
+        rotateFn: (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
+        syncRelaysFn?: (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>;
+      }
+    >
+  >(new Map());
   const remoteRotateMapRef = useRef<
     Map<string, (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>>
   >(new Map());
@@ -147,19 +159,37 @@ export const App: React.FC = () => {
       rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null,
       syncRelaysFn?:
         | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
-        | null
+        | null,
+      tabId?: string
     ) => {
+      const key = tabId || deviceId;
       if (connected && rotateFn) {
-        remoteRotateMapRef.current.set(deviceId, rotateFn);
+        sessionRegistryRef.current.set(key, {
+          deviceId,
+          rotateFn,
+          syncRelaysFn: syncRelaysFn || undefined,
+        });
       } else {
-        remoteRotateMapRef.current.delete(deviceId);
+        sessionRegistryRef.current.delete(key);
       }
-      if (connected && syncRelaysFn) {
-        remoteSyncRelaysMapRef.current.set(deviceId, syncRelaysFn);
-      } else {
-        remoteSyncRelaysMapRef.current.delete(deviceId);
+
+      const nextRotate = new Map<
+        string,
+        (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>
+      >();
+      const nextSync = new Map<
+        string,
+        (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>
+      >();
+      for (const entry of sessionRegistryRef.current.values()) {
+        nextRotate.set(entry.deviceId, entry.rotateFn);
+        if (entry.syncRelaysFn) {
+          nextSync.set(entry.deviceId, entry.syncRelaysFn);
+        }
       }
-      setConnectedDeviceIds(Array.from(remoteRotateMapRef.current.keys()));
+      remoteRotateMapRef.current = nextRotate;
+      remoteSyncRelaysMapRef.current = nextSync;
+      setConnectedDeviceIds(Array.from(nextRotate.keys()));
     },
     []
   );
@@ -328,8 +358,19 @@ export const App: React.FC = () => {
     return out;
   }, [allDevices]);
 
-  const openDeviceTab = (device: DeviceInfo, routeMode: RouteMode, secret: string) => {
-    const existing = tabs.find((t) => t.device.id === device.id && t.routeMode === routeMode);
+  const openDeviceTab = (
+    device: DeviceInfo,
+    routeMode: RouteMode,
+    secret: string,
+    preferredRelay?: { url: string; name?: string }
+  ) => {
+    const relayUrlKey = preferredRelay?.url || '';
+    const existing = tabs.find(
+      (t) =>
+        t.device.id === device.id &&
+        t.routeMode === routeMode &&
+        (t.preferredRelayUrl || '') === relayUrlKey
+    );
     if (existing) {
       setActiveTabId(existing.tabId);
       return;
@@ -346,14 +387,26 @@ export const App: React.FC = () => {
       device,
       accessSecret: secret,
       routeMode,
+      preferredRelayUrl: preferredRelay?.url,
+      preferredRelayName: preferredRelay?.name,
       activeView: isHeadlessDevice ? 'terminal' : 'desktop',
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.tabId);
   };
 
-  const handleConnect = (device: DeviceInfo, routeMode: RouteMode) => {
-    const existing = tabs.find((t) => t.device.id === device.id && t.routeMode === routeMode);
+  const handleConnect = (
+    device: DeviceInfo,
+    routeMode: RouteMode,
+    preferredRelay?: { url: string; name?: string }
+  ) => {
+    const relayUrlKey = preferredRelay?.url || '';
+    const existing = tabs.find(
+      (t) =>
+        t.device.id === device.id &&
+        t.routeMode === routeMode &&
+        (t.preferredRelayUrl || '') === relayUrlKey
+    );
     if (existing) {
       setActiveTabId(existing.tabId);
       return;
@@ -362,10 +415,15 @@ export const App: React.FC = () => {
     if (!perDeviceSecret) {
       // Never silently guess the global default secret on a newly discovered host:
       // always prompt the user explicitly (with a 1-click option to fill the default secret if desired).
-      setPendingConnect({ device, routeMode });
+      setPendingConnect({
+        device,
+        routeMode,
+        preferredRelayUrl: preferredRelay?.url,
+        preferredRelayName: preferredRelay?.name,
+      });
       return;
     }
-    openDeviceTab(device, routeMode, perDeviceSecret);
+    openDeviceTab(device, routeMode, perDeviceSecret, preferredRelay);
   };
 
   const connectedDeviceSummaries = useMemo(
@@ -375,6 +433,20 @@ export const App: React.FC = () => {
         return { id, name: found?.name || id };
       }),
     [connectedDeviceIds, allDevices, tabs]
+  );
+
+  const hostRelayStatuses = useMemo(
+    () =>
+      allDevices
+        .filter((d) => d.source !== 'manual')
+        .map((d) => ({
+          id: d.id,
+          name: d.name,
+          connected: connectedDeviceIds.includes(d.id),
+          mountedCount: (d.relay_endpoints || []).length,
+          mountedNames: (d.relay_endpoints || []).map((r) => r.name || r.url),
+        })),
+    [allDevices, connectedDeviceIds]
   );
 
   const handleSyncRelaysToHosts = useCallback(
@@ -484,6 +556,7 @@ export const App: React.FC = () => {
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
         connectedDeviceIds={connectedDeviceIds}
         hasRelay={enabledRelays.length > 0}
+        enabledRelays={enabledRelays}
         relayConnected={relayConnected}
         relayStatusText={relayStatusText}
         relayStatusTooltip={relayStatusTooltip}
@@ -514,27 +587,42 @@ export const App: React.FC = () => {
                 <PanelLeftOpen size={14} />
               </button>
             )}
-            {tabs.map((t) => (
-              <div
-                key={t.tabId}
-                className={`tab-item ${t.tabId === activeTabId ? 'active' : ''}`}
-                onClick={() => setActiveTabId(t.tabId)}
-              >
-                <Monitor size={13} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {t.device.name}
-                </span>
-                <span
-                  className="tab-close"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeTab(t.tabId);
-                  }}
+            {tabs.map((t) => {
+              const tabLabel =
+                t.routeMode === 'relay' && t.preferredRelayName
+                  ? `${t.device.name} · ${t.preferredRelayName}`
+                  : t.routeMode === 'lan'
+                  ? `${t.device.name} · LAN`
+                  : t.device.name;
+              const tabTitle =
+                t.routeMode === 'relay' && t.preferredRelayName
+                  ? `${t.device.name}（指定通过中转 VPS：${t.preferredRelayName}）`
+                  : t.routeMode === 'lan'
+                  ? `${t.device.name}（仅局域网直连）`
+                  : t.device.name;
+              return (
+                <div
+                  key={t.tabId}
+                  className={`tab-item ${t.tabId === activeTabId ? 'active' : ''}`}
+                  title={tabTitle}
+                  onClick={() => setActiveTabId(t.tabId)}
                 >
-                  <X size={12} />
-                </span>
-              </div>
-            ))}
+                  {t.routeMode === 'relay' ? <Globe size={13} /> : <Monitor size={13} />}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {tabLabel}
+                  </span>
+                  <span
+                    className="tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeTab(t.tabId);
+                    }}
+                  >
+                    <X size={12} />
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -632,6 +720,7 @@ export const App: React.FC = () => {
           initialTab={settingsModalTab}
           relayStatusById={relayStatusById}
           connectedHosts={connectedDeviceSummaries}
+          hostRelayStatuses={hostRelayStatuses}
           onSyncRelaysToHosts={handleSyncRelaysToHosts}
           onSave={saveSettings}
           onClose={() => setSettingsModalTab(null)}
@@ -672,7 +761,14 @@ export const App: React.FC = () => {
                 saveDeviceSecret(devId, sec);
               }
               if (!pendingConnect.editOnly && sec) {
-                openDeviceTab(pendingConnect.device, pendingConnect.routeMode, sec);
+                openDeviceTab(
+                  pendingConnect.device,
+                  pendingConnect.routeMode,
+                  sec,
+                  pendingConnect.preferredRelayUrl
+                    ? { url: pendingConnect.preferredRelayUrl, name: pendingConnect.preferredRelayName }
+                    : undefined
+                );
               }
               setPendingConnect(null);
             }}

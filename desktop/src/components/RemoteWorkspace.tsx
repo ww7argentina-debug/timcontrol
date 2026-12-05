@@ -69,7 +69,8 @@ interface RemoteWorkspaceProps {
     rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null,
     syncRelaysFn?:
       | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
-      | null
+      | null,
+    tabId?: string
   ) => void;
 }
 
@@ -138,6 +139,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [status, setStatus] = useState<SessionStatus>('connecting');
   const [statusDetail, setStatusDetail] = useState('正在初始化连接...');
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
+  const [activeRelayName, setActiveRelayName] = useState<string>('');
   const [latency, setLatency] = useState<number | null>(null);
   const [rawLatency, setRawLatency] = useState<number | null>(null);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
@@ -382,10 +384,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         relayUrl: settings.relayUrl,
         relaySecret: settings.relaySecret,
         relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+        preferredRelayUrl: tab.preferredRelayUrl,
+        preferredRelayName: tab.preferredRelayName,
         routeMode: tab.routeMode,
       },
       {
-        onStatus: (st, detail, tr) => {
+        onStatus: (st, detail, tr, relayName) => {
           setStatus(st);
           if (detail) setStatusDetail(detail);
           if (st !== 'connected') {
@@ -393,6 +397,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           }
           if (tr) {
             setTransport(tr);
+            setActiveRelayName(tr === 'Relay' ? relayName || tab.preferredRelayName || '' : '');
             // Respect the user's manual quality choice (e.g. Native 4K) — never overwrite it on reconnect/maximize!
             if (st === 'connected' && !userPickedPresetRef.current) {
               setPreset(tr === 'Relay' ? 'travel' : 'lan-fast');
@@ -578,7 +583,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       sess.disconnect();
       sessionRef.current = null;
     };
-  }, [tab.tabId, tab.routeMode, enabledRelaysKey, paintFrame]);
+  }, [tab.tabId, tab.routeMode, tab.preferredRelayUrl, enabledRelaysKey, paintFrame]);
 
   // Keep session access secret in sync without tearing down an active live session (e.g. after remote rotate_secret!)
   useEffect(() => {
@@ -642,15 +647,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   useEffect(() => {
     const devId = deviceRef.current.id;
+    const tId = tab.tabId;
     if (status === 'connected') {
-      onConnectionChange?.(devId, true, rotateRemoteSecret, syncRemoteRelays);
+      onConnectionChange?.(devId, true, rotateRemoteSecret, syncRemoteRelays, tId);
     } else {
-      onConnectionChange?.(devId, false, null, null);
+      onConnectionChange?.(devId, false, null, null, tId);
     }
     return () => {
-      onConnectionChange?.(devId, false, null, null);
+      onConnectionChange?.(devId, false, null, null, tId);
     };
-  }, [status, onConnectionChange, rotateRemoteSecret, syncRemoteRelays]);
+  }, [status, tab.tabId, onConnectionChange, rotateRemoteSecret, syncRemoteRelays]);
 
   useEffect(() => {
     setKeymapMode(settings.macKeymapMode);
@@ -1529,7 +1535,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               className={`badge badge-btn badge-net-pill ${tab.activeView === 'desktop' ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
               disabled={status !== 'connected' || probingPing}
               onClick={() => void handlePingNow()}
-              title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : '海外 VPS 加密中继'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+              title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中继'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
             >
               {probingPing ? (
                 <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />
@@ -1553,6 +1559,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 </>
               )}
             </button>
+          )}
+
+          {transport === 'Relay' && activeRelayName && (
+            <span
+              className="badge badge-blue relay-node-badge"
+              title={`当前正通过中转 VPS「${activeRelayName}」传输`}
+            >
+              {activeRelayName}
+            </span>
           )}
 
           {hostInfo && (
