@@ -1,0 +1,100 @@
+package encoder
+
+import (
+	"bytes"
+	"testing"
+)
+
+func nalUnit(hdr byte, payload ...byte) []byte {
+	b := []byte{0, 0, 0, 1, hdr}
+	return append(b, payload...)
+}
+
+func TestAnnexBAssemblerMergesMultiSliceFrames(t *testing.T) {
+	// Simulate libx264 -tune zerolatency (4 sliced-threads per picture) with AUDs:
+	// Frame 1 (IDR keyframe): AUD + SPS + PPS + 4 IDR slices (only slice 1 has first_mb_in_slice==0 -> MSB 1)
+	// Frame 2 (P delta):      AUD + 4 P slices (only slice 1 has first_mb_in_slice==0 -> MSB 1)
+	// Frame 3 (P delta no AUD): 2 P slices delimited strictly by first_mb_in_slice==0
+	var stream []byte
+	// Frame 1
+	stream = append(stream, nalUnit(0x09, 0x10)...)             // AUD
+	stream = append(stream, nalUnit(0x67, 0x42, 0xC0, 0x28)...) // SPS
+	stream = append(stream, nalUnit(0x68, 0xCE, 0x3C, 0x80)...) // PPS
+	stream = append(stream, nalUnit(0x65, 0x88, 0x11)...)       // IDR slice 1 (first_mb=0 -> 0x88 has MSB 1)
+	stream = append(stream, nalUnit(0x65, 0x22, 0x12)...)       // IDR slice 2 (first_mb>0 -> 0x22 has MSB 0)
+	stream = append(stream, nalUnit(0x65, 0x13, 0x13)...)       // IDR slice 3
+	stream = append(stream, nalUnit(0x65, 0x04, 0x14)...)       // IDR slice 4
+	// Frame 2
+	stream = append(stream, nalUnit(0x09, 0x30)...)       // AUD
+	stream = append(stream, nalUnit(0x41, 0x9A, 0x21)...) // P slice 1 (first_mb=0 -> MSB 1)
+	stream = append(stream, nalUnit(0x41, 0x31, 0x22)...) // P slice 2 (first_mb>0 -> MSB 0)
+	stream = append(stream, nalUnit(0x41, 0x21, 0x23)...) // P slice 3
+	stream = append(stream, nalUnit(0x41, 0x11, 0x24)...) // P slice 4
+	// Frame 3 (no AUD — must split via first_mb_in_slice==0)
+	stream = append(stream, nalUnit(0x41, 0x9E, 0x31)...) // P slice 1 (first_mb=0 -> MSB 1)
+	stream = append(stream, nalUnit(0x41, 0x40, 0x32)...) // P slice 2 (first_mb>0 -> MSB 0)
+
+	var asm annexBAssembler
+	var units []H264Unit
+	emit := func(data []byte, key bool) {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		units = append(units, H264Unit{Data: cp, Keyframe: key})
+	}
+
+	// Feed in tiny 7-byte chunks to verify arbitrary TCP/pipe boundary handling
+	for off := 0; off < len(stream); off += 7 {
+		end := off + 7
+		if end > len(stream) {
+			end = len(stream)
+		}
+		asm.feed(stream[off:end], emit)
+	}
+	asm.flushEOF(emit)
+
+	if len(units) != 3 {
+		t.Fatalf("expected 3 complete Access Units, got %d", len(units))
+	}
+	if !units[0].Keyframe {
+		t.Fatalf("unit 0 should be keyframe")
+	}
+	if units[1].Keyframe || units[2].Keyframe {
+		t.Fatalf("units 1 and 2 should be delta frames")
+	}
+	// Unit 0 must contain SPS, PPS, and ALL 4 IDR slices (and no AUD)
+	for _, want := range [][]byte{
+		{0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x28},
+		{0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80},
+		{0, 0, 0, 1, 0x65, 0x88, 0x11},
+		{0, 0, 0, 1, 0x65, 0x22, 0x12},
+		{0, 0, 0, 1, 0x65, 0x13, 0x13},
+		{0, 0, 0, 1, 0x65, 0x04, 0x14},
+	} {
+		if !bytes.Contains(units[0].Data, want) {
+			t.Fatalf("unit 0 missing expected NAL %x", want)
+		}
+	}
+	if bytes.Contains(units[0].Data, []byte{0, 0, 0, 1, 0x09}) {
+		t.Fatalf("unit 0 should have AUD stripped cleanly")
+	}
+	// Unit 1 must contain ALL 4 P slices
+	for _, want := range [][]byte{
+		{0, 0, 0, 1, 0x41, 0x9A, 0x21},
+		{0, 0, 0, 1, 0x41, 0x31, 0x22},
+		{0, 0, 0, 1, 0x41, 0x21, 0x23},
+		{0, 0, 0, 1, 0x41, 0x11, 0x24},
+	} {
+		if !bytes.Contains(units[1].Data, want) {
+			t.Fatalf("unit 1 missing expected NAL %x", want)
+		}
+	}
+	// Unit 2 must contain BOTH P slices
+	for _, want := range [][]byte{
+		{0, 0, 0, 1, 0x41, 0x9E, 0x31},
+		{0, 0, 0, 1, 0x41, 0x40, 0x32},
+	} {
+		if !bytes.Contains(units[2].Data, want) {
+			t.Fatalf("unit 2 missing expected NAL %x", want)
+		}
+	}
+}

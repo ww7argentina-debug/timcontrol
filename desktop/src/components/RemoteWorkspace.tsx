@@ -300,21 +300,35 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const paintH264Frame = useCallback((pkt: H264FramePacket) => {
     if (!h264DecoderRef.current) {
-      h264DecoderRef.current = new WebCodecsH264Decoder((videoFrame) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const w = videoFrame.displayWidth || pkt.width;
-        const h = videoFrame.displayHeight || pkt.height;
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
+      h264DecoderRef.current = new WebCodecsH264Decoder(
+        (videoFrame) => {
+          const canvas = canvasRef.current;
+          if (!canvas) return;
+          const w = videoFrame.displayWidth || pkt.width;
+          const h = videoFrame.displayHeight || pkt.height;
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(videoFrame, 0, 0, w, h);
+          }
+          frameCounterRef.current += 1;
+        },
+        () => {
+          // Auto-fallback to incremental JPEG if hardware/software H.264 decoder encounters persistent errors
+          setPreferH264(false);
+          h264DecoderRef.current?.reset();
+          if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
+          setDropToast({
+            kind: 'done',
+            title: 'H.264 解码异常，已自动切换为 JPEG 增量流',
+            detail: '可随时点击工具栏编码按钮重新切换',
+          });
+          dropToastTimerRef.current = window.setTimeout(() => setDropToast(null), 3600);
         }
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(videoFrame, 0, 0, w, h);
-        }
-        frameCounterRef.current += 1;
-      });
+      );
     }
     h264DecoderRef.current.decode(pkt.width, pkt.height, pkt.keyframe, pkt.data);
   }, []);

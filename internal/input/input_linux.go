@@ -80,9 +80,7 @@ type linuxInjector struct {
 	uinputPtr     *os.File // Separate pure absolute pointer/tablet device for libinput compatibility
 	uinputKbd     *os.File // Separate pure keyboard device for libinput compatibility
 	pressed       map[uint16]bool
-	loggedErrCnt  int
-	loggedMoveCnt int
-	loggedActCnt  int
+	loggedErrCnt int
 }
 
 // NewInjector initializes a hybrid Linux injector:
@@ -458,51 +456,30 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 	absPosX := int32(math.Round(absNX * 65535))
 	absPosY := int32(math.Round(absNY * 65535))
 
-	xtestOK := false
 	switch ev.Kind {
 	case "mouse_move":
-		if useXTest && l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) {
-			xtestOK = true
-		} else {
+		if !(useXTest && l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py)) {
 			l.ensureUInputLocked()
 			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
 			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
 			syncUInput(l.uinputPtr)
 		}
-		if l.loggedMoveCnt < 3 {
-			l.loggedMoveCnt++
-			ptrInfo := ""
-			if l.conn != nil {
-				if qp, err := xproto.QueryPointer(l.conn, l.root).Reply(); err == nil && qp != nil {
-					ptrInfo = " x11_ptr=(" + strconv.Itoa(int(qp.RootX)) + "," + strconv.Itoa(int(qp.RootY)) + ")"
-				}
-			}
-			log.Printf("[input:linux] rx mouse_move px=(%d,%d) useXTest=%v ok=%v%s", px, py, useXTest, xtestOK, ptrInfo)
-		}
 
 	case "mouse_down":
-		if useXTest &&
+		if !(useXTest &&
 			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
-			l.sendXTestChecked(xproto.ButtonPress, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0) {
-			xtestOK = true
-		} else {
+			l.sendXTestChecked(xproto.ButtonPress, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0)) {
 			l.ensureUInputLocked()
 			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
 			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
 			writeUInputEvent(l.uinputPtr, evKey, evdevMouseButton(ev.Button), 1)
 			syncUInput(l.uinputPtr)
 		}
-		if l.loggedActCnt < 10 {
-			l.loggedActCnt++
-			log.Printf("[input:linux] rx mouse_down btn=%d px=(%d,%d) useXTest=%v ok=%v", ev.Button, px, py, useXTest, xtestOK)
-		}
 
 	case "mouse_up":
-		if useXTest &&
+		if !(useXTest &&
 			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
-			l.sendXTestChecked(xproto.ButtonRelease, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0) {
-			xtestOK = true
-		} else {
+			l.sendXTestChecked(xproto.ButtonRelease, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0)) {
 			l.ensureUInputLocked()
 			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
 			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
@@ -546,18 +523,12 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 
 	case "key_down":
 		if kc, ok := domCodeToEvdev[ev.Code]; ok {
-			if useXTest && l.sendXTestChecked(xproto.KeyPress, byte(kc+8), xproto.WindowNone, 0, 0) {
-				xtestOK = true
-			} else {
+			if !(useXTest && l.sendXTestChecked(xproto.KeyPress, byte(kc+8), xproto.WindowNone, 0, 0)) {
 				l.ensureUInputLocked()
 				writeUInputEvent(l.uinputKbd, evKey, kc, 1)
 				syncUInput(l.uinputKbd)
 			}
 			l.pressed[kc] = true
-			if l.loggedActCnt < 10 {
-				l.loggedActCnt++
-				log.Printf("[input:linux] rx key_down code=%q x11kc=%d useXTest=%v ok=%v", ev.Code, kc+8, useXTest, xtestOK)
-			}
 		}
 
 	case "key_up":

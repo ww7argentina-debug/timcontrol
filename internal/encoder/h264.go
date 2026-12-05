@@ -122,11 +122,13 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 
 	switch enc {
 	case "libx264":
+		// Keep -tune zerolatency for zero frame-reordering delay, enable aud=1 for crisp AU boundaries,
+		// and rely on our Annex-B Access Unit assembler to merge all slices of each picture cleanly.
 		args = append(args,
 			"-preset", "ultrafast",
 			"-tune", "zerolatency",
 			"-profile:v", "baseline",
-			"-x264-params", "repeat-headers=1:annexb=1:bframes=0",
+			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0",
 		)
 	case "h264_nvenc":
 		args = append(args, "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-repeat-headers", "1")
@@ -134,7 +136,7 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		args = append(args, "-rate_control", "cbr", "-scenario", "display_remoting")
 	}
 
-	args = append(args, "-f", "h264", "pipe:1")
+	args = append(args, "-flush_packets", "1", "-f", "h264", "pipe:1")
 
 	cmd := exec.Command(cachedFFmpeg, args...)
 	stdin, err := cmd.StdinPipe()
@@ -209,14 +211,98 @@ func (s *H264Stream) Close() error {
 	return nil
 }
 
-// readLoop reads raw Annex-B H.264 stream from ffmpeg stdout and groups NALUs into Access Units.
-// Every SPS(7)+PPS(8)+IDR(5) is emitted as one Keyframe AU; every non-IDR slice(1) as a Delta AU.
+// annexBAssembler merges H.264 Annex-B NAL units into complete single-picture Access Units.
+// Critically, multi-core encoders such as `libx264 -tune zerolatency` (sliced-threads) split each
+// IDR/P frame into N slice NALUs; Apple VideoToolbox / WebCodecs requires ALL slices of a picture
+// inside ONE EncodedVideoChunk. We delimit Access Units per ITU-T H.264 §7.4.1.2.4 using AUD (9),
+// parameter sets (SPS/PPS/SEI), and VCL `first_mb_in_slice == 0` (MSB of slice payload byte == 1).
+type annexBAssembler struct {
+	acc       []byte
+	curAU     []byte
+	curHasVCL bool
+	curIsKey  bool
+}
+
+func (a *annexBAssembler) feed(chunk []byte, emit func(data []byte, keyframe bool)) {
+	if len(chunk) > 0 {
+		a.acc = append(a.acc, chunk...)
+	}
+	for {
+		start, scLen := findStartCode(a.acc, 0)
+		if start < 0 {
+			return
+		}
+		next, _ := findStartCode(a.acc, start+scLen)
+		if next < 0 {
+			// Preserve from start code onward so we don't keep garbage prefix bytes
+			if start > 0 {
+				a.acc = append(a.acc[:0], a.acc[start:]...)
+			}
+			return
+		}
+		nal := a.acc[start:next]
+		a.pushNAL(nal, scLen, emit)
+		// Advance acc in-place to avoid unbounded slice growth
+		rem := len(a.acc) - next
+		copy(a.acc[:rem], a.acc[next:])
+		a.acc = a.acc[:rem]
+	}
+}
+
+func (a *annexBAssembler) flushEOF(emit func(data []byte, keyframe bool)) {
+	if start, scLen := findStartCode(a.acc, 0); start >= 0 && start+scLen < len(a.acc) {
+		a.pushNAL(a.acc[start:], scLen, emit)
+	}
+	a.acc = nil
+	a.flushCur(emit)
+}
+
+func (a *annexBAssembler) flushCur(emit func(data []byte, keyframe bool)) {
+	if a.curHasVCL && len(a.curAU) > 0 {
+		emit(a.curAU, a.curIsKey)
+	}
+	a.curAU = a.curAU[:0]
+	a.curHasVCL = false
+	a.curIsKey = false
+}
+
+func (a *annexBAssembler) pushNAL(nal []byte, scLen int, emit func(data []byte, keyframe bool)) {
+	if len(nal) <= scLen {
+		return
+	}
+	nalType := nal[scLen] & 0x1F
+	switch nalType {
+	case 9: // Access Unit Delimiter — marks exact start of a new frame
+		if a.curHasVCL {
+			a.flushCur(emit)
+		}
+		// Strip AUD bytes: WebCodecs/VideoToolbox prefers AU starting cleanly with SPS/PPS/Slice
+	case 7, 8, 6: // SPS, PPS, SEI — precede VCL slices of the upcoming frame
+		if a.curHasVCL {
+			a.flushCur(emit)
+		}
+		a.curAU = append(a.curAU, nal...)
+	case 5, 1: // IDR (5) or Non-IDR (1) VCL slice
+		// In H.264 slice_header(), first_mb_in_slice is ue(v). Value 0 encodes as leading bit '1' (0x80).
+		isFirstSlice := len(nal) > scLen+1 && (nal[scLen+1]&0x80) != 0
+		if a.curHasVCL && isFirstSlice {
+			a.flushCur(emit)
+		}
+		a.curAU = append(a.curAU, nal...)
+		a.curHasVCL = true
+		if nalType == 5 {
+			a.curIsKey = true
+		}
+	}
+}
+
+// readLoop reads raw Annex-B H.264 stream from ffmpeg stdout and groups all NALUs of each picture
+// into complete Access Units before emitting to WebCodecs clients.
 func (s *H264Stream) readLoop() {
 	defer close(s.outCh)
 	reader := bufio.NewReaderSize(s.stdout, 256*1024)
 	tmp := make([]byte, 64*1024)
-	var acc []byte
-	var pendingPrefix []byte // holds SPS/PPS until IDR arrives
+	var asm annexBAssembler
 
 	emit := func(data []byte, key bool) {
 		if len(data) == 0 {
@@ -233,38 +319,10 @@ func (s *H264Stream) readLoop() {
 	for {
 		n, err := reader.Read(tmp)
 		if n > 0 {
-			acc = append(acc, tmp[:n]...)
-			// Extract complete NAL units delimited by Annex-B start codes
-			for {
-				start, scLen := findStartCode(acc, 0)
-				if start < 0 {
-					break
-				}
-				next, _ := findStartCode(acc, start+scLen)
-				if next < 0 {
-					break
-				}
-				nal := acc[start:next]
-				acc = acc[next:]
-				if len(nal) <= scLen {
-					continue
-				}
-				nalType := nal[scLen] & 0x1F
-				switch nalType {
-				case 7, 8, 6, 9: // SPS, PPS, SEI, AUD — attach to upcoming slice
-					pendingPrefix = append(pendingPrefix, nal...)
-				case 5: // IDR Keyframe!
-					au := append(pendingPrefix, nal...)
-					pendingPrefix = nil
-					emit(au, true)
-				case 1: // Non-IDR Delta frame
-					au := append(pendingPrefix, nal...)
-					pendingPrefix = nil
-					emit(au, false)
-				}
-			}
+			asm.feed(tmp[:n], emit)
 		}
 		if err != nil {
+			asm.flushEOF(emit)
 			return
 		}
 	}
