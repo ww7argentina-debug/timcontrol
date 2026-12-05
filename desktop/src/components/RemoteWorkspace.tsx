@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
   ArrowUpCircle,
   Check,
@@ -40,10 +41,12 @@ import {
   FramePacket,
   H264FramePacket,
   HostInfo,
+  SysStats,
 } from '../lib/protocol';
 import { AppSettings, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
+import { ServerMonitor } from './ServerMonitor';
 import { SettingsTab } from './Modals';
 
 interface RemoteWorkspaceProps {
@@ -144,6 +147,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [activeRelayUrl, setActiveRelayUrl] = useState<string>('');
   const [latency, setLatency] = useState<number | null>(null);
   const [rawLatency, setRawLatency] = useState<number | null>(null);
+  const [latencyHistory, setLatencyHistory] = useState<number[]>([]);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [displayIdx, setDisplayIdx] = useState(0);
   const [preset, setPreset] = useState<QualityPreset>('lan-4k');
@@ -182,7 +186,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const dropAbortRef = useRef(false);
 
   const fullscreen = isWindowFullscreen || domFullscreen;
-  const isFloatingFs = fullscreen && tab.activeView === 'desktop';
+  const effectiveDisplays = hostInfo?.displays || tab.device.displays;
+  const isHeadlessHost =
+    (hostInfo?.desktop_status || '').toLowerCase().startsWith('headless') ||
+    ((hostInfo?.os || tab.device.os) === 'linux' &&
+      Array.isArray(effectiveDisplays) &&
+      effectiveDisplays.length === 1 &&
+      (effectiveDisplays[0]?.name || '').toLowerCase() === 'headless');
+  const isFloatingFs = !isHeadlessHost && fullscreen && tab.activeView === 'desktop';
   const userPickedPresetRef = useRef(false);
   const autoSwitchedTerminalRef = useRef(false);
   const activeViewRef = useRef(tab.activeView);
@@ -381,6 +392,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   useEffect(() => {
     setLatency(null);
     setRawLatency(null);
+    setLatencyHistory([]);
     const sess = new TimControlSession(
       {
         device: deviceRef.current,
@@ -415,19 +427,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (gotVer) {
             hostVersionRef.current = gotVer;
             onAgentVersionChange?.(deviceRef.current.id, info.agent_version);
-          }
-          // Headless CLI-only Linux servers (e.g. 1C1G VPS) auto-switch to Terminal tab once upon connect!
-          const isHeadless =
-            (info.desktop_status || '').toLowerCase().startsWith('headless') ||
-            (info.os === 'linux' &&
-              Array.isArray(info.displays) &&
-              info.displays.length === 1 &&
-              (info.displays[0]?.name || '').toLowerCase() === 'headless');
-          if (isHeadless && !autoSwitchedTerminalRef.current) {
-            autoSwitchedTerminalRef.current = true;
-            if (activeViewRef.current === 'desktop') {
-              onChangeViewRef.current('terminal');
-            }
           }
           if (info.display_scale && info.display_scale > 0) {
             setWinScalePct(info.display_scale);
@@ -571,6 +570,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         onLatency: (ms, rawMs) => {
           setLatency(ms);
           if (rawMs !== undefined) setRawLatency(rawMs);
+          const sample = rawMs !== undefined ? rawMs : ms;
+          setLatencyHistory((prev) => {
+            const next = [...prev, sample];
+            return next.length > 45 ? next.slice(-45) : next;
+          });
         },
       }
     );
@@ -650,6 +654,39 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     []
   );
 
+  const fetchSysStats = useCallback((): Promise<{
+    ok: boolean;
+    stats?: SysStats;
+    error?: string;
+    unsupported?: boolean;
+  }> => {
+    const sess = sessionRef.current;
+    if (!sess) {
+      return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+    }
+    const reqId = `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingControlRef.current.delete(reqId);
+        resolve({ ok: false, error: '获取系统状态超时' });
+      }, 6000);
+      pendingControlRef.current.set(reqId, (resp) => {
+        clearTimeout(timer);
+        const rawErr = resp.error || '';
+        if (!resp.ok && rawErr.includes('unsupported control op')) {
+          resolve({ ok: false, unsupported: true, error: rawErr });
+          return;
+        }
+        resolve({
+          ok: Boolean(resp.ok && resp.sys_stats),
+          stats: resp.sys_stats,
+          error: rawErr || undefined,
+        });
+      });
+      sess.requestSysStats(reqId);
+    });
+  }, []);
+
   useEffect(() => {
     const devId = deviceRef.current.id;
     const tId = tab.tabId;
@@ -698,7 +735,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   useEffect(() => {
     if (status !== 'connected' || !sessionRef.current) return;
     const p = PRESETS[preset];
-    const shouldPause = !visible || tab.activeView !== 'desktop';
+    const shouldPause = isHeadlessHost || !visible || tab.activeView !== 'desktop';
     const canH264 = Boolean(hostInfo?.h264_available) && WebCodecsH264Decoder.isSupported();
     const dispW = hostInfo?.displays?.[displayIdx]?.width || 0;
     let effectiveScale = 1.0;
@@ -715,7 +752,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       prefer_h264: preferH264 && canH264,
       bitrate_kbps: p.bitrate_kbps,
     });
-  }, [status, visible, tab.activeView, preset, displayIdx, preferH264, hostInfo?.h264_available, hostInfo?.displays]);
+  }, [
+    status,
+    visible,
+    isHeadlessHost,
+    tab.activeView,
+    preset,
+    displayIdx,
+    preferH264,
+    hostInfo?.h264_available,
+    hostInfo?.displays,
+  ]);
 
   // Auto-sync Mac clipboard (screenshots + text) to Windows on focus and gentle 1s background poll
   useEffect(() => {
@@ -1525,11 +1572,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           <div className="seg-control">
             <button
               className={`seg-btn ${tab.activeView === 'desktop' ? 'active' : ''}`}
-              title="远程桌面"
+              title={isHeadlessHost ? '服务器实时系统概览与硬件监控' : '远程桌面'}
               onClick={() => onChangeView('desktop')}
             >
-              <Monitor size={12} />
-              桌面
+              {isHeadlessHost ? <Activity size={12} /> : <Monitor size={12} />}
+              {isHeadlessHost ? '概览' : '桌面'}
             </button>
             <button
               className={`seg-btn ${tab.activeView === 'terminal' ? 'active' : ''}`}
@@ -1549,37 +1596,40 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             </button>
           </div>
 
-          {transport && (
-            <button
-              type="button"
-              className={`badge badge-btn badge-net-pill ${tab.activeView === 'desktop' ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
-              disabled={status !== 'connected' || probingPing}
-              onClick={() => void handlePingNow()}
-              title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${tab.activeView === 'desktop' && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
-            >
-              {probingPing ? (
-                <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />
-              ) : transport === 'LAN' ? (
-                <Wifi size={11} style={{ flexShrink: 0 }} />
-              ) : (
-                <Globe size={11} style={{ flexShrink: 0 }} />
-              )}
-              <span className="net-pill-kind">{transportShort}</span>
-              {probingPing ? (
-                <span className="net-pill-probing">测速中...</span>
-              ) : (
-                <>
-                  <span className="net-pill-rtt">{latency !== null ? `${latency}ms` : '--ms'}</span>
-                  {tab.activeView === 'desktop' && (
-                    <>
-                      <span className="net-pill-sep">·</span>
-                      <span className="net-pill-fps">{status === 'connected' ? `${fpsCount}fps` : '--fps'}</span>
-                    </>
-                  )}
-                </>
-              )}
-            </button>
-          )}
+          {transport && (() => {
+            const showFpsInPill = !isHeadlessHost && tab.activeView === 'desktop';
+            return (
+              <button
+                type="button"
+                className={`badge badge-btn badge-net-pill ${showFpsInPill ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
+                disabled={status !== 'connected' || probingPing}
+                onClick={() => void handlePingNow()}
+                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+              >
+                {probingPing ? (
+                  <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />
+                ) : transport === 'LAN' ? (
+                  <Wifi size={11} style={{ flexShrink: 0 }} />
+                ) : (
+                  <Globe size={11} style={{ flexShrink: 0 }} />
+                )}
+                <span className="net-pill-kind">{transportShort}</span>
+                {probingPing ? (
+                  <span className="net-pill-probing">测速中...</span>
+                ) : (
+                  <>
+                    <span className="net-pill-rtt">{latency !== null ? `${latency}ms` : '--ms'}</span>
+                    {showFpsInPill && (
+                      <>
+                        <span className="net-pill-sep">·</span>
+                        <span className="net-pill-fps">{status === 'connected' ? `${fpsCount}fps` : '--fps'}</span>
+                      </>
+                    )}
+                  </>
+                )}
+              </button>
+            );
+          })()}
 
           {transport === 'Relay' && activeRelayName && (
             <span
@@ -1608,7 +1658,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         </div>
 
         <div className="toolbar-group no-drag">
-          {tab.activeView === 'desktop' && (
+          {!isHeadlessHost && tab.activeView === 'desktop' && (
             <>
               {hostInfo && hostInfo.displays.length > 1 && (
                 <select
@@ -1914,8 +1964,28 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Desktop View */}
+      {/* Desktop View (or Live Server Telemetry Dashboard for headless Linux VPS) */}
       <div className="workspace-content">
+      {isHeadlessHost ? (
+        <div
+          className="srv-monitor-shell"
+          style={{ display: tab.activeView === 'desktop' ? 'flex' : 'none' }}
+        >
+          <ServerMonitor
+            visible={visible && tab.activeView === 'desktop'}
+            connected={status === 'connected'}
+            deviceName={tab.device.name}
+            agentVersion={currentAgentVer}
+            transport={transport}
+            activeRelayName={activeRelayName}
+            latency={latency}
+            latencyHistory={latencyHistory}
+            fetchSysStats={fetchSysStats}
+            onOpenTerminal={() => onChangeView('terminal')}
+            onRequestUpgrade={() => setShowUpgradeConfirm(true)}
+          />
+        </div>
+      ) : (
       <div
         className="desktop-shell"
         style={{ display: tab.activeView === 'desktop' ? 'flex' : 'none' }}
@@ -1994,6 +2064,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Admin Terminal View */}
       <RemoteTerminal

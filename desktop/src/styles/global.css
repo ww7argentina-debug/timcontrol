@@ -3470,3 +3470,556 @@ select.select-sm {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* ============================================================================
+ * Headless Linux VPS Live Telemetry Dashboard (ServerMonitor)
+ * Zero-Jitter Fixed-Column Tables + Tabular Numerals + Frosted Dark Glass
+ * ============================================================================ */
+.srv-monitor-shell {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: radial-gradient(circle at 20% 0%, rgba(59, 130, 246, 0.08), transparent 45%),
+    rgba(7, 11, 20, 0.92);
+}
+
+.srv-monitor-root {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 24px;
+  display: flex;
+  flex-direction: column;
+}
+
+.srv-monitor-inner {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.srv-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.srv-spec-card {
+  border-radius: 14px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.56), rgba(15, 23, 42, 0.72));
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.srv-spec-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.srv-spec-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.srv-host-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.srv-spec-headline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.srv-hostname {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.srv-mono-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 500;
+}
+
+.srv-spec-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.srv-ip-btn {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  gap: 6px;
+}
+
+.srv-ip-btn.copied {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.srv-ip-text {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srv-spec-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.15fr) minmax(0, 0.85fr) minmax(0, 1.05fr);
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+@media (max-width: 920px) {
+  .srv-spec-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.srv-spec-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.srv-spec-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.srv-spec-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.srv-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .srv-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.srv-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.srv-card {
+  border-radius: 13px;
+  padding: 13px 15px;
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.srv-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.srv-card-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+}
+
+.srv-card-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.srv-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+/* Resource Meters */
+.srv-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.srv-meter-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 152px;
+  align-items: center;
+  gap: 10px;
+}
+
+.srv-meter-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.srv-meter-track {
+  height: 10px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.13);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.srv-meter-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.25s ease;
+}
+
+.srv-meter-fill.ok {
+  background: linear-gradient(90deg, #10b981, #34d399);
+}
+
+.srv-meter-fill.warn {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+
+.srv-meter-fill.crit {
+  background: linear-gradient(90deg, #ef4444, #f87171);
+}
+
+.srv-meter-val {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Network & Ping Live Charts */
+.srv-net-rates {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.srv-rate-tx {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #fb923c;
+  min-width: 82px;
+}
+
+.srv-rate-rx {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #34d399;
+  min-width: 82px;
+}
+
+.srv-nic-select {
+  width: 90px;
+  flex-shrink: 0;
+}
+
+.srv-ping-now {
+  font-size: 15px;
+  font-weight: 700;
+  color: #60a5fa;
+}
+
+.srv-chart-box {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+  height: 80px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(7, 11, 20, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.srv-chart-yaxis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-muted);
+  text-align: right;
+  padding-right: 4px;
+  border-right: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.srv-chart-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.srv-grid-line {
+  stroke: rgba(148, 163, 184, 0.1);
+  stroke-width: 0.7;
+  stroke-dasharray: 2 2;
+}
+
+.srv-bar-rx {
+  fill: rgba(52, 211, 153, 0.58);
+}
+
+.srv-bar-tx {
+  fill: rgba(251, 146, 60, 0.72);
+}
+
+.srv-bar-ping {
+  fill: rgba(96, 165, 250, 0.68);
+}
+
+/* Process & Disk Tables (Fixed-Layout Zero-Jitter) */
+.srv-sort-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(7, 11, 20, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+}
+
+.srv-sort-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.srv-sort-btn.active {
+  background: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+}
+
+.srv-table-wrap {
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.11);
+  background: rgba(7, 11, 20, 0.5);
+}
+
+.srv-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11.5px;
+}
+
+.srv-table thead th {
+  padding: 6px 8px;
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: rgba(30, 41, 59, 0.58);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.srv-table tbody td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.06);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.srv-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.srv-table tbody tr:hover td {
+  background: rgba(59, 130, 246, 0.08);
+  color: var(--text-primary);
+}
+
+.srv-table-empty {
+  text-align: center;
+  padding: 16px 8px !important;
+  color: var(--text-muted) !important;
+}
+
+.srv-cell-mem,
+.srv-cell-cpu {
+  position: relative;
+  text-align: right;
+}
+
+.srv-cell-heat {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  right: 0;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.srv-cell-heat.mem {
+  background: rgba(59, 130, 246, 0.2);
+}
+
+.srv-cell-heat.cpu {
+  background: rgba(251, 146, 60, 0.24);
+}
+
+.srv-cell-txt {
+  position: relative;
+  z-index: 1;
+}
+
+.srv-cell-cmd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.srv-proc-name {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.srv-proc-args {
+  color: var(--text-muted);
+}
+
+.srv-disk-mount {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+  color: var(--text-primary) !important;
+}
+
+.srv-disk-usage {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.srv-disk-bar {
+  width: 36px;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.srv-disk-pct {
+  width: 28px;
+  text-align: right;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Graceful Upgrade Prompt Card for older remote agents */
+.srv-upgrade-card {
+  margin: auto;
+  max-width: 440px;
+  padding: 28px 26px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.srv-upgrade-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: rgba(59, 130, 246, 0.15);
+  border: 1px solid rgba(96, 165, 250, 0.32);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.srv-upgrade-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.srv-upgrade-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.srv-upgrade-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}

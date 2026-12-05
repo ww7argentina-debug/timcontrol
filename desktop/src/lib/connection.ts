@@ -1214,6 +1214,13 @@ export class TimControlSession {
     });
   }
 
+  public requestSysStats(reqId: string): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'sys_stats',
+    });
+  }
+
   public requestSetDisplayScale(reqId: string, displayIndex: number, scalePercent: number): void {
     this.sendJSON(MsgType.ControlReq, {
       req_id: reqId,

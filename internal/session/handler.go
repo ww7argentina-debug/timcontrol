@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/timcontrol/timcontrol/internal/encoder"
+	hoststats "github.com/timcontrol/timcontrol/internal/sysinfo"
 	"github.com/timcontrol/timcontrol/internal/terminal"
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/crypto"
@@ -773,6 +774,24 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			RecommendedScale: scInfo.Recommended,
 			AvailableScales:  scInfo.Available,
 			Message:          "Windows 显示缩放已切换为 " + strconv.Itoa(scInfo.Current) + "%",
+		})
+
+	case "sys_stats":
+		st, err := hoststats.Collect()
+		if err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:    req.ReqID,
+			Op:       req.Op,
+			OK:       true,
+			SysStats: st,
 		})
 	default:
 		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{

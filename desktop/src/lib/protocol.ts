@@ -141,6 +141,61 @@ export interface FileResp {
   eof?: boolean;
 }
 
+export interface SysNetInterface {
+  name: string;
+  rx_bytes: number;
+  tx_bytes: number;
+  rx_bytes_rate: number;
+  tx_bytes_rate: number;
+  ips?: string[];
+}
+
+export interface SysDiskMount {
+  mount: string;
+  device?: string;
+  fs_type?: string;
+  total_bytes: number;
+  used_bytes: number;
+  avail_bytes: number;
+  used_pct: number;
+}
+
+export interface SysProcess {
+  pid: number;
+  name: string;
+  cmd: string;
+  cpu_pct: number;
+  mem_bytes: number;
+  mem_pct: number;
+}
+
+export interface SysStats {
+  hostname: string;
+  os_pretty: string;
+  kernel: string;
+  arch: string;
+  cpu_model: string;
+  cpu_cores: number;
+  cpu_pct: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  uptime_sec: number;
+  mem_total: number;
+  mem_used: number;
+  mem_avail: number;
+  mem_pct: number;
+  swap_total: number;
+  swap_used: number;
+  swap_pct: number;
+  public_ip?: string;
+  primary_ips?: string[];
+  net_interfaces?: SysNetInterface[];
+  disks?: SysDiskMount[];
+  processes?: SysProcess[];
+  sampled_at: number;
+}
+
 export interface ControlResp {
   req_id: string;
   op: string;
@@ -154,6 +209,7 @@ export interface ControlResp {
   scale_percent?: number;
   recommended_scale?: number;
   available_scales?: number[];
+  sys_stats?: SysStats;
 }
 
 export interface FrameRect {

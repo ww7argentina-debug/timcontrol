@@ -427,12 +427,6 @@ export const App: React.FC = () => {
       return;
     }
 
-    const isHeadlessDevice =
-      device.os === 'linux' &&
-      Array.isArray(device.displays) &&
-      device.displays.length === 1 &&
-      (device.displays[0]?.name || '').toLowerCase() === 'headless';
-
     const newTab: OpenTab = {
       tabId: `${device.id}-${Date.now()}`,
       device,
@@ -440,7 +434,7 @@ export const App: React.FC = () => {
       routeMode,
       preferredRelayUrl: preferredRelay?.url,
       preferredRelayName: preferredRelay?.name,
-      activeView: isHeadlessDevice ? 'terminal' : 'desktop',
+      activeView: 'desktop',
     };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.tabId);

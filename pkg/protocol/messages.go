@@ -231,9 +231,64 @@ type RelaySyncItem struct {
 	Secret string `json:"secret,omitempty"`
 }
 
+type SysNetInterface struct {
+	Name        string   `json:"name"`
+	RxBytes     uint64   `json:"rx_bytes"`
+	TxBytes     uint64   `json:"tx_bytes"`
+	RxBytesRate float64  `json:"rx_bytes_rate"`
+	TxBytesRate float64  `json:"tx_bytes_rate"`
+	IPs         []string `json:"ips,omitempty"`
+}
+
+type SysDiskMount struct {
+	Mount      string  `json:"mount"`
+	Device     string  `json:"device,omitempty"`
+	FSType     string  `json:"fs_type,omitempty"`
+	TotalBytes uint64  `json:"total_bytes"`
+	UsedBytes  uint64  `json:"used_bytes"`
+	AvailBytes uint64  `json:"avail_bytes"`
+	UsedPct    float64 `json:"used_pct"`
+}
+
+type SysProcess struct {
+	PID      int     `json:"pid"`
+	Name     string  `json:"name"`
+	Cmd      string  `json:"cmd"`
+	CPUPct   float64 `json:"cpu_pct"`
+	MemBytes uint64  `json:"mem_bytes"`
+	MemPct   float64 `json:"mem_pct"`
+}
+
+type SysStats struct {
+	Hostname      string            `json:"hostname"`
+	OSPretty      string            `json:"os_pretty"`
+	Kernel        string            `json:"kernel"`
+	Arch          string            `json:"arch"`
+	CPUModel      string            `json:"cpu_model"`
+	CPUCores      int               `json:"cpu_cores"`
+	CPUPct        float64           `json:"cpu_pct"`
+	Load1         float64           `json:"load1"`
+	Load5         float64           `json:"load5"`
+	Load15        float64           `json:"load15"`
+	UptimeSec     uint64            `json:"uptime_sec"`
+	MemTotal      uint64            `json:"mem_total"`
+	MemUsed       uint64            `json:"mem_used"`
+	MemAvail      uint64            `json:"mem_avail"`
+	MemPct        float64           `json:"mem_pct"`
+	SwapTotal     uint64            `json:"swap_total"`
+	SwapUsed      uint64            `json:"swap_used"`
+	SwapPct       float64           `json:"swap_pct"`
+	PublicIP      string            `json:"public_ip,omitempty"`
+	PrimaryIPs    []string          `json:"primary_ips,omitempty"`
+	NetInterfaces []SysNetInterface `json:"net_interfaces,omitempty"`
+	Disks         []SysDiskMount    `json:"disks,omitempty"`
+	Processes     []SysProcess      `json:"processes,omitempty"`
+	SampledAt     int64             `json:"sampled_at"`
+}
+
 type ControlReq struct {
 	ReqID        string          `json:"req_id"`
-	Op           string          `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale"
+	Op           string          `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats"
 	GitHubRepo   string          `json:"github_repo,omitempty"`
 	GitHubToken  string          `json:"github_token,omitempty"`
 	Force        bool            `json:"force,omitempty"`
@@ -256,8 +311,9 @@ type ControlResp struct {
 	RelayCount       int    `json:"relay_count,omitempty"`
 	DisplayIndex     int    `json:"display_index,omitempty"`
 	ScalePercent     int    `json:"scale_percent,omitempty"`
-	RecommendedScale int    `json:"recommended_scale,omitempty"`
-	AvailableScales  []int  `json:"available_scales,omitempty"`
+	RecommendedScale int       `json:"recommended_scale,omitempty"`
+	AvailableScales  []int     `json:"available_scales,omitempty"`
+	SysStats         *SysStats `json:"sys_stats,omitempty"`
 }
 
 // FrameRect is one dirty tile/region encoded as JPEG or PNG.
