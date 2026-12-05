@@ -82,6 +82,27 @@ export const App: React.FC = () => {
   const [relayStatusById, setRelayStatusById] = useState<Record<string, RelayNodeStatus>>({});
   const [scanningLan, setScanningLan] = useState(false);
   const [scanHint, setScanHint] = useState('');
+  const scanHintTimerRef = useRef<number | null>(null);
+
+  const showScanHint = useCallback((msg: string, autoHideMs = 3500) => {
+    setScanHint(msg);
+    if (scanHintTimerRef.current) {
+      window.clearTimeout(scanHintTimerRef.current);
+      scanHintTimerRef.current = null;
+    }
+    if (msg && autoHideMs > 0) {
+      scanHintTimerRef.current = window.setTimeout(() => {
+        setScanHint('');
+        scanHintTimerRef.current = null;
+      }, autoHideMs);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scanHintTimerRef.current) window.clearTimeout(scanHintTimerRef.current);
+    };
+  }, []);
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -312,11 +333,11 @@ export const App: React.FC = () => {
   // Scan home LAN via Electron UDP broadcast + parallel /24 HTTP health sweep
   const scanLan = useCallback(async () => {
     if (!window.timcontrol) {
-      setScanHint('仅桌面客户端支持局域网扫描');
+      showScanHint('仅桌面客户端支持局域网扫描', 3500);
       return;
     }
     setScanningLan(true);
-    setScanHint('正在扫描局域网（UDP + 全网段探测）...');
+    showScanHint('正在扫描局域网（UDP + 全网段探测）...', 0);
     try {
       const res = await window.timcontrol.discoverLAN();
       const found = Array.isArray(res) ? res : res.devices || [];
@@ -324,16 +345,16 @@ export const App: React.FC = () => {
       setLanDevices(found.map((d) => ({ ...d, source: 'lan', online: true })));
       const netLabel = subnets.length > 0 ? subnets.join(', ') : '本地网段';
       if (found.length > 0) {
-        setScanHint(`已扫描 ${netLabel}：发现 ${found.length} 台设备`);
+        showScanHint(`已扫描 ${netLabel}：发现 ${found.length} 台设备`, 3500);
       } else {
-        setScanHint(`已扫描 ${netLabel}：暂未发现设备（请确认目标电脑已启动被控端）`);
+        showScanHint(`已扫描 ${netLabel}：暂未发现设备（请确认目标电脑已启动被控端）`, 5000);
       }
     } catch (e) {
-      setScanHint(`扫描失败: ${e instanceof Error ? e.message : String(e)}`);
+      showScanHint(`扫描失败: ${e instanceof Error ? e.message : String(e)}`, 5000);
     } finally {
       setScanningLan(false);
     }
-  }, []);
+  }, [showScanHint]);
 
   useEffect(() => {
     void scanLan();
@@ -567,18 +588,18 @@ export const App: React.FC = () => {
   const handleSyncRelaysToSingleDevice = useCallback(
     async (device: DeviceInfo) => {
       if (enabledRelays.length === 0) {
-        setScanHint('尚未启用任何中转 VPS，请先点「配置」添加中转');
+        showScanHint('尚未启用任何中转 VPS，请先点「配置」添加中转', 4000);
         return;
       }
-      setScanHint(`正在将 ${enabledRelays.length} 台中转配置推送至「${device.name}」...`);
+      showScanHint(`正在将 ${enabledRelays.length} 台中转配置推送至「${device.name}」...`, 0);
       const { succeeded, failed } = await handleSyncRelaysToHosts(enabledRelays, [device.id]);
       if (succeeded.length > 0) {
-        setScanHint(`已同步 ${enabledRelays.length} 台中转至「${device.name}」（热加载即时生效）`);
+        showScanHint(`已同步 ${enabledRelays.length} 台中转至「${device.name}」（热加载即时生效）`, 4500);
       } else {
-        setScanHint(`同步中转至「${device.name}」失败：${failed[0]?.error || '未知错误'}`);
+        showScanHint(`同步中转至「${device.name}」失败：${failed[0]?.error || '未知错误'}`, 6000);
       }
     },
-    [enabledRelays, handleSyncRelaysToHosts]
+    [enabledRelays, handleSyncRelaysToHosts, showScanHint]
   );
 
   const handleEditDeviceSecret = (device: DeviceInfo) => {
@@ -589,14 +610,14 @@ export const App: React.FC = () => {
     const ip = device.lan_ips?.[0];
     if (!ip) return;
     if (!window.timcontrol?.openRDP) {
-      setScanHint(`请用系统 RDP 客户端连接 ${ip}:3389`);
+      showScanHint(`请用系统 RDP 客户端连接 ${ip}:3389`, 4500);
       return;
     }
     const res = await window.timcontrol.openRDP(ip);
     if (!res.ok && res.error) {
-      setScanHint(res.error);
+      showScanHint(res.error, 5000);
     } else {
-      setScanHint(`已唤起系统 RDP 连接 ${ip}:3389`);
+      showScanHint(`已唤起系统 RDP 连接 ${ip}:3389`, 4000);
     }
   };
 

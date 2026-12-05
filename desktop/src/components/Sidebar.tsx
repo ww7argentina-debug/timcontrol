@@ -165,6 +165,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     alignRight?: boolean;
   } | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; flipped: boolean } | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const menuRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -240,9 +241,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [devices]);
 
   const renderOsIcon = (os: string) => {
-    if (os === 'windows') return <Monitor size={15} color="#60a5fa" />;
-    if (os === 'linux') return <Server size={15} color="#fb923c" />;
-    return <Laptop size={15} color="#a78bfa" />;
+    if (os === 'windows') return <Monitor size={14} color="#60a5fa" style={{ flexShrink: 0 }} />;
+    if (os === 'linux') return <Server size={14} color="#fb923c" style={{ flexShrink: 0 }} />;
+    return <Laptop size={14} color="#a78bfa" style={{ flexShrink: 0 }} />;
   };
 
   return (
@@ -338,9 +339,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           grouped.map(([groupName, items]) => {
             const gm = getGroupDisplayMeta(groupName);
+            const isGroupCollapsed = Boolean(collapsedGroups[groupName]);
             return (
             <div key={groupName} className={`device-group group-tone-${gm.tone}`}>
-              <div className="group-header">
+              <button
+                type="button"
+                className={`group-header ${isGroupCollapsed ? 'collapsed' : ''}`}
+                onClick={() =>
+                  setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))
+                }
+                title={isGroupCollapsed ? `展开「${gm.label}」` : `收起「${gm.label}」`}
+              >
                 <div className="group-header-left">
                   <span className={`group-icon ${gm.tone}`}>
                     {gm.tone === 'lan' ? (
@@ -356,113 +365,177 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="group-label">{gm.label}</span>
                   {gm.tag && <span className={`group-tag ${gm.tone}`}>{gm.tag}</span>}
                 </div>
-                <span className="group-count">{items.length} 台</span>
-              </div>
-              {items.map((dev) => {
-                const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
-                const isConnected = connectedDeviceIds.includes(dev.id);
-                const isActive = Boolean(activeDeviceId && activeDeviceId === dev.id);
-                const menuOpen = menuState?.kind === 'card' && menuState?.deviceId === dev.id;
-                const routeMenuOpen = menuState?.kind === 'route' && menuState?.deviceId === dev.id;
-                const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
-                const compareTarget = normalizeVersion(latestReleaseVersion || appVersion);
-                const agentOutdated = Boolean(agentVer && compareTarget && isVersionOlder(agentVer, compareTarget));
-                const isHeadless =
-                  dev.os === 'linux' &&
-                  Array.isArray(dev.displays) &&
-                  dev.displays.length === 1 &&
-                  (dev.displays[0]?.name || '').toLowerCase() === 'headless';
-                const activeRoute = isConnected ? activeRoutesByDevice[dev.id] : undefined;
-                const activeRelayUrlKey =
-                  activeRoute?.transport === 'Relay' ? normalizeRelayUrlKey(activeRoute.relayUrl) : '';
-                const isRelayActive = (r: { url: string; name: string }) => {
-                  if (activeRoute?.transport !== 'Relay') return false;
-                  if (activeRelayUrlKey && normalizeRelayUrlKey(r.url) === activeRelayUrlKey) return true;
-                  return Boolean(!activeRelayUrlKey && activeRoute.relayName && r.name === activeRoute.relayName);
-                };
-                const mountedRelays = getOrderedMountedRelays(dev, enabledRelays);
-                const hasLanOption = Boolean(dev.lan_ips && dev.lan_ips.length > 0);
-                const totalRouteOptions = (hasLanOption ? 1 : 0) + mountedRelays.length;
-                const canSwitchRoute = totalRouteOptions > 1;
-                const activeMountedRelay = mountedRelays.find((r) => isRelayActive(r));
+                <div className="group-header-right">
+                  <span className="group-count">{items.length}</span>
+                  <ChevronDown size={12} className="group-chevron" />
+                </div>
+              </button>
+              {!isGroupCollapsed &&
+                items.map((dev) => {
+                  const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
+                  const isConnected = connectedDeviceIds.includes(dev.id);
+                  const isActive = Boolean(activeDeviceId && activeDeviceId === dev.id);
+                  const menuOpen = menuState?.kind === 'card' && menuState?.deviceId === dev.id;
+                  const routeMenuOpen = menuState?.kind === 'route' && menuState?.deviceId === dev.id;
+                  const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
+                  const compareTarget = normalizeVersion(latestReleaseVersion || appVersion);
+                  const agentOutdated = Boolean(agentVer && compareTarget && isVersionOlder(agentVer, compareTarget));
+                  const isHeadless =
+                    dev.os === 'linux' &&
+                    Array.isArray(dev.displays) &&
+                    dev.displays.length === 1 &&
+                    (dev.displays[0]?.name || '').toLowerCase() === 'headless';
+                  const activeRoute = isConnected ? activeRoutesByDevice[dev.id] : undefined;
+                  const activeRelayUrlKey =
+                    activeRoute?.transport === 'Relay' ? normalizeRelayUrlKey(activeRoute.relayUrl) : '';
+                  const isRelayActive = (r: { url: string; name: string }) => {
+                    if (activeRoute?.transport !== 'Relay') return false;
+                    if (activeRelayUrlKey && normalizeRelayUrlKey(r.url) === activeRelayUrlKey) return true;
+                    return Boolean(!activeRelayUrlKey && activeRoute.relayName && r.name === activeRoute.relayName);
+                  };
+                  const mountedRelays = getOrderedMountedRelays(dev, enabledRelays);
+                  const hasLanOption = Boolean(dev.lan_ips && dev.lan_ips.length > 0);
+                  const totalRouteOptions = (hasLanOption ? 1 : 0) + mountedRelays.length;
+                  const canSwitchRoute = totalRouteOptions > 1;
+                  const activeMountedRelay = mountedRelays.find((r) => isRelayActive(r));
 
-                let routePillLabel = '';
-                let routePillKind: 'active' | 'idle' = 'idle';
-                let routePillIcon: 'dot' | 'wifi' | 'globe' = 'globe';
-                let routePillTip = '';
-                if (isConnected && activeRoute?.transport) {
-                  routePillKind = 'active';
-                  routePillIcon = 'dot';
-                  if (activeRoute.transport === 'Relay') {
-                    routePillLabel = activeMountedRelay?.name || activeRoute.relayName || '中转';
-                    routePillTip = canSwitchRoute
-                      ? `当前正通过中转「${routePillLabel}」连接 · 点击切换其他线路`
-                      : `当前正通过中转「${routePillLabel}」连接`;
-                  } else {
-                    routePillLabel = activeRoute.transport;
-                    routePillTip = canSwitchRoute
-                      ? `当前正通过 ${activeRoute.transport} 直连 · 点击切换至中转 VPS`
-                      : `当前正通过 ${activeRoute.transport} 直连`;
-                  }
-                } else if (mountedRelays.length > 0) {
-                  routePillKind = 'idle';
-                  routePillIcon = 'globe';
-                  routePillLabel = mountedRelays[0].name;
-                  routePillTip =
-                    mountedRelays.length > 1
-                      ? `已挂载 ${mountedRelays.length} 台中转（${mountedRelays.map((r) => r.name).join('、')}）· 点击可切换或指定线路连接`
-                      : canSwitchRoute
-                      ? `已挂载中转「${mountedRelays[0].name}」· 点击可指定线路连接`
-                      : `已挂载中转：${mountedRelays[0].name}`;
-                }
-                return (
-                  <div
-                    key={dev.id}
-                    className={`device-card ${isConnected ? 'connected' : ''} ${isActive ? 'is-active' : ''}`}
-                    style={{ position: 'relative' }}
-                    title={
-                      isActive
-                        ? `当前正在查看「${dev.name}」（右键可打开更多操作）`
-                        : isConnected
-                        ? `点击切换到「${dev.name}」（右键可打开更多操作）`
-                        : hasDeviceKey
-                        ? `点击连接「${dev.name}」（在家直连局域网，外出自动切中转）`
-                        : `点击连接「${dev.name}」（首次将提示输入访问密钥）`
+                  let routePillLabel = '';
+                  let routePillKind: 'active' | 'idle' = 'idle';
+                  let routePillIcon: 'dot' | 'globe' = 'globe';
+                  let routePillTip = '';
+                  if (isConnected && activeRoute?.transport) {
+                    routePillKind = 'active';
+                    routePillIcon = 'dot';
+                    if (activeRoute.transport === 'Relay') {
+                      routePillLabel = activeMountedRelay?.name || activeRoute.relayName || '中转';
+                      routePillTip = canSwitchRoute
+                        ? `当前通过中转「${routePillLabel}」连接 · 点击切换其他线路`
+                        : `当前通过中转「${routePillLabel}」连接`;
+                    } else {
+                      routePillLabel = activeRoute.transport;
+                      routePillTip = canSwitchRoute
+                        ? `当前通过 ${activeRoute.transport} 直连 · 点击切换至中转 VPS`
+                        : `当前通过 ${activeRoute.transport} 直连`;
                     }
-                    onClick={() => onConnect(dev, 'auto')}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setMenuState({
-                        kind: 'card',
-                        deviceId: dev.id,
-                        anchorX: e.clientX,
-                        anchorY: e.clientY,
-                      });
-                    }}
-                  >
-                    <div className="device-card-top">
-                      <div className="device-name-wrap">
-                        <span className={`dot ${dev.online ? 'online' : 'offline'}`} />
+                  } else if (mountedRelays.length > 0) {
+                    routePillKind = 'idle';
+                    routePillIcon = 'globe';
+                    routePillLabel = mountedRelays[0].name;
+                    routePillTip =
+                      mountedRelays.length > 1
+                        ? `已挂载 ${mountedRelays.length} 台中转（${mountedRelays.map((r) => r.name).join('、')}）· 点击可切换或指定线路连接`
+                        : canSwitchRoute
+                        ? `已挂载中转「${mountedRelays[0].name}」· 点击可指定线路连接`
+                        : `已挂载中转：${mountedRelays[0].name}`;
+                  } else if (dev.source === 'manual') {
+                    routePillKind = 'idle';
+                    routePillIcon = 'globe';
+                    routePillLabel = '手动';
+                    routePillTip = '手动添加的局域网直连主机';
+                  }
+
+                  const hoverDetails = [
+                    dev.name,
+                    `${dev.os}/${dev.arch}`,
+                    dev.lan_ips && dev.lan_ips[0] ? dev.lan_ips[0] : isHeadless ? '无桌面终端' : '',
+                    dev.privilege_label || '',
+                    agentVer ? `v${agentVer}${agentOutdated ? `（可升 v${compareTarget}）` : ''}` : '',
+                    hasDeviceKey ? '已存密钥' : '待填密钥',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+
+                  return (
+                    <div
+                      key={dev.id}
+                      className={`device-row ${isConnected ? 'connected' : ''} ${isActive ? 'is-active' : ''}`}
+                      title={`${hoverDetails}（右键更多操作）`}
+                      onClick={() => onConnect(dev, 'auto')}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setMenuState({
+                          kind: 'card',
+                          deviceId: dev.id,
+                          anchorX: e.clientX,
+                          anchorY: e.clientY,
+                        });
+                      }}
+                    >
+                      <div className="device-row-main">
+                        <span className={`dot ${dev.online ? 'online' : 'offline'}`} style={{ flexShrink: 0 }} />
                         {renderOsIcon(dev.os)}
-                        <span className="device-name">{dev.name}</span>
-                      </div>
-                      <div className="device-card-top-right">
-                        {isActive ? (
-                          <span className="badge badge-active-now">当前</span>
-                        ) : (
-                          isConnected && <span className="badge badge-green">已连接</span>
-                        )}
-                        {dev.privilege_label && (
-                          <span className={`badge ${dev.privileged ? 'badge-purple' : 'badge-muted'}`}>
-                            {dev.privilege_label}
+                        <span className="device-row-name">{dev.name}</span>
+                        {!hasDeviceKey && (
+                          <span
+                            className="device-row-flag warn"
+                            title="尚未保存此设备的访问密钥，点击连接时将提示输入"
+                          >
+                            <KeyRound size={11} />
                           </span>
                         )}
+                        {agentOutdated && (
+                          <span
+                            className="device-row-flag warn"
+                            title={`被控端 v${agentVer} 落后于最新版 v${compareTarget}，连接后可在顶部工具栏一键升级`}
+                          >
+                            <ArrowUpCircle size={11} />
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="device-row-right">
+                        {routePillLabel &&
+                          (canSwitchRoute ? (
+                            <button
+                              type="button"
+                              data-route-menu-trigger="true"
+                              className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill clickable ${routeMenuOpen ? 'open' : ''}`}
+                              title={routePillTip}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (routeMenuOpen) {
+                                  setMenuState(null);
+                                  return;
+                                }
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setMenuState({
+                                  kind: 'route',
+                                  deviceId: dev.id,
+                                  anchorX: rect.left,
+                                  anchorY: rect.bottom + 5,
+                                  triggerTop: rect.top - 5,
+                                  alignRight: false,
+                                });
+                              }}
+                            >
+                              {routePillIcon === 'dot' ? (
+                                <span className="dot online" style={{ width: 5, height: 5, flexShrink: 0 }} />
+                              ) : (
+                                <Globe size={9.5} style={{ flexShrink: 0 }} />
+                              )}
+                              <span className="device-relay-badge-name">{routePillLabel}</span>
+                              <ChevronDown size={9.5} className="device-route-caret" />
+                            </button>
+                          ) : (
+                            <span
+                              className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill`}
+                              title={routePillTip}
+                            >
+                              {routePillIcon === 'dot' ? (
+                                <span className="dot online" style={{ width: 5, height: 5, flexShrink: 0 }} />
+                              ) : (
+                                <Globe size={9.5} style={{ flexShrink: 0 }} />
+                              )}
+                              <span className="device-relay-badge-name">{routePillLabel}</span>
+                            </span>
+                          ))}
+
                         <button
                           type="button"
                           className={`device-more-btn ${menuOpen ? 'open' : ''}`}
                           data-card-menu-trigger="true"
-                          title="修改密钥、远程改密与高级连接选项（也支持右键卡片）"
+                          title="修改密钥、远程改密与高级连接选项（也支持右键）"
                           onClick={(e) => {
                             e.stopPropagation();
                             if (menuOpen) {
@@ -484,93 +557,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </button>
                       </div>
                     </div>
-
-                    <div className="device-subline">
-                      <span className="device-subline-text">
-                        {dev.os}/{dev.arch}
-                        {dev.lan_ips && dev.lan_ips[0] ? ` · ${dev.lan_ips[0]}` : isHeadless ? ' · 无桌面' : ''}
-                      </span>
-                      {agentVer && (
-                        <span
-                          className={`badge ${agentOutdated ? 'badge-amber' : 'badge-muted'}`}
-                          style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}
-                          title={
-                            agentOutdated
-                              ? `被控端 v${agentVer} 落后于最新版 v${compareTarget}，连接后可点击工具栏「升级」远程更新`
-                              : `被控端 Agent v${agentVer}`
-                          }
-                        >
-                          v{agentVer}{agentOutdated ? ' ↑' : ''}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="device-pills-row">
-                      {routePillLabel &&
-                        (canSwitchRoute ? (
-                          <button
-                            type="button"
-                            data-route-menu-trigger="true"
-                            className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill clickable ${routeMenuOpen ? 'open' : ''}`}
-                            title={routePillTip}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (routeMenuOpen) {
-                                setMenuState(null);
-                                return;
-                              }
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setMenuState({
-                                kind: 'route',
-                                deviceId: dev.id,
-                                anchorX: rect.left,
-                                anchorY: rect.bottom + 5,
-                                triggerTop: rect.top - 5,
-                                alignRight: false,
-                              });
-                            }}
-                          >
-                            {routePillIcon === 'dot' ? (
-                              <span className="dot online" style={{ width: 6, height: 6, flexShrink: 0 }} />
-                            ) : (
-                              <Globe size={10} style={{ flexShrink: 0 }} />
-                            )}
-                            <span className="device-relay-badge-name">{routePillLabel}</span>
-                            <ChevronDown size={10} className="device-route-caret" />
-                          </button>
-                        ) : (
-                          <span
-                            className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill`}
-                            title={routePillTip}
-                          >
-                            {routePillIcon === 'dot' ? (
-                              <span className="dot online" style={{ width: 6, height: 6, flexShrink: 0 }} />
-                            ) : (
-                              <Globe size={10} style={{ flexShrink: 0 }} />
-                            )}
-                            <span className="device-relay-badge-name">{routePillLabel}</span>
-                          </span>
-                        ))}
-                      {hasDeviceKey ? (
-                        <span className="badge badge-green" title="已为此设备保存独立访问密钥">
-                          <KeyRound size={10} />
-                          已存密钥
-                        </span>
-                      ) : (
-                        <span className="badge badge-amber" title="尚未为此设备保存访问密钥，点击连接时会主动提示输入">
-                          待填密钥
-                        </span>
-                      )}
-                      {dev.ipv6s && dev.ipv6s.length > 0 && (
-                        <span className="badge badge-green">IPv6</span>
-                      )}
-                      {dev.source === 'manual' && (
-                        <span className="badge badge-muted">手动</span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
             </div>
             );
           })
