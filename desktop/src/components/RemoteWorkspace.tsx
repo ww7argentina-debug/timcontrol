@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   ArrowUpCircle,
+  BarChart3,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -42,13 +43,16 @@ import {
   FramePacket,
   H264FramePacket,
   HostInfo,
+  SysNetInterface,
   SysStats,
+  SysTrafficReport,
   TrafficConfigUpdate,
 } from '../lib/protocol';
 import { AppSettings, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
 import { ServerMonitor } from './ServerMonitor';
+import { TrafficAnalytics } from './TrafficAnalytics';
 import { SettingsTab } from './Modals';
 
 interface RemoteWorkspaceProps {
@@ -68,7 +72,7 @@ interface RemoteWorkspaceProps {
   onEditSecret?: (device: DeviceInfo) => void;
   onDisconnect?: () => void;
   settings: AppSettings;
-  onChangeView: (view: 'desktop' | 'terminal' | 'files') => void;
+  onChangeView: (view: 'desktop' | 'traffic' | 'terminal' | 'files') => void;
   onConnectionChange?: (
     deviceId: string,
     connected: boolean,
@@ -154,6 +158,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [rawLatency, setRawLatency] = useState<number | null>(null);
   const [latencyHistory, setLatencyHistory] = useState<number[]>([]);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
+  const [latestNetInterfaces, setLatestNetInterfaces] = useState<SysNetInterface[]>([]);
   const [displayIdx, setDisplayIdx] = useState(0);
   const [preset, setPreset] = useState<QualityPreset>('lan-4k');
   const [preferH264, setPreferH264] = useState(true);
@@ -684,6 +689,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           resolve({ ok: false, unsupported: true, error: rawErr });
           return;
         }
+        if (resp.ok && resp.sys_stats?.net_interfaces) {
+          setLatestNetInterfaces(resp.sys_stats.net_interfaces);
+        }
         resolve({
           ok: Boolean(resp.ok && resp.sys_stats),
           stats: resp.sys_stats,
@@ -693,6 +701,45 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       sess.requestSysStats(reqId);
     });
   }, []);
+
+  const fetchTrafficReport = useCallback(
+    (
+      year?: number,
+      iface?: string
+    ): Promise<{
+      ok: boolean;
+      report?: SysTrafficReport;
+      error?: string;
+      unsupported?: boolean;
+    }> => {
+      const sess = sessionRef.current;
+      if (!sess) {
+        return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+      }
+      const reqId = `trfr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return new Promise((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingControlRef.current.delete(reqId);
+          resolve({ ok: false, error: '获取流量报表超时' });
+        }, 8000);
+        pendingControlRef.current.set(reqId, (resp) => {
+          clearTimeout(timer);
+          const rawErr = resp.error || '';
+          if (!resp.ok && rawErr.includes('unsupported control op')) {
+            resolve({ ok: false, unsupported: true, error: rawErr });
+            return;
+          }
+          resolve({
+            ok: Boolean(resp.ok && resp.traffic_report),
+            report: resp.traffic_report,
+            error: rawErr || undefined,
+          });
+        });
+        sess.requestTrafficReport(reqId, year, iface);
+      });
+    },
+    []
+  );
 
   const updateTrafficConfig = useCallback(
     (
@@ -1652,6 +1699,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               {isHeadlessHost ? <Activity size={12} /> : <Monitor size={12} />}
               {isHeadlessHost ? '概览' : '桌面'}
             </button>
+            {isHeadlessHost && (
+              <button
+                className={`seg-btn ${tab.activeView === 'traffic' ? 'active' : ''}`}
+                title="VPS 流量分析报表（24 小时 / 30 天 / 账单周期 / 全年 12 个月）"
+                onClick={() => onChangeView('traffic')}
+              >
+                <BarChart3 size={12} />
+                流量
+              </button>
+            )}
             <button
               className={`seg-btn ${tab.activeView === 'terminal' ? 'active' : ''}`}
               title="管理员终端 (SYSTEM / root)"
@@ -2078,25 +2135,44 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       {/* Desktop View (or Live Server Telemetry Dashboard for headless Linux VPS) */}
       <div className="workspace-content">
       {isHeadlessHost ? (
-        <div
-          className="srv-monitor-shell"
-          style={{ display: tab.activeView === 'desktop' ? 'flex' : 'none' }}
-        >
-          <ServerMonitor
-            visible={visible && tab.activeView === 'desktop'}
-            connected={status === 'connected'}
-            deviceName={tab.device.name}
-            agentVersion={currentAgentVer}
-            transport={transport}
-            activeRelayName={activeRelayName}
-            latency={latency}
-            latencyHistory={latencyHistory}
-            fetchSysStats={fetchSysStats}
-            onUpdateTrafficConfig={updateTrafficConfig}
-            onOpenTerminal={() => onChangeView('terminal')}
-            onRequestUpgrade={() => setShowUpgradeConfirm(true)}
-          />
-        </div>
+        <>
+          <div
+            className="srv-monitor-shell"
+            style={{ display: tab.activeView === 'desktop' ? 'flex' : 'none' }}
+          >
+            <ServerMonitor
+              visible={visible && tab.activeView === 'desktop'}
+              connected={status === 'connected'}
+              deviceName={tab.device.name}
+              agentVersion={currentAgentVer}
+              transport={transport}
+              activeRelayName={activeRelayName}
+              latency={latency}
+              latencyHistory={latencyHistory}
+              fetchSysStats={fetchSysStats}
+              onUpdateTrafficConfig={updateTrafficConfig}
+              onOpenTraffic={() => onChangeView('traffic')}
+              onOpenTerminal={() => onChangeView('terminal')}
+              onRequestUpgrade={() => setShowUpgradeConfirm(true)}
+            />
+          </div>
+          <div
+            className="srv-monitor-shell"
+            style={{ display: tab.activeView === 'traffic' ? 'flex' : 'none' }}
+          >
+            <TrafficAnalytics
+              visible={visible && tab.activeView === 'traffic'}
+              connected={status === 'connected'}
+              deviceName={tab.device.name}
+              agentVersion={currentAgentVer}
+              netInterfaces={latestNetInterfaces}
+              fetchTrafficReport={fetchTrafficReport}
+              onUpdateTrafficConfig={updateTrafficConfig}
+              onOpenOverview={() => onChangeView('desktop')}
+              onRequestUpgrade={() => setShowUpgradeConfirm(true)}
+            />
+          </div>
+        </>
       ) : (
       <div
         className="desktop-shell"

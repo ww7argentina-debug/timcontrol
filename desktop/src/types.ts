@@ -52,7 +52,7 @@ export interface OpenTab {
   routeMode: RouteMode;
   preferredRelayUrl?: string;
   preferredRelayName?: string;
-  activeView: 'desktop' | 'terminal' | 'files';
+  activeView: 'desktop' | 'traffic' | 'terminal' | 'files';
 }
 
 export interface MainWSEvent {

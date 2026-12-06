@@ -817,7 +817,7 @@ export const App: React.FC = () => {
     showScanHint('已断开全部主机连接', 2500);
   };
 
-  const changeTabView = (tabId: string, view: 'desktop' | 'terminal' | 'files') => {
+  const changeTabView = (tabId: string, view: 'desktop' | 'traffic' | 'terminal' | 'files') => {
     setTabs((prev) => prev.map((t) => (t.tabId === tabId ? { ...t, activeView: view } : t)));
   };
 

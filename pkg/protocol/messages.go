@@ -278,12 +278,29 @@ type SysTrafficDay struct {
 	TxBytes uint64 `json:"tx_bytes"`
 }
 
+type SysTrafficHour struct {
+	Hour    string `json:"hour"`  // "YYYY-MM-DDTHH"
+	Label   string `json:"label"` // "HH:00"
+	RxBytes uint64 `json:"rx_bytes"`
+	TxBytes uint64 `json:"tx_bytes"`
+}
+
+type SysTrafficMonth struct {
+	Month       string `json:"month"`     // "YYYY-MM"
+	MonthNum    int    `json:"month_num"` // 1..12
+	RxBytes     uint64 `json:"rx_bytes"`
+	TxBytes     uint64 `json:"tx_bytes"`
+	BilledBytes uint64 `json:"billed_bytes"`
+}
+
 type SysTrafficStats struct {
-	Config      SysTrafficConfig            `json:"config"`
-	Interface   string                      `json:"interface"`
-	CycleStart  string                      `json:"cycle_start"` // inclusive "YYYY-MM-DD"
-	CycleEnd    string                      `json:"cycle_end"`   // exclusive "YYYY-MM-DD" (next reset date)
-	DaysLeft    int                         `json:"days_left"`
+	Config          SysTrafficConfig            `json:"config"`
+	Interface       string                      `json:"interface"`
+	CycleStart      string                      `json:"cycle_start"` // inclusive "YYYY-MM-DD"
+	CycleEnd        string                      `json:"cycle_end"`   // exclusive "YYYY-MM-DD" (next reset date)
+	DaysLeft        int                         `json:"days_left"`
+	DaysElapsed     int                         `json:"days_elapsed"`
+	CycleTotalDays  int                         `json:"cycle_total_days"`
 	Today           SysTrafficPeriod            `json:"today"`
 	Cycle           SysTrafficPeriod            `json:"cycle"`
 	PrevCycle       SysTrafficPeriod            `json:"prev_cycle"`
@@ -292,10 +309,27 @@ type SysTrafficStats struct {
 	YearBilledBytes uint64                      `json:"year_billed_bytes"`
 	PrevYear        SysTrafficPeriod            `json:"prev_year"`
 	BilledBytes     uint64                      `json:"billed_bytes"`
-	UsedPct     float64                     `json:"used_pct"`
-	RecentDays  []SysTrafficDay             `json:"recent_days,omitempty"`
-	PerNicCycle map[string]SysTrafficPeriod `json:"per_nic_cycle,omitempty"`
-	TrackedAt   int64                       `json:"tracked_at"`
+	DailyAvgBytes   uint64                      `json:"daily_avg_bytes"`
+	ProjectedBytes  uint64                      `json:"projected_bytes"`
+	UsedPct         float64                     `json:"used_pct"`
+	RecentDays      []SysTrafficDay             `json:"recent_days,omitempty"`
+	PerNicCycle     map[string]SysTrafficPeriod `json:"per_nic_cycle,omitempty"`
+	TrackedAt       int64                       `json:"tracked_at"`
+}
+
+type SysTrafficReport struct {
+	Summary        SysTrafficStats   `json:"summary"`
+	SelectedYear   int               `json:"selected_year"`
+	AvailableYears []int             `json:"available_years"`
+	Hourly24       []SysTrafficHour  `json:"hourly_24"`
+	Daily30        []SysTrafficDay   `json:"daily_30"`
+	CycleDays      []SysTrafficDay   `json:"cycle_days"`
+	Monthly12      []SysTrafficMonth `json:"monthly_12"`
+	YearRxBytes    uint64            `json:"year_rx_bytes"`
+	YearTxBytes    uint64            `json:"year_tx_bytes"`
+	YearBilled     uint64            `json:"year_billed"`
+	MonthAvgBytes  uint64            `json:"month_avg_bytes"`
+	Interfaces     []string          `json:"interfaces"`
 }
 
 type TrafficConfigUpdate struct {
@@ -337,34 +371,37 @@ type SysStats struct {
 }
 
 type ControlReq struct {
-	ReqID         string               `json:"req_id"`
-	Op            string               `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config"
-	GitHubRepo    string               `json:"github_repo,omitempty"`
-	GitHubToken   string               `json:"github_token,omitempty"`
-	Force         bool                 `json:"force,omitempty"`
-	NewSecret     string               `json:"new_secret,omitempty"`
-	Relays        []RelaySyncItem      `json:"relays,omitempty"`
-	KeepLoopback  *bool                `json:"keep_loopback,omitempty"`
-	DisplayIndex  int                  `json:"display_index,omitempty"`
-	ScalePercent  int                  `json:"scale_percent,omitempty"`
-	TrafficConfig *TrafficConfigUpdate `json:"traffic_config,omitempty"`
+	ReqID            string               `json:"req_id"`
+	Op               string               `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report"
+	GitHubRepo       string               `json:"github_repo,omitempty"`
+	GitHubToken      string               `json:"github_token,omitempty"`
+	Force            bool                 `json:"force,omitempty"`
+	NewSecret        string               `json:"new_secret,omitempty"`
+	Relays           []RelaySyncItem      `json:"relays,omitempty"`
+	KeepLoopback     *bool                `json:"keep_loopback,omitempty"`
+	DisplayIndex     int                  `json:"display_index,omitempty"`
+	ScalePercent     int                  `json:"scale_percent,omitempty"`
+	TrafficConfig    *TrafficConfigUpdate `json:"traffic_config,omitempty"`
+	TrafficYear      int                  `json:"traffic_year,omitempty"`
+	TrafficInterface string               `json:"traffic_interface,omitempty"`
 }
 
 type ControlResp struct {
-	ReqID            string `json:"req_id"`
-	Op               string `json:"op"`
-	OK               bool   `json:"ok"`
-	Updated          bool   `json:"updated,omitempty"`
-	Version          string `json:"version,omitempty"`
-	Message          string `json:"message,omitempty"`
-	Error            string `json:"error,omitempty"`
-	Restarting       bool   `json:"restarting,omitempty"`
-	RelayCount       int    `json:"relay_count,omitempty"`
-	DisplayIndex     int    `json:"display_index,omitempty"`
-	ScalePercent     int    `json:"scale_percent,omitempty"`
-	RecommendedScale int       `json:"recommended_scale,omitempty"`
-	AvailableScales  []int     `json:"available_scales,omitempty"`
-	SysStats         *SysStats `json:"sys_stats,omitempty"`
+	ReqID            string            `json:"req_id"`
+	Op               string            `json:"op"`
+	OK               bool              `json:"ok"`
+	Updated          bool              `json:"updated,omitempty"`
+	Version          string            `json:"version,omitempty"`
+	Message          string            `json:"message,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	Restarting       bool              `json:"restarting,omitempty"`
+	RelayCount       int               `json:"relay_count,omitempty"`
+	DisplayIndex     int               `json:"display_index,omitempty"`
+	ScalePercent     int               `json:"scale_percent,omitempty"`
+	RecommendedScale int               `json:"recommended_scale,omitempty"`
+	AvailableScales  []int             `json:"available_scales,omitempty"`
+	SysStats         *SysStats         `json:"sys_stats,omitempty"`
+	TrafficReport    *SysTrafficReport `json:"traffic_report,omitempty"`
 }
 
 // FrameRect is one dirty tile/region encoded as JPEG or PNG.

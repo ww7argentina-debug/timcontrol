@@ -122,4 +122,23 @@ func TestTrafficTrackerRebootCalibrationAndPersistence(t *testing.T) {
 	if snapNext.CycleStart != "2026-12-15" || snapNext.Cycle.RxBytes != 0 || snapNext.Cycle.TxBytes != 0 {
 		t.Fatalf("expected clean 0 start in next cycle, got %+v", snapNext)
 	}
+
+	// Verify multi-granularity Report (24h hourly, 30d daily, cycle days, 12 months)
+	rep := reloaded.Report(t2.Add(6*time.Minute), 2026, "eth0", []string{"eth0"})
+	if len(rep.Hourly24) != 24 {
+		t.Fatalf("expected 24 hourly buckets, got %d", len(rep.Hourly24))
+	}
+	lastHour := rep.Hourly24[23]
+	if lastHour.RxBytes != 3500 || lastHour.TxBytes != 4700 {
+		t.Fatalf("expected latest hour bucket to record Dec 5 traffic (3500/4700), got %+v", lastHour)
+	}
+	if len(rep.Daily30) != 30 {
+		t.Fatalf("expected 30 daily buckets, got %d", len(rep.Daily30))
+	}
+	if len(rep.Monthly12) != 12 {
+		t.Fatalf("expected 12 monthly buckets, got %d", len(rep.Monthly12))
+	}
+	if rep.YearRxBytes != 50000 || rep.YearTxBytes != 80000 || rep.YearBilled != 80000 {
+		t.Fatalf("expected calibrated 2026 annual report (50000/80000/80000), got rx=%d tx=%d billed=%d", rep.YearRxBytes, rep.YearTxBytes, rep.YearBilled)
+	}
 }

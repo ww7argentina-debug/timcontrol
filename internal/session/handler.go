@@ -906,6 +906,15 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			Message:  "月度流量统计配置已保存",
 			SysStats: st,
 		})
+
+	case "traffic_report":
+		rep := hoststats.GetTrafficReport(req.TrafficYear, req.TrafficInterface)
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:         req.ReqID,
+			Op:            req.Op,
+			OK:            true,
+			TrafficReport: rep,
+		})
 	default:
 		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
 			ReqID: req.ReqID,

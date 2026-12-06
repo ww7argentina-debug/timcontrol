@@ -191,12 +191,29 @@ export interface SysTrafficDay {
   tx_bytes: number;
 }
 
+export interface SysTrafficHour {
+  hour: string; // "YYYY-MM-DDTHH"
+  label: string; // "HH:00"
+  rx_bytes: number;
+  tx_bytes: number;
+}
+
+export interface SysTrafficMonth {
+  month: string; // "YYYY-MM"
+  month_num: number; // 1..12
+  rx_bytes: number;
+  tx_bytes: number;
+  billed_bytes: number;
+}
+
 export interface SysTrafficStats {
   config: SysTrafficConfig;
   interface: string;
   cycle_start: string;
   cycle_end: string;
   days_left: number;
+  days_elapsed?: number;
+  cycle_total_days?: number;
   today: SysTrafficPeriod;
   cycle: SysTrafficPeriod;
   prev_cycle: SysTrafficPeriod;
@@ -205,10 +222,27 @@ export interface SysTrafficStats {
   year_billed_bytes?: number;
   prev_year?: SysTrafficPeriod;
   billed_bytes: number;
+  daily_avg_bytes?: number;
+  projected_bytes?: number;
   used_pct: number;
   recent_days?: SysTrafficDay[];
   per_nic_cycle?: Record<string, SysTrafficPeriod>;
   tracked_at: number;
+}
+
+export interface SysTrafficReport {
+  summary: SysTrafficStats;
+  selected_year: number;
+  available_years: number[];
+  hourly_24: SysTrafficHour[];
+  daily_30: SysTrafficDay[];
+  cycle_days: SysTrafficDay[];
+  monthly_12: SysTrafficMonth[];
+  year_rx_bytes: number;
+  year_tx_bytes: number;
+  year_billed: number;
+  month_avg_bytes: number;
+  interfaces: string[];
 }
 
 export interface TrafficConfigUpdate {
@@ -263,6 +297,7 @@ export interface ControlResp {
   recommended_scale?: number;
   available_scales?: number[];
   sys_stats?: SysStats;
+  traffic_report?: SysTrafficReport;
 }
 
 export interface FrameRect {

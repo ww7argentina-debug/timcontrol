@@ -31,7 +31,8 @@ type trafficLedgerFile struct {
 	Config      protocol.SysTrafficConfig             `json:"config"`
 	Calibration trafficCalibration                    `json:"calibration,omitempty"`
 	LastRaw     map[string]trafficCounters            `json:"last_raw,omitempty"`
-	Daily       map[string]map[string]trafficCounters `json:"daily,omitempty"` // iface -> "YYYY-MM-DD" -> bytes
+	Daily       map[string]map[string]trafficCounters `json:"daily,omitempty"`  // iface -> "YYYY-MM-DD" -> bytes
+	Hourly      map[string]map[string]trafficCounters `json:"hourly,omitempty"` // iface -> "YYYY-MM-DDTHH" -> bytes
 	UpdatedAt   int64                                 `json:"updated_at"`
 }
 
@@ -57,6 +58,7 @@ func newTrafficTracker(filePath string) *TrafficTracker {
 			},
 			LastRaw: make(map[string]trafficCounters),
 			Daily:   make(map[string]map[string]trafficCounters),
+			Hourly:  make(map[string]map[string]trafficCounters),
 		},
 	}
 	if filePath != "" {
@@ -106,6 +108,13 @@ func UpdateTrafficConfig(upd protocol.TrafficConfigUpdate) (*protocol.SysTraffic
 	return sharedTraffic.Snapshot(now, nil), nil
 }
 
+// GetTrafficReport returns the full multi-granularity traffic report (24h, 30d, cycle, 12 months).
+func GetTrafficReport(year int, iface string) *protocol.SysTrafficReport {
+	now := time.Now()
+	samplePlatformTrafficOnce(sharedTraffic, now)
+	return sharedTraffic.Report(now, year, iface, nil)
+}
+
 func (t *TrafficTracker) loadLocked() {
 	if t.filePath == "" {
 		return
@@ -124,6 +133,9 @@ func (t *TrafficTracker) loadLocked() {
 	}
 	if loaded.Daily == nil {
 		loaded.Daily = make(map[string]map[string]trafficCounters)
+	}
+	if loaded.Hourly == nil {
+		loaded.Hourly = make(map[string]map[string]trafficCounters)
 	}
 	if loaded.Version == 0 {
 		loaded.Version = 1
@@ -192,6 +204,7 @@ func (t *TrafficTracker) RecordSamples(samples []netRawCounters, now time.Time) 
 	defer t.mu.Unlock()
 
 	dayKey := now.Format("2006-01-02")
+	hourKey := now.Format("2006-01-02T15")
 	changed := false
 	for _, s := range samples {
 		if s.Name == "" {
@@ -228,6 +241,16 @@ func (t *TrafficTracker) RecordSamples(samples []netRawCounters, now time.Time) 
 		cur.Rx += dRx
 		cur.Tx += dTx
 		nicDays[dayKey] = cur
+
+		nicHours := t.state.Hourly[s.Name]
+		if nicHours == nil {
+			nicHours = make(map[string]trafficCounters)
+			t.state.Hourly[s.Name] = nicHours
+		}
+		curH := nicHours[hourKey]
+		curH.Rx += dRx
+		curH.Tx += dTx
+		nicHours[hourKey] = curH
 		changed = true
 	}
 
@@ -246,6 +269,14 @@ func (t *TrafficTracker) pruneOldDaysLocked(now time.Time) {
 		for k := range days {
 			if k < cutoff {
 				delete(days, k)
+			}
+		}
+	}
+	hourCutoff := now.Add(-72 * time.Hour).Format("2006-01-02T15")
+	for _, hrs := range t.state.Hourly {
+		for k := range hrs {
+			if k < hourCutoff {
+				delete(hrs, k)
 			}
 		}
 	}
@@ -370,13 +401,38 @@ func (t *TrafficTracker) Snapshot(now time.Time, orderedIfaces []string) *protoc
 	if daysLeft < 1 {
 		daysLeft = 1
 	}
+	cycleTotalDays := int(math.Round(end.Sub(start).Hours() / 24.0))
+	if cycleTotalDays < 1 {
+		cycleTotalDays = 30
+	}
+	daysElapsed := int(math.Floor(todayMidnight.Sub(start).Hours()/24.0)) + 1
+	if daysElapsed < 1 {
+		daysElapsed = 1
+	}
+	if daysElapsed > cycleTotalDays {
+		daysElapsed = cycleTotalDays
+	}
+	elapsedFrac := now.Sub(start).Hours() / 24.0
+	if elapsedFrac < 0.25 {
+		elapsedFrac = 0.25
+	}
+	if elapsedFrac > float64(cycleTotalDays) {
+		elapsedFrac = float64(cycleTotalDays)
+	}
+	dailyAvgBytes := uint64(math.Round(float64(billed) / elapsedFrac))
+	projectedBytes := uint64(math.Round(float64(billed) / elapsedFrac * float64(cycleTotalDays)))
+	if projectedBytes < billed {
+		projectedBytes = billed
+	}
 
 	return &protocol.SysTrafficStats{
-		Config:      cfg,
-		Interface:   iface,
-		CycleStart:  cycleKey,
-		CycleEnd:    end.Format("2006-01-02"),
-		DaysLeft:    daysLeft,
+		Config:          cfg,
+		Interface:       iface,
+		CycleStart:      cycleKey,
+		CycleEnd:        end.Format("2006-01-02"),
+		DaysLeft:        daysLeft,
+		DaysElapsed:     daysElapsed,
+		CycleTotalDays:  cycleTotalDays,
 		Today:           today,
 		Cycle:           cycle,
 		PrevCycle:       prevCycle,
@@ -385,11 +441,199 @@ func (t *TrafficTracker) Snapshot(now time.Time, orderedIfaces []string) *protoc
 		YearBilledBytes: yearBilled,
 		PrevYear:        prevYearTotals,
 		BilledBytes:     billed,
-		UsedPct:     usedPct,
-		RecentDays:  recent,
-		PerNicCycle: perNic,
-		TrackedAt:   now.Unix(),
+		DailyAvgBytes:   dailyAvgBytes,
+		ProjectedBytes:  projectedBytes,
+		UsedPct:         usedPct,
+		RecentDays:      recent,
+		PerNicCycle:     perNic,
+		TrackedAt:       now.Unix(),
 	}
+}
+
+// Report builds a rich multi-granularity report (24h hourly, 30d daily, current cycle days, 12-month annual)
+// for the dedicated Traffic Analytics tab.
+func (t *TrafficTracker) Report(now time.Time, selectedYear int, ifaceOverride string, orderedIfaces []string) *protocol.SysTrafficReport {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	cfg := normalizeTrafficConfig(t.state.Config)
+	if selectedYear < 2000 || selectedYear > 2100 {
+		selectedYear = now.Year()
+	}
+
+	ifaceList := t.listSortedInterfacesLocked(orderedIfaces)
+	iface := strings.TrimSpace(ifaceOverride)
+	if iface == "" {
+		iface = t.pickActiveInterfaceLocked(orderedIfaces)
+	}
+
+	origCfgIface := t.state.Config.Interface
+	t.state.Config.Interface = iface
+	t.mu.Unlock()
+	summary := t.Snapshot(now, orderedIfaces)
+	t.mu.Lock()
+	t.state.Config.Interface = origCfgIface
+	summary.Config = cfg
+
+	// 1. Last 24 hours (oldest -> newest)
+	hourly24 := make([]protocol.SysTrafficHour, 0, 24)
+	nicHours := t.state.Hourly[iface]
+	curHour := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location())
+	for i := 23; i >= 0; i-- {
+		ht := curHour.Add(-time.Duration(i) * time.Hour)
+		hk := ht.Format("2006-01-02T15")
+		var c trafficCounters
+		if nicHours != nil {
+			c = nicHours[hk]
+		}
+		hourly24 = append(hourly24, protocol.SysTrafficHour{
+			Hour:    hk,
+			Label:   ht.Format("15:00"),
+			RxBytes: c.Rx,
+			TxBytes: c.Tx,
+		})
+	}
+
+	// 2. Last 30 days (oldest -> newest)
+	daily30 := make([]protocol.SysTrafficDay, 0, 30)
+	nicDays := t.state.Daily[iface]
+	for i := 29; i >= 0; i-- {
+		dt := now.AddDate(0, 0, -i)
+		dk := dt.Format("2006-01-02")
+		var c trafficCounters
+		if nicDays != nil {
+			c = nicDays[dk]
+		}
+		daily30 = append(daily30, protocol.SysTrafficDay{
+			Date:    dk,
+			RxBytes: c.Rx,
+			TxBytes: c.Tx,
+		})
+	}
+
+	// 3. Every day inside the current billing cycle [start, end)
+	start, end := billingCycleBounds(now, cfg.ResetDay)
+	cycleDays := make([]protocol.SysTrafficDay, 0, 31)
+	for cur := start; cur.Before(end); cur = cur.AddDate(0, 0, 1) {
+		dk := cur.Format("2006-01-02")
+		var c trafficCounters
+		if nicDays != nil {
+			c = nicDays[dk]
+		}
+		cycleDays = append(cycleDays, protocol.SysTrafficDay{
+			Date:    dk,
+			RxBytes: c.Rx,
+			TxBytes: c.Tx,
+		})
+	}
+
+	// 4. 12 months (Jan..Dec) for selectedYear
+	calibCycleKey := start.Format("2006-01-02")
+	calibActive := t.state.Calibration.CycleStart == calibCycleKey &&
+		(t.state.Calibration.Interface == "" || t.state.Calibration.Interface == iface)
+	calibMonthKey := ""
+	if calibActive && len(t.state.Calibration.CycleStart) >= 7 {
+		calibMonthKey = t.state.Calibration.CycleStart[:7]
+	}
+
+	monthly12 := make([]protocol.SysTrafficMonth, 0, 12)
+	var yearRx, yearTx uint64
+	activeMonths := 0
+	for m := time.January; m <= time.December; m++ {
+		ms := time.Date(selectedYear, m, 1, 0, 0, 0, 0, now.Location())
+		me := ms.AddDate(0, 1, 0)
+		mk := ms.Format("2006-01")
+		p := t.sumRangeLocked(iface, ms, me)
+		if calibMonthKey == mk {
+			p.RxBytes = applySignedOffset(p.RxBytes, t.state.Calibration.OffsetRx)
+			p.TxBytes = applySignedOffset(p.TxBytes, t.state.Calibration.OffsetTx)
+		}
+		billed := computeBilledBytes(p.RxBytes, p.TxBytes, cfg.BillingMode)
+		if billed > 0 {
+			activeMonths++
+		}
+		yearRx += p.RxBytes
+		yearTx += p.TxBytes
+		monthly12 = append(monthly12, protocol.SysTrafficMonth{
+			Month:       mk,
+			MonthNum:    int(m),
+			RxBytes:     p.RxBytes,
+			TxBytes:     p.TxBytes,
+			BilledBytes: billed,
+		})
+	}
+	yearBilled := computeBilledBytes(yearRx, yearTx, cfg.BillingMode)
+	var monthAvg uint64
+	if activeMonths > 0 {
+		monthAvg = yearBilled / uint64(activeMonths)
+	}
+
+	yearSet := map[int]struct{}{now.Year(): {}}
+	for dk := range nicDays {
+		if len(dk) >= 4 {
+			if y, err := time.Parse("2006", dk[:4]); err == nil {
+				yearSet[y.Year()] = struct{}{}
+			}
+		}
+	}
+	yearSet[selectedYear] = struct{}{}
+	availYears := make([]int, 0, len(yearSet))
+	for y := range yearSet {
+		availYears = append(availYears, y)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(availYears)))
+
+	return &protocol.SysTrafficReport{
+		Summary:        *summary,
+		SelectedYear:   selectedYear,
+		AvailableYears: availYears,
+		Hourly24:       hourly24,
+		Daily30:        daily30,
+		CycleDays:      cycleDays,
+		Monthly12:      monthly12,
+		YearRxBytes:    yearRx,
+		YearTxBytes:    yearTx,
+		YearBilled:     yearBilled,
+		MonthAvgBytes:  monthAvg,
+		Interfaces:     ifaceList,
+	}
+}
+
+func (t *TrafficTracker) listSortedInterfacesLocked(orderedIfaces []string) []string {
+	cands := make([]string, 0, len(orderedIfaces)+len(t.state.LastRaw)+len(t.state.Daily))
+	seen := make(map[string]struct{})
+	add := func(k string) {
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			cands = append(cands, k)
+		}
+	}
+	for _, k := range orderedIfaces {
+		add(k)
+	}
+	for k := range t.state.LastRaw {
+		add(k)
+	}
+	for k := range t.state.Daily {
+		add(k)
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		pi := trafficNicRank(cands[i])
+		pj := trafficNicRank(cands[j])
+		if pi != pj {
+			return pi < pj
+		}
+		ri := t.state.LastRaw[cands[i]]
+		rj := t.state.LastRaw[cands[j]]
+		if ri.Rx+ri.Tx != rj.Rx+rj.Tx {
+			return (ri.Rx + ri.Tx) > (rj.Rx + rj.Tx)
+		}
+		return cands[i] < cands[j]
+	})
+	return cands
 }
 
 func (t *TrafficTracker) pickActiveInterfaceLocked(orderedIfaces []string) string {
