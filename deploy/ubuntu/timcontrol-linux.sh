@@ -1,4 +1,4 @@
-!/usr/bin/env bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 # WANG Control Ubuntu / Linux 一键安装与全生命周期管理工具
