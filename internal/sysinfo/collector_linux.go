@@ -155,6 +155,7 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 	var netIfaces []protocol.SysNetInterface
 	if b, err := os.ReadFile("/proc/net/dev"); err == nil {
 		raws := parseProcNetDev(string(b))
+		sharedTraffic.RecordSamples(raws, now)
 		for _, r := range raws {
 			var rxRate, txRate float64
 			if prev, ok := c.prevNet[r.Name]; ok {
@@ -188,6 +189,12 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 		})
 	}
 
+	orderedNicNames := make([]string, 0, len(netIfaces))
+	for _, n := range netIfaces {
+		orderedNicNames = append(orderedNicNames, n.Name)
+	}
+	trafficSnap := sharedTraffic.Snapshot(now, orderedNicNames)
+
 	// 5. Disk mounts
 	disks := collectDiskMounts()
 
@@ -219,6 +226,7 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 		NetInterfaces: netIfaces,
 		Disks:         disks,
 		Processes:     procs,
+		Traffic:       trafficSnap,
 		SampledAt:     now.Unix(),
 	}, nil
 }

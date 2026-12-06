@@ -43,6 +43,7 @@ import {
   H264FramePacket,
   HostInfo,
   SysStats,
+  TrafficConfigUpdate,
 } from '../lib/protocol';
 import { AppSettings, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
@@ -692,6 +693,34 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       sess.requestSysStats(reqId);
     });
   }, []);
+
+  const updateTrafficConfig = useCallback(
+    (
+      cfg: TrafficConfigUpdate
+    ): Promise<{ ok: boolean; stats?: SysStats; error?: string }> => {
+      const sess = sessionRef.current;
+      if (!sess) {
+        return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+      }
+      const reqId = `trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return new Promise((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingControlRef.current.delete(reqId);
+          resolve({ ok: false, error: '保存流量设置超时' });
+        }, 8000);
+        pendingControlRef.current.set(reqId, (resp) => {
+          clearTimeout(timer);
+          resolve({
+            ok: Boolean(resp.ok),
+            stats: resp.sys_stats,
+            error: resp.error || undefined,
+          });
+        });
+        sess.requestSetTrafficConfig(reqId, cfg);
+      });
+    },
+    []
+  );
 
   const upgradeRemoteAgent = useCallback(
     (repo: string, token: string, force = false): Promise<AgentUpgradeOutcome> => {
@@ -2063,6 +2092,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             latency={latency}
             latencyHistory={latencyHistory}
             fetchSysStats={fetchSysStats}
+            onUpdateTrafficConfig={updateTrafficConfig}
             onOpenTerminal={() => onChangeView('terminal')}
             onRequestUpgrade={() => setShowUpgradeConfirm(true)}
           />

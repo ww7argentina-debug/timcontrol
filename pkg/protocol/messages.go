@@ -260,6 +260,50 @@ type SysProcess struct {
 	MemPct   float64 `json:"mem_pct"`
 }
 
+type SysTrafficConfig struct {
+	ResetDay    int    `json:"reset_day"`              // 1..31, default 1 (natural calendar month)
+	QuotaBytes  uint64 `json:"quota_bytes,omitempty"`  // 0 = unlimited
+	BillingMode string `json:"billing_mode,omitempty"` // "both" | "tx" | "rx" | "max"
+	Interface   string `json:"interface,omitempty"`    // "" = auto primary NIC
+}
+
+type SysTrafficPeriod struct {
+	RxBytes uint64 `json:"rx_bytes"`
+	TxBytes uint64 `json:"tx_bytes"`
+}
+
+type SysTrafficDay struct {
+	Date    string `json:"date"` // "YYYY-MM-DD"
+	RxBytes uint64 `json:"rx_bytes"`
+	TxBytes uint64 `json:"tx_bytes"`
+}
+
+type SysTrafficStats struct {
+	Config      SysTrafficConfig            `json:"config"`
+	Interface   string                      `json:"interface"`
+	CycleStart  string                      `json:"cycle_start"` // inclusive "YYYY-MM-DD"
+	CycleEnd    string                      `json:"cycle_end"`   // exclusive "YYYY-MM-DD" (next reset date)
+	DaysLeft    int                         `json:"days_left"`
+	Today       SysTrafficPeriod            `json:"today"`
+	Cycle       SysTrafficPeriod            `json:"cycle"`
+	PrevCycle   SysTrafficPeriod            `json:"prev_cycle"`
+	BilledBytes uint64                      `json:"billed_bytes"`
+	UsedPct     float64                     `json:"used_pct"`
+	RecentDays  []SysTrafficDay             `json:"recent_days,omitempty"`
+	PerNicCycle map[string]SysTrafficPeriod `json:"per_nic_cycle,omitempty"`
+	TrackedAt   int64                       `json:"tracked_at"`
+}
+
+type TrafficConfigUpdate struct {
+	ResetDay     int    `json:"reset_day"`
+	QuotaBytes   uint64 `json:"quota_bytes"`
+	BillingMode  string `json:"billing_mode"`
+	Interface    string `json:"interface,omitempty"`
+	Calibrate    bool   `json:"calibrate,omitempty"`
+	CalibTxBytes uint64 `json:"calib_tx_bytes,omitempty"`
+	CalibRxBytes uint64 `json:"calib_rx_bytes,omitempty"`
+}
+
 type SysStats struct {
 	Hostname      string            `json:"hostname"`
 	OSPretty      string            `json:"os_pretty"`
@@ -284,20 +328,22 @@ type SysStats struct {
 	NetInterfaces []SysNetInterface `json:"net_interfaces,omitempty"`
 	Disks         []SysDiskMount    `json:"disks,omitempty"`
 	Processes     []SysProcess      `json:"processes,omitempty"`
+	Traffic       *SysTrafficStats  `json:"traffic,omitempty"`
 	SampledAt     int64             `json:"sampled_at"`
 }
 
 type ControlReq struct {
-	ReqID        string          `json:"req_id"`
-	Op           string          `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats"
-	GitHubRepo   string          `json:"github_repo,omitempty"`
-	GitHubToken  string          `json:"github_token,omitempty"`
-	Force        bool            `json:"force,omitempty"`
-	NewSecret    string          `json:"new_secret,omitempty"`
-	Relays       []RelaySyncItem `json:"relays,omitempty"`
-	KeepLoopback *bool           `json:"keep_loopback,omitempty"`
-	DisplayIndex int             `json:"display_index,omitempty"`
-	ScalePercent int             `json:"scale_percent,omitempty"`
+	ReqID         string               `json:"req_id"`
+	Op            string               `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config"
+	GitHubRepo    string               `json:"github_repo,omitempty"`
+	GitHubToken   string               `json:"github_token,omitempty"`
+	Force         bool                 `json:"force,omitempty"`
+	NewSecret     string               `json:"new_secret,omitempty"`
+	Relays        []RelaySyncItem      `json:"relays,omitempty"`
+	KeepLoopback  *bool                `json:"keep_loopback,omitempty"`
+	DisplayIndex  int                  `json:"display_index,omitempty"`
+	ScalePercent  int                  `json:"scale_percent,omitempty"`
+	TrafficConfig *TrafficConfigUpdate `json:"traffic_config,omitempty"`
 }
 
 type ControlResp struct {

@@ -877,6 +877,35 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			OK:       true,
 			SysStats: st,
 		})
+
+	case "set_traffic_config":
+		if req.TrafficConfig == nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "missing traffic_config",
+			})
+			return
+		}
+		if _, err := hoststats.UpdateTrafficConfig(*req.TrafficConfig); err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "保存流量配置失败: " + err.Error(),
+			})
+			return
+		}
+		st, _ := hoststats.Collect()
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:    req.ReqID,
+			Op:       req.Op,
+			OK:       true,
+			Updated:  true,
+			Message:  "月度流量统计配置已保存",
+			SysStats: st,
+		})
 	default:
 		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
 			ReqID: req.ReqID,

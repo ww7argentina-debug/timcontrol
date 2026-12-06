@@ -19,6 +19,7 @@ import {
   RelayEndpointRef,
   SessionConfig,
   DeviceInfo,
+  TrafficConfigUpdate,
 } from './protocol';
 import { normalizeRelayKey } from './relayClient';
 import { MainWSEvent, RouteMode } from '../types';
@@ -1237,6 +1238,14 @@ export class TimControlSession {
     this.sendJSON(MsgType.ControlReq, {
       req_id: reqId,
       op: 'sys_stats',
+    });
+  }
+
+  public requestSetTrafficConfig(reqId: string, cfg: TrafficConfigUpdate): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'set_traffic_config',
+      traffic_config: cfg,
     });
   }
 

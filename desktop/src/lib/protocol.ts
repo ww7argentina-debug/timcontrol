@@ -171,6 +171,52 @@ export interface SysProcess {
   mem_pct: number;
 }
 
+export type TrafficBillingMode = 'both' | 'tx' | 'rx' | 'max';
+
+export interface SysTrafficConfig {
+  reset_day: number; // 1..31, default 1 (natural calendar month)
+  quota_bytes?: number; // 0 = unlimited
+  billing_mode?: TrafficBillingMode;
+  interface?: string;
+}
+
+export interface SysTrafficPeriod {
+  rx_bytes: number;
+  tx_bytes: number;
+}
+
+export interface SysTrafficDay {
+  date: string; // "YYYY-MM-DD"
+  rx_bytes: number;
+  tx_bytes: number;
+}
+
+export interface SysTrafficStats {
+  config: SysTrafficConfig;
+  interface: string;
+  cycle_start: string;
+  cycle_end: string;
+  days_left: number;
+  today: SysTrafficPeriod;
+  cycle: SysTrafficPeriod;
+  prev_cycle: SysTrafficPeriod;
+  billed_bytes: number;
+  used_pct: number;
+  recent_days?: SysTrafficDay[];
+  per_nic_cycle?: Record<string, SysTrafficPeriod>;
+  tracked_at: number;
+}
+
+export interface TrafficConfigUpdate {
+  reset_day: number;
+  quota_bytes: number;
+  billing_mode: TrafficBillingMode;
+  interface?: string;
+  calibrate?: boolean;
+  calib_tx_bytes?: number;
+  calib_rx_bytes?: number;
+}
+
 export interface SysStats {
   hostname: string;
   os_pretty: string;
@@ -195,6 +241,7 @@ export interface SysStats {
   net_interfaces?: SysNetInterface[];
   disks?: SysDiskMount[];
   processes?: SysProcess[];
+  traffic?: SysTrafficStats;
   sampled_at: number;
 }
 

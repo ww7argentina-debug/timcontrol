@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/timcontrol/timcontrol/internal/session"
+	hoststats "github.com/timcontrol/timcontrol/internal/sysinfo"
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 	"github.com/timcontrol/timcontrol/pkg/sysinfo"
@@ -98,6 +100,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	} else {
 		log.Printf("  VPS Relay:  (not configured - LAN direct only)")
 	}
+
+	cfgPath := a.cfg.ConfigPath
+	if cfgPath == "" {
+		cfgPath = config.DefaultAgentConfigPath()
+	}
+	hoststats.InitTrafficTracker(ctx, filepath.Join(filepath.Dir(cfgPath), "traffic.json"))
 
 	if a.cfg.EnableLAN {
 		go a.serveDirectLAN(ctx)
