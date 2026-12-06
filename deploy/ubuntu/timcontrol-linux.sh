@@ -3,11 +3,11 @@ set -euo pipefail
 
 # WANG Control Ubuntu / Linux 一键安装与全生命周期管理工具
 #
-# 1) 家庭/局域网 Ubuntu 桌面一键安装（自动配置 X11 + 防火墙 + root 服务）：
-#   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
+# 1) 家庭/局域网 Ubuntu/Debian 桌面一键安装（免手动 sudo，自动配置 X11 + 防火墙 + root 服务）：
+#   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh
 #
-# 2) 公网 1C1G Ubuntu VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）：
-#   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
+# 2) 公网 1C1G Ubuntu/Debian VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书/DNS）：
+#   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-vps --domain 你的域名
 #
 # 3) 常用管理命令：
 #   sudo timcontrol-ctl status                                   # 查看状态、密钥与中转配置
@@ -26,7 +26,11 @@ AGENT_BIN="/usr/local/bin/timcontrol-agent"
 RELAY_BIN="/usr/local/bin/timcontrol-relay"
 
 if [[ $EUID -ne 0 ]]; then
-  echo "请使用 sudo 或 root 权限运行本脚本。"
+  _self_base="$(basename "$0" 2>/dev/null || echo bash)"
+  if command -v sudo >/dev/null 2>&1 && [[ -f "$0" && "$_self_base" != "bash" && "$_self_base" != "sh" && "$_self_base" != "-bash" ]]; then
+    exec sudo -E bash "$0" "$@"
+  fi
+  echo "请使用 root 权限运行本脚本（非 root 用户请使用 curl ... -o /tmp/tc.sh && bash /tmp/tc.sh ... 或先切换 root）。" >&2
   exit 1
 fi
 
@@ -132,10 +136,31 @@ detect_lan_ip() {
 
 detect_public_ip() {
   local ip=""
-  ip="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || true)"
-  [[ -z "$ip" ]] && ip="$(curl -4 -fsSL --max-time 4 https://ifconfig.me/ip 2>/dev/null || true)"
+  ip="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ -z "$ip" ]] && ip="$(curl -4 -fsSL --max-time 4 https://ifconfig.me/ip 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ -z "$ip" ]] && ip="$(curl -4 -fsSL --max-time 4 https://icanhazip.com 2>/dev/null | tr -d '[:space:]' || true)"
   [[ -z "$ip" ]] && ip="$(detect_lan_ip)"
   echo "${ip:-YOUR_VPS_IP}"
+}
+
+resolve_domain_ipv4() {
+  local dom="$1"
+  local ip=""
+  [[ -z "$dom" ]] && return 0
+  if command -v getent >/dev/null 2>&1; then
+    ip="$(getent ahostsv4 "$dom" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+  fi
+  if [[ -z "$ip" ]] && command -v dig >/dev/null 2>&1; then
+    ip="$(dig +short A "$dom" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+  fi
+  if [[ -z "$ip" ]] && command -v python3 >/dev/null 2>&1; then
+    ip="$(python3 -c 'import socket,sys
+try:
+    print(socket.gethostbyname(sys.argv[1]))
+except Exception:
+    pass' "$dom" 2>/dev/null || true)"
+  fi
+  echo "$ip"
 }
 
 has_graphical_desktop() {
@@ -400,6 +425,27 @@ open_firewall_tcp_port() {
   local port="$1"
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "${port}/tcp" >/dev/null 2>&1 || true
+    echo "  → 已在 UFW 防火墙放行 TCP ${port}"
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd --add-port="${port}/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="${port}/tcp" >/dev/null 2>&1 || true
+    echo "  → 已在 firewalld 防火墙放行 TCP ${port}"
+  fi
+  if command -v nft >/dev/null 2>&1; then
+    local nft_rules
+    nft_rules="$(nft list ruleset 2>/dev/null || true)"
+    if echo "$nft_rules" | grep -Eq 'hook input.*policy drop'; then
+      if ! echo "$nft_rules" | grep -Eq "tcp dport ${port}[[:space:]]+accept"; then
+        if nft list chain inet filter input >/dev/null 2>&1; then
+          nft insert rule inet filter input tcp dport "$port" accept 2>/dev/null && \
+            echo "  → 已在 nftables (inet filter input) 放行 TCP ${port}" || true
+        elif nft list chain ip filter input >/dev/null 2>&1; then
+          nft insert rule ip filter input tcp dport "$port" accept 2>/dev/null && \
+            echo "  → 已在 nftables (ip filter input) 放行 TCP ${port}" || true
+        fi
+      fi
+    fi
   fi
   if command -v iptables >/dev/null 2>&1; then
     if iptables -S INPUT 2>/dev/null | grep -Eq '(-j REJECT|-j DROP|-P INPUT DROP)'; then
@@ -929,6 +975,7 @@ do_install_vps() {
   echo "  ✅ WANG Control VPS 一键部署全部完成！（1C1G 零冗余模式）"
   echo "----------------------------------------------------------------"
   echo "  已装组件         : ${relay_ver} + ${agent_ver}"
+  echo "  本机公网 IPv4    : ${pub_ip}"
   if [[ "$auto_tls_enabled" == "1" ]]; then
     echo "  中转监听         : :${TLS_PORT} (原生 HTTPS/WSS) + 127.0.0.1:${RELAY_PORT} (本地回环)"
   else
@@ -958,8 +1005,8 @@ do_install_vps() {
   if [[ -n "$DOMAIN" && "$auto_tls_enabled" != "1" ]]; then
     join_relay_url="ws://${DOMAIN}:${RELAY_PORT}"
   fi
-  echo "  其他海外 VPS 接入本中转（一行命令，直接复制运行）："
-  echo "    curl -fsSL https://github.com/${REPO}/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-agent --relay \"${join_relay_url}\" --relay-secret \"${RELAY_SECRET}\" --group \"Overseas VPS\" --no-lan"
+  echo "  其他海外 VPS 接入本中转（一行命令，免开端口/免 sudo，直接复制运行）："
+  echo "    curl -fsSL https://github.com/${REPO}/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-agent --relay \"${join_relay_url}\" --relay-secret \"${RELAY_SECRET}\" --group \"Overseas VPS\" --no-lan"
   echo "----------------------------------------------------------------"
   echo "  下一步："
   echo "    1. 回到 Mac 端「偏好设置 → 中转 VPS」填写上方中转地址与密钥并保存，侧边栏自动出现「${final_name}」。"
@@ -1071,6 +1118,11 @@ do_enable_tls() {
 
   local local_ok="0"
   local pub_ok="0"
+  local pub_direct_ok="0"
+  local pub_ip dns_ip
+  pub_ip="$(detect_public_ip)"
+  dns_ip="$(resolve_domain_ipv4 "$DOMAIN")"
+
   if [[ "$tls_mode" == "file" ]]; then
     if curl -kfsS --max-time 4 "https://127.0.0.1:${TLS_PORT}/health" >/dev/null 2>&1; then
       local_ok="1"
@@ -1087,14 +1139,21 @@ do_enable_tls() {
     if curl -fsS --max-time "$wait_sec" "$test_url" >/dev/null 2>&1; then
       pub_ok="1"
       local_ok="1"
+      pub_direct_ok="1"
+    elif [[ "$pub_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      # Bypass stale DNS/DDNS to verify whether our actual public IP:port is reachable!
+      if curl -fsS --max-time 5 --resolve "${DOMAIN}:${TLS_PORT}:${pub_ip}" "$test_url" >/dev/null 2>&1 || \
+         curl -kfsS --max-time 5 "https://${pub_ip}:${TLS_PORT}/health" >/dev/null 2>&1; then
+        pub_direct_ok="1"
+        local_ok="1"
+      fi
     fi
   fi
 
   local wss_url="wss://${DOMAIN:-你的域名}"
   [[ "$TLS_PORT" != "443" ]] && wss_url="${wss_url}:${TLS_PORT}"
-  local rsec pub_ip
+  local rsec
   rsec="$(read_json_field "${CONFIG_DIR}/relay.json" "relay_secret")"
-  pub_ip="$(detect_public_ip)"
 
   echo ""
   echo "================================================================"
@@ -1106,6 +1165,8 @@ do_enable_tls() {
   echo "----------------------------------------------------------------"
   echo "  公网监听     : :${TLS_PORT} (HTTPS / WSS)"
   echo "  本地回环     : 127.0.0.1:${RELAY_PORT} (本机 Agent 零延迟直连)"
+  echo "  本机公网 IP  : ${pub_ip}"
+  [[ -n "$DOMAIN" ]] && echo "  域名当前解析 : ${dns_ip:-未解析 (无 A 记录)}"
   if [[ "$tls_mode" == "autocert" ]]; then
     echo "  TLS 证书     : Let's Encrypt 自动签发/续期 (${CONFIG_DIR}/certs)"
   else
@@ -1114,11 +1175,21 @@ do_enable_tls() {
   echo "  中转地址     : ${wss_url}"
   [[ -n "$rsec" ]] && echo "  中转密钥     : ${rsec}"
   if [[ "$pub_ok" == "1" ]]; then
-    echo "  连通性校验   : ✅ 公网 HTTPS 证书与端口完全打通！"
+    echo "  连通性校验   : ✅ 公网 HTTPS 证书与端口完全打通！（${DOMAIN} → ${dns_ip:-$pub_ip}:${TLS_PORT}）"
+  elif [[ -n "$DOMAIN" && -z "$dns_ip" ]]; then
+    echo "  连通性校验   : ⚠️ 域名 ${DOMAIN} 尚未配置 A 记录！请将 DNS A 记录指向本机公网 IP：${pub_ip}"
+  elif [[ -n "$DOMAIN" && -n "$dns_ip" && "$pub_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && "$dns_ip" != "$pub_ip" ]]; then
+    if [[ "$pub_direct_ok" == "1" ]]; then
+      echo "  连通性校验   : ⚠️ DNS/DDNS 未同步！${DOMAIN} 当前解析为 ${dns_ip}，但本机真实公网 IP 是 ${pub_ip}"
+      echo "                 ✅ 已实测直连 ${pub_ip}:${TLS_PORT} 完全打通！刷新 DDNS/DNS 指向 ${pub_ip} 后客户端即自动变绿。"
+    else
+      echo "  连通性校验   : ⚠️ DNS/DDNS 不一致！${DOMAIN} 当前指向 ${dns_ip}，但本机真实公网 IP 是 ${pub_ip}"
+      echo "                 → 请先更新 ${DOMAIN} 的 DNS/DDNS 指向 ${pub_ip}（若套了 CDN 代理，请确认开启 WebSocket 并允许回源）。"
+    fi
   elif [[ "$tls_mode" == "autocert" ]]; then
-    echo "  连通性校验   : ⚠️ 自动签发尚未完成 — 请确认 ① ${DOMAIN} 的 DNS A 记录指向 ${pub_ip}，② 云厂商安全组已放行 TCP 443（无需 80 端口），放行后首次连接即自动签发！"
+    echo "  连通性校验   : ⚠️ 自动签发尚未完成 — DNS 已指向 ${dns_ip}，请确认云厂商安全组/上游防火墙已放行 TCP 443（无需 80 端口），放行后首次连接即自动签发！"
   elif [[ "$local_ok" == "1" ]]; then
-    echo "  连通性校验   : ✅ 本机 443 TLS 正常；⚠️ 公网访问未通，请在云厂商安全列表放行 TCP ${TLS_PORT}！"
+    echo "  连通性校验   : ✅ 本机 ${TLS_PORT} TLS 正常；⚠️ 公网 ${pub_ip}:${TLS_PORT} 未通（可能是云厂商安全组未放行 TCP ${TLS_PORT}，或 NAT 机仅开放商家指定高位端口，可用 timcontrol-ctl enable-tls --domain ${DOMAIN} --tls-port <端口> 切换，或直接作为纯被控机挂到已有中转免开端口）。"
   else
     echo "  连通性校验   : ⚠️ 请执行 journalctl -u timcontrol-relay -n 20 查看日志"
   fi
@@ -1264,11 +1335,11 @@ case "$CMD" in
     cat <<EOF
 WANG Control Ubuntu / Linux 一键管理工具
 
-1) 局域网 Ubuntu 桌面一键安装（自动配置 X11 + 防火墙 + root 服务）:
-   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
+1) 局域网 Ubuntu/Debian 桌面一键安装（免手动 sudo，自动配置 X11 + 防火墙 + root 服务）:
+   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh
 
-2) 公网 1C1G VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书）:
-   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
+2) 公网 1C1G VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书/DNS）:
+   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-vps --domain 你的域名
 
 子命令用法:
   sudo timcontrol-ctl install-vps     [--domain D] [--port 17880] [--name N] [--access-secret K] [--relay-secret S]

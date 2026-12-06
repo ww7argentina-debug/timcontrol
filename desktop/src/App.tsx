@@ -953,7 +953,7 @@ export const App: React.FC = () => {
                 配置中转 VPS 与密钥
               </button>
               <button className="btn" onClick={() => setShowAddManual(true)}>
-                添加局域网主机
+                添加主机
               </button>
             </div>
           </div>
@@ -1004,6 +1004,13 @@ export const App: React.FC = () => {
       {showAddManual && (
         <AddManualModal
           existingGroups={existingGroups}
+          enabledRelays={enabledRelays}
+          defaultAccessSecret={settings.defaultAccessSecret}
+          githubRepo={settings.githubRepo}
+          onOpenRelaySettings={() => {
+            setShowAddManual(false);
+            setSettingsModalTab('relay');
+          }}
           onAdd={addManualDevice}
           onClose={() => setShowAddManual(false)}
         />

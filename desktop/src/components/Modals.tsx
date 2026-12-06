@@ -107,13 +107,24 @@ function buildVpsDeployCommand(rawUrl: string, secret: string, repo: string): st
   if (sec) {
     args.push('--relay-secret', shellSafeArg(sec));
   }
-  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- ${args.join(' ')}`;
+  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh ${args.join(' ')}`;
 }
 
-function buildNewAgentDeployCommand(relays: RelayEntry[], repo: string): string {
+function buildNewAgentDeployCommand(
+  relays: RelayEntry[],
+  repo: string,
+  opts?: { name?: string; accessSecret?: string; group?: string }
+): string {
   const cleanRepo = (repo || 'ww7argentina-debug/timcontrol').trim();
   const active = relays.filter((r) => r.enabled && r.url.trim());
-  const args: string[] = ['install-agent', '--no-lan', '--group', shellSafeArg('Overseas VPS')];
+  const groupName = (opts?.group || 'Overseas VPS').trim() || 'Overseas VPS';
+  const args: string[] = ['install-agent', '--no-lan', '--group', shellSafeArg(groupName)];
+  if (opts?.name && opts.name.trim()) {
+    args.push('--name', shellSafeArg(opts.name.trim()));
+  }
+  if (opts?.accessSecret && opts.accessSecret.trim()) {
+    args.push('--access-secret', shellSafeArg(opts.accessSecret.trim()));
+  }
   if (active.length > 0) {
     args.push('--relay', shellSafeArg(active[0].url.trim()));
     const firstSec = active[0].secret.trim();
@@ -125,7 +136,7 @@ function buildNewAgentDeployCommand(relays: RelayEntry[], repo: string): string 
       args.push('--extra-relay', shellSafeArg(pair));
     }
   }
-  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- ${args.join(' ')}`;
+  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh ${args.join(' ')}`;
 }
 
 export interface HostRelayStatusSummary {
@@ -197,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.34');
+  const [appVersion, setAppVersion] = useState('0.6.35');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -1380,11 +1391,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
 interface AddManualModalProps {
   existingGroups: string[];
+  enabledRelays?: RelayEntry[];
+  defaultAccessSecret?: string;
+  githubRepo?: string;
+  onOpenRelaySettings?: () => void;
   onAdd: (dev: ManualDevice) => void;
   onClose: () => void;
 }
 
-export const AddManualModal: React.FC<AddManualModalProps> = ({ existingGroups, onAdd, onClose }) => {
+export const AddManualModal: React.FC<AddManualModalProps> = ({
+  existingGroups,
+  enabledRelays = [],
+  defaultAccessSecret = '',
+  githubRepo = 'ww7argentina-debug/timcontrol',
+  onOpenRelaySettings,
+  onAdd,
+  onClose,
+}) => {
   const normalizedGroups = React.useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
@@ -1398,6 +1421,17 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ existingGroups, 
     return out;
   }, [existingGroups]);
 
+  const activeRelays = React.useMemo(
+    () => enabledRelays.filter((r) => r.enabled && r.url.trim()),
+    [enabledRelays]
+  );
+
+  const [mode, setMode] = useState<'vps' | 'lan'>(activeRelays.length > 0 ? 'vps' : 'lan');
+  const [vpsName, setVpsName] = useState('');
+  const [vpsSecret, setVpsSecret] = useState(defaultAccessSecret.trim());
+  const [showVpsSec, setShowVpsSec] = useState(false);
+  const [copiedVpsCmd, setCopiedVpsCmd] = useState(false);
+
   const [name, setName] = useState('家庭主机');
   const [group, setGroup] = useState(normalizedGroups[0] || 'Home LAN');
   const [groupOpen, setGroupOpen] = useState(false);
@@ -1408,6 +1442,31 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ existingGroups, 
   const [os, setOs] = useState('windows');
   const [accessSecret, setAccessSecret] = useState('');
   const [showSec, setShowSec] = useState(false);
+
+  const vpsJoinCommand = React.useMemo(
+    () =>
+      buildNewAgentDeployCommand(activeRelays, githubRepo, {
+        name: vpsName,
+        accessSecret: vpsSecret,
+        group: 'Overseas VPS',
+      }),
+    [activeRelays, githubRepo, vpsName, vpsSecret]
+  );
+
+  const handleCopyVpsCmd = async () => {
+    if (activeRelays.length === 0) return;
+    try {
+      if (window.timcontrol?.writeClipboard) {
+        await window.timcontrol.writeClipboard(vpsJoinCommand);
+      } else {
+        await navigator.clipboard.writeText(vpsJoinCommand);
+      }
+      setCopiedVpsCmd(true);
+      window.setTimeout(() => setCopiedVpsCmd(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   useEffect(() => {
     if (!groupOpen) return;
@@ -1447,176 +1506,319 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({ existingGroups, 
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card" style={{ width: 476 }}>
-        <div className="modal-title" style={{ marginBottom: 6 }}>
+      <div className="modal-card" style={{ width: 516 }}>
+        <div className="modal-title" style={{ marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <span className="settings-nav-icon blue">
               <Plus size={14} />
             </span>
-            <span>手动添加局域网主机</span>
+            <span>添加主机</span>
           </div>
           <button className="btn btn-icon" onClick={onClose} title="关闭" aria-label="关闭">
             <X size={14} />
           </button>
         </div>
-        <div className="settings-pane-sub" style={{ marginBottom: 16 }}>
-          用于手动录入局域网内或跨子网固定 IP 直连主机（外网 VPS 请在侧边栏上方「中转 VPS → 配置」自动接入）
-        </div>
 
-        <div className="settings-group-card" style={{ marginBottom: 12 }}>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <div className="field" style={{ flex: 1 }}>
-              <label>设备备注名称</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 Unraid-Win11 / 海外VPS" />
-            </div>
-            <div className="field" style={{ flex: 1 }}>
-              <label>设备分组（可选已有或输入新建）</label>
-              <div className="group-combobox" ref={groupBoxRef}>
-                <input
-                  className="group-combobox-input"
-                  value={group}
-                  onFocus={() => {
-                    setGroupOpen(true);
-                    setGroupFiltering(false);
-                  }}
-                  onChange={(e) => {
-                    setGroup(e.target.value);
-                    setGroupOpen(true);
-                    setGroupFiltering(true);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape' && groupOpen) {
-                      e.stopPropagation();
-                      setGroupOpen(false);
-                      setGroupFiltering(false);
-                    }
-                  }}
-                  placeholder="选择已有分组或输入新建"
-                />
-                <button
-                  type="button"
-                  className={`group-combobox-toggle ${groupOpen ? 'open' : ''}`}
-                  tabIndex={-1}
-                  title={groupOpen ? '收起分组列表' : '选择已有分组'}
-                  onClick={() => {
-                    setGroupOpen((v) => !v);
-                    setGroupFiltering(false);
-                  }}
-                >
-                  <ChevronDown size={14} />
-                </button>
-                {groupOpen && (
-                  <div className="group-combobox-menu">
-                    {matchedGroups.map((g) => {
-                      const selected = g.toLowerCase() === trimmedGroup.toLowerCase();
-                      return (
-                        <button
-                          key={g}
-                          type="button"
-                          className={`group-combobox-option ${selected ? 'selected' : ''}`}
-                          onClick={() => {
-                            setGroup(g);
-                            setGroupOpen(false);
-                            setGroupFiltering(false);
-                          }}
-                        >
-                          <span className="group-combobox-option-text">{g}</span>
-                          {selected && <Check size={13} color="#60a5fa" style={{ flexShrink: 0 }} />}
-                        </button>
-                      );
-                    })}
-                    {trimmedGroup && !exactGroupExists && (
-                      <>
-                        {matchedGroups.length > 0 && <div className="card-menu-divider" />}
-                        <button
-                          type="button"
-                          className="group-combobox-option create"
-                          onClick={() => {
-                            setGroup(trimmedGroup);
-                            setGroupOpen(false);
-                            setGroupFiltering(false);
-                          }}
-                        >
-                          <Plus size={13} style={{ flexShrink: 0 }} />
-                          <span className="group-combobox-option-text">新建分组「{trimmedGroup}」</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 10 }}>
-            <div className="field" style={{ flex: 2, marginBottom: 0 }}>
-              <label>IP 地址或域名</label>
-              <input
-                autoFocus
-                style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-                placeholder="例如 192.168.8.110 或域名"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') submit();
-                }}
-              />
-            </div>
-            <div className="field" style={{ flex: 1, marginBottom: 0 }}>
-              <label>端口</label>
-              <input type="number" value={port} onChange={(e) => setPort(Number(e.target.value))} />
-            </div>
-          </div>
-        </div>
-
-        <div className="field">
-          <label>目标系统</label>
-          <div className="option-card-grid compact">
-            <button
-              type="button"
-              className={`option-card compact ${os === 'windows' ? 'selected' : ''}`}
-              onClick={() => setOs('windows')}
-            >
-              <Monitor size={15} color="#60a5fa" />
-              <span>Windows</span>
-            </button>
-            <button
-              type="button"
-              className={`option-card compact ${os === 'linux' ? 'selected' : ''}`}
-              onClick={() => setOs('linux')}
-            >
-              <Server size={15} color="#fb923c" />
-              <span>Ubuntu / Linux</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="field" style={{ marginBottom: 0 }}>
-          <label>独立访问密钥（可选，留空使用全局默认密钥）</label>
-          <div className="secret-input-row">
-            <input
-              style={{ flex: 1 }}
-              type={showSec ? 'text' : 'password'}
-              value={accessSecret}
-              onChange={(e) => setAccessSecret(e.target.value)}
-              placeholder="若该主机使用了不同的 access_secret 可在此填写"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') submit();
-              }}
-            />
-            <button type="button" className="btn btn-sm" onClick={() => setShowSec((v) => !v)}>
-              {showSec ? <EyeOff size={13} /> : <Eye size={13} />}
-              {showSec ? '隐藏' : '显示'}
-            </button>
-          </div>
-        </div>
-
-        <div className="modal-footer">
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={!host.trim()} onClick={submit}>
-            添加并保存
+        <div className="add-host-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'vps'}
+            className={`add-host-tab ${mode === 'vps' ? 'active' : ''}`}
+            onClick={() => setMode('vps')}
+          >
+            <Globe size={13} />
+            <span>公网 VPS（免开端口）</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'lan'}
+            className={`add-host-tab ${mode === 'lan' ? 'active' : ''}`}
+            onClick={() => setMode('lan')}
+          >
+            <Monitor size={13} />
+            <span>局域网直连主机</span>
           </button>
         </div>
+
+        {mode === 'vps' ? (
+          <>
+            <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+              通过你现有的中转反向接入：<b>0 入站端口、免域名/证书/DDNS、支持动态 IP 与 NAT</b>，Debian / Ubuntu（有无 sudo 均可）粘贴回车 10 秒自动上线。
+            </div>
+
+            {activeRelays.length === 0 ? (
+              <div className="settings-group-card" style={{ marginBottom: 12 }}>
+                <div className="modal-feedback err" style={{ marginTop: 0, marginBottom: 10 }}>
+                  当前尚未启用任何中转 VPS，请先配置至少 1 台中转节点，之后所有新 VPS 都可免开端口一键挂入。
+                </div>
+                {onOpenRelaySettings && (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={onOpenRelaySettings}>
+                    <Globe size={13} />
+                    去配置第一台中转 VPS
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="settings-group-card" style={{ marginBottom: 12 }}>
+                  <div className="vps-relay-pill-list">
+                    <span className="vps-relay-pill-label">自动挂载中转（{activeRelays.length} 台容灾）：</span>
+                    {activeRelays.map((r, i) => (
+                      <span key={r.id} className="badge badge-blue">
+                        {r.name.trim() || `中转 #${i + 1}`}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
+                    <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                      <label>主机备注名（可选）</label>
+                      <input
+                        value={vpsName}
+                        onChange={(e) => setVpsName(e.target.value)}
+                        placeholder="留空自动使用服务器名"
+                      />
+                    </div>
+                    <div className="field" style={{ flex: 1.35, marginBottom: 0 }}>
+                      <label>访问密钥（可选，留空自动生成）</label>
+                      <div className="secret-input-row">
+                        <input
+                          style={{
+                            flex: 1,
+                            fontFamily: showVpsSec ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined,
+                          }}
+                          type={showVpsSec ? 'text' : 'password'}
+                          value={vpsSecret}
+                          onChange={(e) => setVpsSecret(e.target.value)}
+                          placeholder="留空由脚本随机生成"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title={showVpsSec ? '隐藏' : '显示'}
+                          onClick={() => setShowVpsSec((v) => !v)}
+                        >
+                          {showVpsSec ? <EyeOff size={12} /> : <Eye size={12} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="随机生成 16 位密钥"
+                          onClick={() => {
+                            setVpsSecret(generateRandomSecret(8));
+                            setShowVpsSec(true);
+                          }}
+                        >
+                          <Sparkles size={12} color="#60a5fa" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="settings-group-card" style={{ marginBottom: 10 }}>
+                  <div className="settings-card-header" style={{ marginBottom: 8 }}>
+                    <div className="settings-card-title">新 VPS 一键接入命令</div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm vps-copy-cmd-btn"
+                      onClick={() => void handleCopyVpsCmd()}
+                    >
+                      {copiedVpsCmd ? <Check size={13} /> : <Copy size={13} />}
+                      <span>{copiedVpsCmd ? '已复制命令' : '一键复制安装命令'}</span>
+                    </button>
+                  </div>
+                  <pre className="vps-cmd-preview">{vpsJoinCommand}</pre>
+                  <div className="field-hint" style={{ marginTop: 6, marginBottom: 0 }}>
+                    粘贴到任意新 Linux VPS 终端回车即可；完成后设备自动出现在左侧「公网 VPS」分组（自带实时监控、Root 终端与全盘文件）。
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="modal-footer" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              {onOpenRelaySettings ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onOpenRelaySettings}
+                  title="仅在需要新建中转桥接节点时才进入中转 VPS 配置"
+                >
+                  <Globe size={12} />
+                  需要新建中转服务器？前往配置
+                </button>
+              ) : (
+                <span />
+              )}
+              <button type="button" className="btn" onClick={onClose}>
+                关闭
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+              用于手动录入局域网内或跨子网固定 IP 直连主机（同一网段主机通常点击「扫描局域网」即可自动发现）。
+            </div>
+
+            <div className="settings-group-card" style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', gap: 10 }}>
+                <div className="field" style={{ flex: 1 }}>
+                  <label>设备备注名称</label>
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 Unraid-Win11 / 家庭主力机" />
+                </div>
+                <div className="field" style={{ flex: 1 }}>
+                  <label>设备分组（可选已有或输入新建）</label>
+                  <div className="group-combobox" ref={groupBoxRef}>
+                    <input
+                      className="group-combobox-input"
+                      value={group}
+                      onFocus={() => {
+                        setGroupOpen(true);
+                        setGroupFiltering(false);
+                      }}
+                      onChange={(e) => {
+                        setGroup(e.target.value);
+                        setGroupOpen(true);
+                        setGroupFiltering(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && groupOpen) {
+                          e.stopPropagation();
+                          setGroupOpen(false);
+                          setGroupFiltering(false);
+                        }
+                      }}
+                      placeholder="选择已有分组或输入新建"
+                    />
+                    <button
+                      type="button"
+                      className={`group-combobox-toggle ${groupOpen ? 'open' : ''}`}
+                      tabIndex={-1}
+                      title={groupOpen ? '收起分组列表' : '选择已有分组'}
+                      onClick={() => {
+                        setGroupOpen((v) => !v);
+                        setGroupFiltering(false);
+                      }}
+                    >
+                      <ChevronDown size={14} />
+                    </button>
+                    {groupOpen && (
+                      <div className="group-combobox-menu">
+                        {matchedGroups.map((g) => {
+                          const selected = g.toLowerCase() === trimmedGroup.toLowerCase();
+                          return (
+                            <button
+                              key={g}
+                              type="button"
+                              className={`group-combobox-option ${selected ? 'selected' : ''}`}
+                              onClick={() => {
+                                setGroup(g);
+                                setGroupOpen(false);
+                                setGroupFiltering(false);
+                              }}
+                            >
+                              <span className="group-combobox-option-text">{g}</span>
+                              {selected && <Check size={13} color="#60a5fa" style={{ flexShrink: 0 }} />}
+                            </button>
+                          );
+                        })}
+                        {trimmedGroup && !exactGroupExists && (
+                          <>
+                            {matchedGroups.length > 0 && <div className="card-menu-divider" />}
+                            <button
+                              type="button"
+                              className="group-combobox-option create"
+                              onClick={() => {
+                                setGroup(trimmedGroup);
+                                setGroupOpen(false);
+                                setGroupFiltering(false);
+                              }}
+                            >
+                              <Plus size={13} style={{ flexShrink: 0 }} />
+                              <span className="group-combobox-option-text">新建分组「{trimmedGroup}」</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 10 }}>
+                <div className="field" style={{ flex: 2, marginBottom: 0 }}>
+                  <label>IP 地址或域名</label>
+                  <input
+                    autoFocus
+                    style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                    value={host}
+                    onChange={(e) => setHost(e.target.value)}
+                    placeholder="例如 192.168.8.110 或域名"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') submit();
+                    }}
+                  />
+                </div>
+                <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                  <label>端口</label>
+                  <input type="number" value={port} onChange={(e) => setPort(Number(e.target.value))} />
+                </div>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>目标系统</label>
+              <div className="option-card-grid compact">
+                <button
+                  type="button"
+                  className={`option-card compact ${os === 'windows' ? 'selected' : ''}`}
+                  onClick={() => setOs('windows')}
+                >
+                  <Monitor size={15} color="#60a5fa" />
+                  <span>Windows</span>
+                </button>
+                <button
+                  type="button"
+                  className={`option-card compact ${os === 'linux' ? 'selected' : ''}`}
+                  onClick={() => setOs('linux')}
+                >
+                  <Server size={15} color="#fb923c" />
+                  <span>Ubuntu / Linux</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label>独立访问密钥（可选，留空使用全局默认密钥）</label>
+              <div className="secret-input-row">
+                <input
+                  style={{ flex: 1 }}
+                  type={showSec ? 'text' : 'password'}
+                  value={accessSecret}
+                  onChange={(e) => setAccessSecret(e.target.value)}
+                  placeholder="若该主机使用了不同的 access_secret 可在此填写"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') submit();
+                  }}
+                />
+                <button type="button" className="btn btn-sm" onClick={() => setShowSec((v) => !v)}>
+                  {showSec ? <EyeOff size={13} /> : <Eye size={13} />}
+                  {showSec ? '隐藏' : '显示'}
+                </button>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button className="btn" onClick={onClose}>取消</button>
+              <button className="btn btn-primary" disabled={!host.trim()} onClick={submit}>
+                添加并保存
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

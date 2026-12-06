@@ -93,7 +93,7 @@ timcontrol-ctl uninstall   # 卸载服务与防火墙规则（加 -Purge 清理�
 在 Ubuntu 桌面打开终端（`Ctrl + Alt + T`）直接粘贴这一行（无需任何参数）：
 
 ```bash
-curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash
+curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh
 ```
 
 脚本会自动完成全部操作：
@@ -117,27 +117,28 @@ sudo journalctl -u timcontrol-agent -n 50 --no-pager   # 查看实时运行日�
 
 ---
 
-### 4. 海外 Ubuntu 中转 VPS 一键部署（一行命令，外出跨网穿透 + 服务器监控）
+### 4. 海外 Ubuntu / Debian 中转 VPS 一键部署（一行命令，免手动 `sudo`，外出跨网穿透 + 服务器监控）
 
-#### 方式 A：新装中转 VPS（中转 + 零冗余无桌面被控端 + 自动密钥 + 自动防火墙 + 自动 HTTPS/WSS）
+#### 方式 A：新装中转 VPS（中转 + 零冗余无桌面被控端 + 自动密钥 + 全系防火墙 + 自动 HTTPS/WSS + DNS/DDNS 自检）
 
 ```bash
 # 有域名（推荐：443 空闲自动签 Let's Encrypt 证书；443 被占用自动用现成证书跑 17881，零影响现有 Nginx/面板）
-curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
+curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-vps --domain 你的域名
 
 # 无域名（纯 IP 直连，免改任何参数直接复制运行）
-curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps
+curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-vps
 ```
 
 脚本会自动完成全部操作：
+- 兼容精简版 Debian（无 `sudo` 时 root 直接执行）与 Ubuntu 普通用户（脚本内自动 `exec sudo` 提权）；
 - 下载安装 `timcontrol-relay` + `timcontrol-agent`（自动识别 `amd64` / `arm64`），1C1G 零冗余模式不装桌面组件；
 - 自动随机生成 **中转密钥（Relay Secret）** 和 **本机访问密钥（Access Secret）**，并将本机被控端挂载到本地回环中转；
-- 若提供 `--domain`，自动检测 443 占用与现有证书（`acme.sh` / Let's Encrypt / 宝塔 / Nginx），443 空闲时内置自动签发证书，443 被占时自动避让至 `17881` 启用原生 WSS；
-- 自动放行 UFW / iptables（适配甲骨文云 OCI）端口，并在末尾输出客户端配置信息及「其他 VPS 接入本中转」的一键命令。
+- 若提供 `--domain`，自动检测 443 占用与现有证书（`acme.sh` / Let's Encrypt / 宝塔 / Nginx），443 空闲时内置自动签发证书，443 被占时自动避让至 `17881` 启用原生 WSS；并自动比对 **本机真实公网 IP vs 域名 DNS**，精准提示 DDNS 同步状态；
+- 自动放行 `ufw` / `firewalld` / `nftables` / `iptables`（适配 Debian/Ubuntu/OCI），并在末尾输出客户端配置信息及「其他 VPS 接入本中转」的一键命令。
 
-#### 方式 B：新 VPS 仅作为被控机接入已有中转
-- 直接在 Mac 客户端打开 **「偏好设置 → 中转 VPS」**，点击 **「复制新机接入命令」**，在目标 VPS 终端粘贴运行即可（自动带齐全部已启用中转地址与密钥）。
-- 如确实需要在无显示器 Linux VPS/VM 上启用 1080p 虚拟桌面，只需在安装命令末尾加 `--with-desktop`，或事后执行 `sudo timcontrol-ctl install-desktop`。
+#### 方式 B：新 VPS 仅作为被控机接入已有中转（0 入站端口、免域名、免 DDNS，推荐）
+- 直接在 Mac 客户端点击左侧边栏 **「+ 添加主机 → 公网 VPS（免开端口）」**，一键复制命令粘贴到任意新 Linux VPS 终端回车，10 秒即可通过现有中转自动上线（支持 NAT 与动态 IP）。
+- 如确实需要在无显示器 Linux VPS/VM 上启用 1080p 虚拟桌面，只需在安装命令末尾加 `--with-desktop`，或事后执行 `timcontrol-ctl install-desktop`。
 
 ---
 

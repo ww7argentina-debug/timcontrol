@@ -328,11 +328,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           className="btn btn-primary"
           style={{ flex: 1, justifyContent: 'center', padding: '6px 8px' }}
-          title="手动添加局域网或固定 IP 直连主机（外网 VPS 请通过上方「中转 VPS」自动接入）"
+          title="添加公网 VPS（免开端口一键接入）或手动添加局域网直连主机"
           onClick={onOpenAddManual}
         >
           <Plus size={13} />
-          局域网主机
+          添加主机
         </button>
       </div>
 
