@@ -60,9 +60,16 @@ export function getEnabledRelays(settings: {
   return out;
 }
 
+const RELAY_CONNECT_TIMEOUT_MS = 10_000;
+const RELAY_PING_INTERVAL_MS = 10_000;
+const RELAY_PONG_TIMEOUT_MS = 30_000;
+
 export class RelaySubscriber {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private connectTimer: number | null = null;
+  private heartbeatTimer: number | null = null;
+  private lastActivityAt = 0;
   private stopped = false;
 
   constructor(
@@ -79,18 +86,83 @@ export class RelaySubscriber {
 
   public stop(): void {
     this.stopped = true;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.clearTimers();
     if (this.ws) {
-      this.ws.onclose = null;
-      this.ws.close();
+      this.detachSocket(this.ws);
       this.ws = null;
     }
   }
 
+  // Called on network online / window focus after sleep so dead sockets reconnect immediately.
+  public probeNow(): void {
+    if (this.stopped) return;
+    const ws = this.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (Date.now() - this.lastActivityAt >= RELAY_PONG_TIMEOUT_MS) {
+        this.clearTimers();
+        this.detachSocket(ws);
+        this.ws = null;
+        this.scheduleReconnect(500, '中转连接已失效，正在重连...');
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      } catch {
+        // handled by next tick / onclose
+      }
+      return;
+    }
+    if (!ws && this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      this.connect();
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private detachSocket(ws: WebSocket): void {
+    try {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
+
+  private scheduleReconnect(delayMs: number, statusText: string): void {
+    this.onStatus(false, statusText);
+    if (!this.stopped) {
+      if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = window.setTimeout(() => {
+        this.reconnectTimer = null;
+        this.connect();
+      }, delayMs);
+    }
+  }
+
   private connect(): void {
+    this.clearTimers();
+    if (this.ws) {
+      this.detachSocket(this.ws);
+      this.ws = null;
+    }
     if (this.stopped || !this.relayUrl.trim()) {
       this.onStatus(false, '未配置中转 VPS');
       return;
@@ -107,11 +179,52 @@ export class RelaySubscriber {
       const ws = new WebSocket(url);
       this.ws = ws;
 
+      // Prevent 60s OS TCP SYN stall when a dynamic-IP relay rotates its IP
+      this.connectTimer = window.setTimeout(() => {
+        if (this.ws !== ws || ws.readyState !== WebSocket.CONNECTING) return;
+        this.clearTimers();
+        this.detachSocket(ws);
+        this.ws = null;
+        this.scheduleReconnect(3000, '中转连接超时，自动重连中...');
+      }, RELAY_CONNECT_TIMEOUT_MS);
+
       ws.onopen = () => {
+        if (this.ws !== ws) return;
+        if (this.connectTimer !== null) {
+          clearTimeout(this.connectTimer);
+          this.connectTimer = null;
+        }
+        this.lastActivityAt = Date.now();
         this.onStatus(true, '中转 VPS 已连接');
+
+        // 30s half-open dead-socket watchdog: detects silent dynamic-IP drops rapidly
+        // and immediately re-dials so DNS resolves the updated IP cleanly.
+        this.heartbeatTimer = window.setInterval(() => {
+          if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+            if (this.heartbeatTimer !== null) {
+              clearInterval(this.heartbeatTimer);
+              this.heartbeatTimer = null;
+            }
+            return;
+          }
+          if (Date.now() - this.lastActivityAt >= RELAY_PONG_TIMEOUT_MS) {
+            this.clearTimers();
+            this.detachSocket(ws);
+            this.ws = null;
+            this.scheduleReconnect(1000, '中转心跳超时，正在重连...');
+            return;
+          }
+          try {
+            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+          } catch {
+            // handled by next tick / onclose
+          }
+        }, RELAY_PING_INTERVAL_MS);
       };
 
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
+        this.lastActivityAt = Date.now();
         try {
           const msg = JSON.parse(String(ev.data)) as { type: string; devices?: DeviceInfo[] };
           if (msg.type === 'device_list' && Array.isArray(msg.devices)) {
@@ -124,11 +237,9 @@ export class RelaySubscriber {
 
       ws.onclose = () => {
         if (this.ws !== ws) return;
+        this.clearTimers();
         this.ws = null;
-        this.onStatus(false, '中转 VPS 断开，自动重连中...');
-        if (!this.stopped) {
-          this.reconnectTimer = window.setTimeout(() => this.connect(), 3000);
-        }
+        this.scheduleReconnect(3000, '中转 VPS 断开，自动重连中...');
       };
 
       ws.onerror = () => {
@@ -214,6 +325,13 @@ export class MultiRelayPool {
     this.subscribers = [];
     this.devicesByRelay.clear();
     this.statusByRelay.clear();
+  }
+
+  public probeNow(): void {
+    if (this.stopped) return;
+    for (const { sub } of this.subscribers) {
+      sub.probeNow();
+    }
   }
 
   private emitStatus(): void {

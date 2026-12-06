@@ -89,6 +89,7 @@ export const App: React.FC = () => {
   const lastLanScanAtRef = useRef(0);
   const knownLanTargetsRef = useRef<Array<{ ip: string; port?: number }>>([]);
   const probedRelayLanKeyRef = useRef('');
+  const relayPoolRef = useRef<MultiRelayPool | null>(null);
 
   const showScanHint = useCallback((msg: string, autoHideMs = 3500) => {
     setScanHint(msg);
@@ -346,8 +347,12 @@ export const App: React.FC = () => {
         setRelayStatusById(byId);
       }
     );
+    relayPoolRef.current = pool;
     pool.start();
-    return () => pool.stop();
+    return () => {
+      if (relayPoolRef.current === pool) relayPoolRef.current = null;
+      pool.stop();
+    };
   }, [enabledRelaysKey]);
 
   // Keep a live list of known LAN IPs (from relay & manual devices) so Electron can probe them directly
@@ -438,12 +443,14 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [relayDevices, scanLan]);
 
-  // Silently re-scan LAN when network comes online or window regains focus after idle (home <-> away switch)
+  // Silently re-scan LAN & probe relays when network comes online or window regains focus after idle
   useEffect(() => {
     const onOnline = () => {
+      relayPoolRef.current?.probeNow();
       void scanLan(true);
     };
     const onFocus = () => {
+      relayPoolRef.current?.probeNow();
       if (Date.now() - lastLanScanAtRef.current > 60_000) {
         void scanLan(true);
       }

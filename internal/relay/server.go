@@ -387,14 +387,18 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	ws.SetPongHandler(func(string) error {
-		_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
 		return nil
+	})
+	ws.SetPingHandler(func(appData string) error {
+		_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
+		return ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(5*time.Second))
 	})
 
 	stopPing := make(chan struct{})
 	defer close(stopPing)
 	go func() {
-		ticker := time.NewTicker(20 * time.Second)
+		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -414,7 +418,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
 		var msg protocol.RelayEnvelope
 		if err := ws.ReadJSON(&msg); err != nil {
 			return
@@ -478,13 +482,17 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	ws.SetPongHandler(func(string) error {
-		_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
 		return nil
+	})
+	ws.SetPingHandler(func(appData string) error {
+		_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
+		return ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(5*time.Second))
 	})
 	stopPing := make(chan struct{})
 	defer close(stopPing)
 	go func() {
-		ticker := time.NewTicker(25 * time.Second)
+		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -504,7 +512,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = ws.SetReadDeadline(time.Now().Add(45 * time.Second))
 		var req protocol.RelayEnvelope
 		if err := ws.ReadJSON(&req); err != nil {
 			return

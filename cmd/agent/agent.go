@@ -268,6 +268,13 @@ func (a *Agent) relayLoop(ctx context.Context, ep config.RelayEndpoint) {
 	}
 }
 
+var (
+	agentRelayPingInterval      = 10 * time.Second
+	agentRelayHeartbeatInterval = 20 * time.Second
+	agentRelayReadTimeout       = 30 * time.Second
+	agentRelayWriteTimeout      = 10 * time.Second
+)
+
 func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (bool, error) {
 	wsURL, err := buildWSURL(ep.URL, "/ws/agent", "")
 	if err != nil {
@@ -297,22 +304,38 @@ func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (
 	if resp.Type != "registered" {
 		return false, fmt.Errorf("relay rejected registration: %s", resp.Error)
 	}
-	_ = ws.SetReadDeadline(time.Time{})
+	_ = ws.SetReadDeadline(time.Now().Add(agentRelayReadTimeout))
+	ws.SetPongHandler(func(string) error {
+		_ = ws.SetReadDeadline(time.Now().Add(agentRelayReadTimeout))
+		return nil
+	})
+	ws.SetPingHandler(func(appData string) error {
+		_ = ws.SetReadDeadline(time.Now().Add(agentRelayReadTimeout))
+		return ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(5*time.Second))
+	})
 	log.Printf("[agent] registered with VPS Relay (%s)", ep.URL)
 
 	var wsWriteMu sync.Mutex
 	writeRelayJSON := func(v any) error {
 		wsWriteMu.Lock()
 		defer wsWriteMu.Unlock()
-		_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		_ = ws.SetWriteDeadline(time.Now().Add(agentRelayWriteTimeout))
 		return ws.WriteJSON(v)
+	}
+	writeRelayPing := func() error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		_ = ws.SetWriteDeadline(time.Now().Add(agentRelayWriteTimeout))
+		return ws.WriteMessage(websocket.PingMessage, nil)
 	}
 
 	hbDone := make(chan struct{})
 	defer close(hbDone)
 	go func() {
-		ticker := time.NewTicker(20 * time.Second)
-		defer ticker.Stop()
+		pingTicker := time.NewTicker(agentRelayPingInterval)
+		hbTicker := time.NewTicker(agentRelayHeartbeatInterval)
+		defer pingTicker.Stop()
+		defer hbTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
@@ -320,7 +343,12 @@ func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (
 				return
 			case <-hbDone:
 				return
-			case <-ticker.C:
+			case <-pingTicker.C:
+				if err := writeRelayPing(); err != nil {
+					_ = ws.Close()
+					return
+				}
+			case <-hbTicker.C:
 				if err := writeRelayJSON(protocol.RelayEnvelope{
 					Type:   "heartbeat",
 					Device: a.deviceInfo(),
@@ -333,6 +361,7 @@ func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (
 	}()
 
 	for {
+		_ = ws.SetReadDeadline(time.Now().Add(agentRelayReadTimeout))
 		var cmd protocol.RelayEnvelope
 		if err := ws.ReadJSON(&cmd); err != nil {
 			return true, err
