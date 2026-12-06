@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "0.6.36"
+	Version           = "0.6.37"
 	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -223,6 +223,16 @@ func (c *AgentConfig) RestoreRelays(oldURL, oldSec string, oldList []RelayEndpoi
 	c.RelayURL = oldURL
 	c.RelaySecret = oldSec
 	c.Relays = oldList
+}
+
+// HasLoopbackRelay reports whether this agent connects to a co-located local relay (127.0.0.1/localhost).
+func (c *AgentConfig) HasLoopbackRelay() bool {
+	for _, ep := range c.AllRelays() {
+		if isLoopbackRelayURL(ep.URL) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetRelaysChangedCallback registers a hot-reload hook invoked whenever relays are updated remotely.

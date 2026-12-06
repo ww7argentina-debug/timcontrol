@@ -58,6 +58,7 @@ export interface DeviceInfo {
   online: boolean;
   last_seen: number;
   public_ip?: string;
+  is_relay_host?: boolean;
   // Local UI metadata
   source?: 'relay' | 'lan' | 'manual';
   access_secret?: string;

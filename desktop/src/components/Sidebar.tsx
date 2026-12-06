@@ -56,6 +56,8 @@ interface SidebarProps {
   hasRelay: boolean;
   enabledRelays?: RelayEntry[];
   relayConnected: boolean;
+  relayOnlineCount?: number;
+  relayTotalCount?: number;
   relayStatusText: string;
   relayStatusTooltip?: string;
   scanningLan: boolean;
@@ -112,12 +114,31 @@ function getOrderedMountedRelays(
   return out;
 }
 
+const RELAY_VPS_GROUP_KEY = '__relay_vps__';
+const COLLAPSED_GROUPS_KEY = 'timcontrol_collapsed_groups_v1';
+
+function loadCollapsedGroups(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_GROUPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 function getGroupDisplayMeta(rawName: string): {
   label: string;
   tag: string;
-  tone: 'lan' | 'vps' | 'vm' | 'custom';
+  tone: 'lan' | 'relay' | 'vps' | 'vm' | 'custom';
   order: number;
 } {
+  if (rawName === RELAY_VPS_GROUP_KEY) {
+    return { label: '中转 VPS', tag: '', tone: 'relay', order: 2 };
+  }
   const norm = rawName.trim().toLowerCase();
   if (norm === 'home lan' || norm === '家庭局域网') {
     return { label: '家庭局域网', tag: 'LAN', tone: 'lan', order: 0 };
@@ -126,7 +147,7 @@ function getGroupDisplayMeta(rawName: string): {
     return { label: 'Unraid 虚拟机', tag: 'VM', tone: 'vm', order: 1 };
   }
   if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
-    return { label: '公网 VPS', tag: 'VPS', tone: 'vps', order: 2 };
+    return { label: '公网 VPS', tag: 'VPS', tone: 'vps', order: 3 };
   }
   return { label: rawName.trim() || '默认分组', tag: '', tone: 'custom', order: 1 };
 }
@@ -147,6 +168,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   hasRelay,
   enabledRelays = [],
   relayConnected,
+  relayOnlineCount = 0,
+  relayTotalCount = 0,
   relayStatusText,
   relayStatusTooltip,
   scanningLan,
@@ -173,7 +196,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
     alignRight?: boolean;
   } | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; flipped: boolean } | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(loadCollapsedGroups);
+  const toggleGroupCollapsed = (groupName: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupName]: !prev[groupName] };
+      try {
+        localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
   const [confirmDisconnectAll, setConfirmDisconnectAll] = useState(false);
   const confirmAllTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -252,8 +286,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const grouped = useMemo(() => {
     const map = new Map<string, DeviceInfo[]>();
+    // Always keep the integrated Relay VPS group present so online status & Config stay one click away
+    map.set(RELAY_VPS_GROUP_KEY, []);
     for (const d of devices) {
-      const g = d.group || '默认分组';
+      const g = d.is_relay_host ? RELAY_VPS_GROUP_KEY : d.group || '默认分组';
       const arr = map.get(g) || [];
       arr.push(d);
       map.set(g, arr);
@@ -305,16 +341,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-      <div className="relay-banner">
-        <div className="relay-status" title={relayStatusTooltip || relayStatusText}>
-          <span className={`dot ${relayConnected ? 'online' : 'warn'}`} />
-          <span>{relayStatusText}</span>
-        </div>
-        <button className="btn btn-sm" onClick={() => onOpenSettings('relay')}>
-          配置
-        </button>
-      </div>
-
       <div className="sidebar-actions">
         <button
           className="btn"
@@ -354,32 +380,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <div className="sidebar-list" ref={listRef}>
-        {grouped.length === 0 ? (
-          <div style={{ padding: '28px 12px', textAlign: 'center', color: 'var(--text-muted)', lineHeight: 1.6 }}>
-            <RefreshCw size={22} style={{ marginBottom: 8, opacity: 0.5 }} />
-            <div>暂未发现设备</div>
+        {devices.length === 0 && relayTotalCount === 0 && (
+          <div style={{ padding: '18px 12px 12px', textAlign: 'center', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+            <RefreshCw size={20} style={{ marginBottom: 6, opacity: 0.5 }} />
+            <div style={{ fontSize: 12 }}>暂未发现设备</div>
             <div style={{ fontSize: 11, marginTop: 4 }}>
-              点击「扫描局域网」或配置中转 VPS，即可自动列出家里和云端设备。
+              点击「扫描局域网」或在下方「中转 VPS → 配置」接入云端主机。
             </div>
           </div>
-        ) : (
-          grouped.map(([groupName, items]) => {
+        )}
+        {grouped.map(([groupName, items]) => {
             const gm = getGroupDisplayMeta(groupName);
+            const isRelayGroup = groupName === RELAY_VPS_GROUP_KEY;
             const isGroupCollapsed = Boolean(collapsedGroups[groupName]);
+            const relayPillTone =
+              relayTotalCount === 0 ? 'empty' : relayConnected ? 'online' : 'warn';
             return (
             <div key={groupName} className={`device-group group-tone-${gm.tone}`}>
-              <button
-                type="button"
-                className={`group-header ${isGroupCollapsed ? 'collapsed' : ''}`}
-                onClick={() =>
-                  setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))
-                }
-                title={isGroupCollapsed ? `展开「${gm.label}」` : `收起「${gm.label}」`}
-              >
-                <div className="group-header-left">
+              <div className={`group-header-row ${isGroupCollapsed ? 'collapsed' : ''}`}>
+                <button
+                  type="button"
+                  className="group-header-main"
+                  onClick={() => toggleGroupCollapsed(groupName)}
+                  title={
+                    isRelayGroup
+                      ? `${relayStatusTooltip || relayStatusText} · 点击${isGroupCollapsed ? '展开' : '收起'}中转主机`
+                      : isGroupCollapsed
+                      ? `展开「${gm.label}」`
+                      : `收起「${gm.label}」`
+                  }
+                >
                   <span className={`group-icon ${gm.tone}`}>
                     {gm.tone === 'lan' ? (
                       <Home size={11} />
+                    ) : gm.tone === 'relay' ? (
+                      <Globe size={11} />
                     ) : gm.tone === 'vps' ? (
                       <Cloud size={11} />
                     ) : gm.tone === 'vm' ? (
@@ -389,13 +424,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     )}
                   </span>
                   <span className="group-label">{gm.label}</span>
-                  {gm.tag && <span className={`group-tag ${gm.tone}`}>{gm.tag}</span>}
-                </div>
+                  {isRelayGroup ? (
+                    <span
+                      className={`group-relay-pill ${relayPillTone}`}
+                      title={relayStatusTooltip || relayStatusText}
+                    >
+                      <span
+                        className={`dot ${
+                          relayTotalCount === 0 ? 'offline' : relayConnected ? 'online' : 'warn'
+                        }`}
+                        style={{ width: 5, height: 5, flexShrink: 0 }}
+                      />
+                      <span>{relayTotalCount > 0 ? `${relayOnlineCount}/${relayTotalCount}` : '未配置'}</span>
+                    </span>
+                  ) : (
+                    gm.tag && <span className={`group-tag ${gm.tone}`}>{gm.tag}</span>
+                  )}
+                </button>
                 <div className="group-header-right">
-                  <span className="group-count">{items.length}</span>
-                  <ChevronDown size={12} className="group-chevron" />
+                  {isRelayGroup ? (
+                    <button
+                      type="button"
+                      className="group-config-btn"
+                      title="配置中转 VPS 节点、密钥与一键同步"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenSettings('relay');
+                      }}
+                    >
+                      配置
+                    </button>
+                  ) : (
+                    <span className="group-count">{items.length}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="group-chevron-btn"
+                    aria-label={isGroupCollapsed ? `展开${gm.label}` : `收起${gm.label}`}
+                    title={isGroupCollapsed ? `展开「${gm.label}」` : `收起「${gm.label}」`}
+                    onClick={() => toggleGroupCollapsed(groupName)}
+                  >
+                    <ChevronDown size={12} className="group-chevron" />
+                  </button>
                 </div>
-              </button>
+              </div>
+              {!isGroupCollapsed && isRelayGroup && items.length === 0 && (
+                <div className="group-relay-empty">
+                  {relayTotalCount === 0 ? (
+                    <button
+                      type="button"
+                      className="group-relay-empty-link"
+                      onClick={() => onOpenSettings('relay')}
+                    >
+                      暂未配置中转 VPS，点击配置接入外网穿透 →
+                    </button>
+                  ) : (
+                    <span>{relayConnected ? '中转通道在线，暂无中转本机被控端' : '正在连接中转 VPS...'}</span>
+                  )}
+                </div>
+              )}
               {!isGroupCollapsed &&
                 items.map((dev) => {
                   const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
@@ -610,8 +697,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 })}
             </div>
             );
-          })
-        )}
+          })}
       </div>
 
       {connectedDeviceIds.length >= 2 && onDisconnectAll && (

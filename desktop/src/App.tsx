@@ -318,6 +318,11 @@ export const App: React.FC = () => {
   };
 
   const enabledRelays = useMemo(() => getEnabledRelays(settings), [settings]);
+  const relayOnlineCount = useMemo(
+    () => enabledRelays.filter((r) => relayStatusById[r.id]?.connected).length,
+    [enabledRelays, relayStatusById]
+  );
+  const relayTotalCount = enabledRelays.length;
   const relayStatusTooltip = useMemo(() => {
     if (enabledRelays.length === 0) {
       return '尚未配置中转 VPS，点击右侧「配置」添加';
@@ -831,6 +836,8 @@ export const App: React.FC = () => {
         hasRelay={enabledRelays.length > 0}
         enabledRelays={enabledRelays}
         relayConnected={relayConnected}
+        relayOnlineCount={relayOnlineCount}
+        relayTotalCount={relayTotalCount}
         relayStatusText={relayStatusText}
         relayStatusTooltip={relayStatusTooltip}
         scanningLan={scanningLan}

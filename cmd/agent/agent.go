@@ -77,6 +77,7 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 		Displays:       a.backend.Displays(),
 		Online:         true,
 		LastSeen:       time.Now().Unix(),
+		IsRelayHost:    a.cfg.HasLoopbackRelay(),
 	}
 }
 

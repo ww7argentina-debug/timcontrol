@@ -71,6 +71,7 @@ type DeviceInfo struct {
 	Online         bool          `json:"online"`
 	LastSeen       int64         `json:"last_seen"`
 	PublicIP       string        `json:"public_ip,omitempty"`
+	IsRelayHost    bool          `json:"is_relay_host,omitempty"`
 }
 
 // RelayEnvelope is used on the control WebSockets between Agent/Client and Relay.

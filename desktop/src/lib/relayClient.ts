@@ -375,12 +375,16 @@ export class MultiRelayPool {
       };
       const epKey = normalizeRelayKey(entry.url);
 
+      const isLoopbackIP = (ip?: string) =>
+        ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+
       for (const d of devs) {
+        const dIsRelayHost = Boolean(d.is_relay_host || isLoopbackIP(d.public_ip));
         const cur = merged.get(d.id);
         if (!cur) {
           const seenKeys = new Set<string>([epKey]);
           merged.set(d.id, {
-            dev: { ...d, source: 'relay' },
+            dev: { ...d, is_relay_host: dIsRelayHost || undefined, source: 'relay' },
             onlineRelays: d.online ? [epRef] : [],
             offlineRelays: d.online ? [] : [epRef],
             seenKeys,
@@ -389,6 +393,7 @@ export class MultiRelayPool {
           const prev = cur.dev;
           const mergedIPs = Array.from(new Set([...(prev.lan_ips || []), ...(d.lan_ips || [])]));
           const mergedIPv6s = Array.from(new Set([...(prev.ipv6s || []), ...(d.ipv6s || [])]));
+          const isRelayHost = Boolean(prev.is_relay_host || dIsRelayHost);
           // Prefer metadata from an online report or newer last_seen
           const preferNew = (!prev.online && d.online) || (d.online === prev.online && (d.last_seen || 0) > (prev.last_seen || 0));
           cur.dev = {
@@ -397,6 +402,7 @@ export class MultiRelayPool {
             ipv6s: mergedIPv6s,
             online: Boolean(prev.online || d.online),
             last_seen: Math.max(prev.last_seen || 0, d.last_seen || 0),
+            is_relay_host: isRelayHost || undefined,
             source: 'relay',
           };
           if (!cur.seenKeys.has(epKey)) {

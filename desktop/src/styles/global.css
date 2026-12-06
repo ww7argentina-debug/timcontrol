@@ -184,7 +184,7 @@ html, body, #root {
 .sidebar-actions {
   display: flex;
   gap: 6px;
-  padding: 6px 12px 10px;
+  padding: 10px 12px 10px;
 }
 
 .sidebar-list {
@@ -376,30 +376,34 @@ html, body, #root {
   border-top: 1px solid rgba(148, 163, 184, 0.12);
 }
 
-.group-header {
+.group-header-row {
   width: 100%;
-  padding: 4px 5px 6px;
-  border: none;
+  min-height: 28px;
+  padding: 2px 3px 4px;
   border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  transition: background 0.12s ease;
+}
+
+.group-header-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.group-header-main {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 2px;
+  border: none;
   background: transparent;
   font-family: inherit;
   cursor: pointer;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  transition: background 0.12s ease;
-}
-
-.group-header:hover {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.group-header-left {
-  display: flex;
-  align-items: center;
   gap: 6px;
-  min-width: 0;
+  text-align: left;
 }
 
 .group-header-right {
@@ -409,13 +413,114 @@ html, body, #root {
   flex-shrink: 0;
 }
 
-.group-chevron {
+.group-chevron-btn {
+  width: 18px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
   color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.group-chevron-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.group-chevron {
+  color: inherit;
   transition: transform 0.15s ease;
 }
 
-.group-header.collapsed .group-chevron {
+.group-header-row.collapsed .group-chevron {
   transform: rotate(-90deg);
+}
+
+.group-relay-pill {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.group-relay-pill.online {
+  background: rgba(16, 185, 129, 0.13);
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #34d399;
+}
+
+.group-relay-pill.warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.3);
+  color: #fbbf24;
+}
+
+.group-relay-pill.empty {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.2);
+  color: var(--text-muted);
+}
+
+.group-config-btn {
+  width: 38px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.72);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.group-config-btn:hover {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.48);
+  color: #ffffff;
+}
+
+.group-relay-empty {
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.group-relay-empty-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 11px;
+  color: #60a5fa;
+  cursor: pointer;
+  text-align: left;
+}
+
+.group-relay-empty-link:hover {
+  text-decoration: underline;
 }
 
 .group-icon {
@@ -433,6 +538,12 @@ html, body, #root {
   background: rgba(16, 185, 129, 0.15);
   border-color: rgba(16, 185, 129, 0.34);
   color: #34d399;
+}
+
+.group-icon.relay {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(167, 139, 250, 0.38);
+  color: #c4b5fd;
 }
 
 .group-icon.vps {
