@@ -284,10 +284,14 @@ type SysTrafficStats struct {
 	CycleStart  string                      `json:"cycle_start"` // inclusive "YYYY-MM-DD"
 	CycleEnd    string                      `json:"cycle_end"`   // exclusive "YYYY-MM-DD" (next reset date)
 	DaysLeft    int                         `json:"days_left"`
-	Today       SysTrafficPeriod            `json:"today"`
-	Cycle       SysTrafficPeriod            `json:"cycle"`
-	PrevCycle   SysTrafficPeriod            `json:"prev_cycle"`
-	BilledBytes uint64                      `json:"billed_bytes"`
+	Today           SysTrafficPeriod            `json:"today"`
+	Cycle           SysTrafficPeriod            `json:"cycle"`
+	PrevCycle       SysTrafficPeriod            `json:"prev_cycle"`
+	YearLabel       string                      `json:"year_label,omitempty"`
+	Year            SysTrafficPeriod            `json:"year"`
+	YearBilledBytes uint64                      `json:"year_billed_bytes"`
+	PrevYear        SysTrafficPeriod            `json:"prev_year"`
+	BilledBytes     uint64                      `json:"billed_bytes"`
 	UsedPct     float64                     `json:"used_pct"`
 	RecentDays  []SysTrafficDay             `json:"recent_days,omitempty"`
 	PerNicCycle map[string]SysTrafficPeriod `json:"per_nic_cycle,omitempty"`

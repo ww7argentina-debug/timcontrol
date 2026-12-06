@@ -671,7 +671,7 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                 <div className="srv-traffic-head-left">
                   <span className="srv-card-title">
                     <Calendar size={12} style={{ verticalAlign: -1, marginRight: 5 }} />
-                    月度流量
+                    流量统计
                   </span>
                   {traffic && (
                     <span
@@ -758,6 +758,30 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                         : `重置日：每月 ${traffic.config.reset_day || 1} 号${(traffic.config.reset_day || 1) === 1 ? '（自然月）' : ''}`}
                     </span>
                   </div>
+
+                  {traffic.year && (
+                    <div
+                      className="srv-traffic-annual srv-num"
+                      title={
+                        traffic.prev_year && traffic.prev_year.rx_bytes + traffic.prev_year.tx_bytes > 0
+                          ? `去年累计：↑ ${formatBytesShort(traffic.prev_year.tx_bytes)} · ↓ ${formatBytesShort(traffic.prev_year.rx_bytes)}`
+                          : `${traffic.year_label || new Date().getFullYear()} 全年累计（重启/升级不丢，按「${billingModeLabel(traffic.config.billing_mode)}」计算合计）`
+                      }
+                    >
+                      <span className="srv-traffic-annual-tag">
+                        {traffic.year_label || new Date().getFullYear()} 年度
+                      </span>
+                      <div className="srv-traffic-annual-vals">
+                        <span className="tx">↑ {formatBytesShort(traffic.year.tx_bytes)}</span>
+                        <span className="sep">·</span>
+                        <span className="rx">↓ {formatBytesShort(traffic.year.rx_bytes)}</span>
+                        <span className="sep">·</span>
+                        <span className="total">
+                          合计 {formatBytesShort(traffic.year_billed_bytes ?? traffic.year.rx_bytes + traffic.year.tx_bytes)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="srv-traffic-upgrade-hint">

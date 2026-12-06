@@ -241,7 +241,7 @@ func (t *TrafficTracker) RecordSamples(samples []netRawCounters, now time.Time) 
 }
 
 func (t *TrafficTracker) pruneOldDaysLocked(now time.Time) {
-	cutoff := now.AddDate(0, 0, -400).Format("2006-01-02")
+	cutoff := now.AddDate(0, 0, -800).Format("2006-01-02")
 	for _, days := range t.state.Daily {
 		for k := range days {
 			if k < cutoff {
@@ -301,12 +301,26 @@ func (t *TrafficTracker) Snapshot(now time.Time, orderedIfaces []string) *protoc
 	cycle := t.sumRangeLocked(iface, start, end)
 	prevCycle := t.sumRangeLocked(iface, prevStart, prevEnd)
 
+	yearStart := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, now.Location())
+	yearEnd := time.Date(now.Year()+1, time.January, 1, 0, 0, 0, 0, now.Location())
+	prevYearStart := time.Date(now.Year()-1, time.January, 1, 0, 0, 0, 0, now.Location())
+	yearTotals := t.sumRangeLocked(iface, yearStart, yearEnd)
+	prevYearTotals := t.sumRangeLocked(iface, prevYearStart, yearStart)
+
 	// Apply manual baseline calibration ONLY while still inside the exact same billing cycle.
-	if t.state.Calibration.CycleStart == cycleKey &&
-		(t.state.Calibration.Interface == "" || t.state.Calibration.Interface == iface) {
+	calibMatchesCycle := t.state.Calibration.CycleStart == cycleKey &&
+		(t.state.Calibration.Interface == "" || t.state.Calibration.Interface == iface)
+	if calibMatchesCycle {
 		cycle.RxBytes = applySignedOffset(cycle.RxBytes, t.state.Calibration.OffsetRx)
 		cycle.TxBytes = applySignedOffset(cycle.TxBytes, t.state.Calibration.OffsetTx)
+		// Keep annual total consistent with active cycle calibration in the same calendar year.
+		if t.state.Calibration.CycleStart >= yearStart.Format("2006-01-02") &&
+			t.state.Calibration.CycleStart < yearEnd.Format("2006-01-02") {
+			yearTotals.RxBytes = applySignedOffset(yearTotals.RxBytes, t.state.Calibration.OffsetRx)
+			yearTotals.TxBytes = applySignedOffset(yearTotals.TxBytes, t.state.Calibration.OffsetTx)
+		}
 	}
+	yearBilled := computeBilledBytes(yearTotals.RxBytes, yearTotals.TxBytes, cfg.BillingMode)
 
 	// Build per-NIC current cycle summary so switching NIC in UI stays accurate.
 	perNic := make(map[string]protocol.SysTrafficPeriod)
@@ -363,10 +377,14 @@ func (t *TrafficTracker) Snapshot(now time.Time, orderedIfaces []string) *protoc
 		CycleStart:  cycleKey,
 		CycleEnd:    end.Format("2006-01-02"),
 		DaysLeft:    daysLeft,
-		Today:       today,
-		Cycle:       cycle,
-		PrevCycle:   prevCycle,
-		BilledBytes: billed,
+		Today:           today,
+		Cycle:           cycle,
+		PrevCycle:       prevCycle,
+		YearLabel:       now.Format("2006"),
+		Year:            yearTotals,
+		YearBilledBytes: yearBilled,
+		PrevYear:        prevYearTotals,
+		BilledBytes:     billed,
 		UsedPct:     usedPct,
 		RecentDays:  recent,
 		PerNicCycle: perNic,

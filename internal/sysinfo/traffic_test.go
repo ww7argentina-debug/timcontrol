@@ -72,6 +72,10 @@ func TestTrafficTrackerRebootCalibrationAndPersistence(t *testing.T) {
 	if snap.BilledBytes != 8200 {
 		t.Fatalf("expected both billing=8200, got %d", snap.BilledBytes)
 	}
+	// Annual 2026 total sums Nov 20 (1000/2000) + Dec 5 (3500/4700) = 4500/6700
+	if snap.YearLabel != "2026" || snap.Year.RxBytes != 4500 || snap.Year.TxBytes != 6700 || snap.YearBilledBytes != 11200 {
+		t.Fatalf("unexpected 2026 annual totals: label=%s year=%+v billed=%d", snap.YearLabel, snap.Year, snap.YearBilledBytes)
+	}
 
 	// Switch resetDay to 15 (cycle becomes Nov 15..Dec 15) -> retroactively sums Nov 20 + Dec 5!
 	if err := tr.ApplyConfig(protocol.TrafficConfigUpdate{

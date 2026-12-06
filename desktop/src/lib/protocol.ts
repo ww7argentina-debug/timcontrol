@@ -200,6 +200,10 @@ export interface SysTrafficStats {
   today: SysTrafficPeriod;
   cycle: SysTrafficPeriod;
   prev_cycle: SysTrafficPeriod;
+  year_label?: string;
+  year?: SysTrafficPeriod;
+  year_billed_bytes?: number;
+  prev_year?: SysTrafficPeriod;
   billed_bytes: number;
   used_pct: number;
   recent_days?: SysTrafficDay[];
