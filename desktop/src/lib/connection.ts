@@ -1215,9 +1215,9 @@ export class TimControlSession {
     });
   }
 
-  public requestAgentUpgrade(githubRepo: string, githubToken: string, force = false): void {
+  public requestAgentUpgrade(githubRepo: string, githubToken: string, force = false, reqId?: string): void {
     this.sendJSON(MsgType.ControlReq, {
-      req_id: `upg-${Date.now()}`,
+      req_id: reqId || `upg-${Date.now()}`,
       op: 'upgrade',
       github_repo: githubRepo,
       github_token: githubToken,
@@ -1248,4 +1248,103 @@ export class TimControlSession {
       scale_percent: scalePercent,
     });
   }
+}
+
+export interface AgentUpgradeOutcome {
+  ok: boolean;
+  updated?: boolean;
+  restarting?: boolean;
+  version?: string;
+  message?: string;
+  error?: string;
+}
+
+// runHeadlessAgentUpgrade opens a silent, video-paused E2EE control session to an
+// offline-tab host (using its saved access secret), triggers remote self-upgrade,
+// waits for the agent's confirmation, and cleanly disconnects without opening a UI tab.
+export function runHeadlessAgentUpgrade(params: {
+  device: DeviceInfo;
+  accessSecret: string;
+  relayUrl: string;
+  relaySecret: string;
+  relays?: RelayEndpointRef[];
+  githubRepo: string;
+  githubToken: string;
+  force?: boolean;
+  onStage?: (stage: 'connecting' | 'upgrading') => void;
+}): Promise<AgentUpgradeOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let upgradeSent = false;
+    const reqId = `bupg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let sess: TimControlSession | null = null;
+
+    const finish = (outcome: AgentUpgradeOutcome) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        sess?.disconnect();
+      } catch {
+        // ignore
+      }
+      sess = null;
+      resolve(outcome);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ ok: false, error: '等待远程主机升级超时（90s）' });
+    }, 90000);
+
+    params.onStage?.('connecting');
+    sess = new TimControlSession(
+      {
+        device: params.device,
+        accessSecret: params.accessSecret,
+        relayUrl: params.relayUrl,
+        relaySecret: params.relaySecret,
+        relays: params.relays,
+        routeMode: 'auto',
+      },
+      {
+        onStatus: (st, detail) => {
+          if (settled) return;
+          if (st === 'connected' && !upgradeSent) {
+            upgradeSent = true;
+            params.onStage?.('upgrading');
+            sess?.sendConfig({
+              display_index: 0,
+              quality: 48,
+              max_fps: 1,
+              scale: 1,
+              pause_video: true,
+            });
+            sess?.requestAgentUpgrade(params.githubRepo, params.githubToken, Boolean(params.force), reqId);
+            return;
+          }
+          if (st === 'error') {
+            finish({ ok: false, error: detail || '连接远程主机失败' });
+            return;
+          }
+          if (st === 'reconnecting' && !upgradeSent) {
+            finish({ ok: false, error: detail || '无法连接到远程主机' });
+          }
+        },
+        onControlResp: (resp) => {
+          if (settled) return;
+          if (resp.req_id === reqId || resp.op === 'upgrade') {
+            finish({
+              ok: resp.ok,
+              updated: resp.updated,
+              restarting: resp.restarting,
+              version: resp.version,
+              message: resp.message,
+              error: resp.error,
+            });
+          }
+        },
+      }
+    );
+    void sess.connect();
+  });
 }

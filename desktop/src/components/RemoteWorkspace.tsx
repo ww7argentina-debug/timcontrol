@@ -27,7 +27,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
+import { AgentUpgradeOutcome, TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
 import { getEnabledRelays } from '../lib/relayClient';
 import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
 import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
@@ -76,7 +76,8 @@ interface RemoteWorkspaceProps {
       | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
       | null,
     tabId?: string,
-    routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string }
+    routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
+    upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null
   ) => void;
 }
 
@@ -692,20 +693,57 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     });
   }, []);
 
+  const upgradeRemoteAgent = useCallback(
+    (repo: string, token: string, force = false): Promise<AgentUpgradeOutcome> => {
+      const sess = sessionRef.current;
+      if (!sess) {
+        return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+      }
+      const reqId = `bupg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return new Promise((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingControlRef.current.delete(reqId);
+          resolve({ ok: false, error: '等待远程主机升级超时（90s）' });
+        }, 90000);
+        pendingControlRef.current.set(reqId, (resp) => {
+          clearTimeout(timer);
+          resolve({
+            ok: resp.ok,
+            updated: resp.updated,
+            restarting: resp.restarting,
+            version: resp.version,
+            message: resp.message,
+            error: resp.error,
+          });
+        });
+        sess.requestAgentUpgrade(repo, token, force, reqId);
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     const devId = deviceRef.current.id;
     const tId = tab.tabId;
     if (status === 'connected') {
-      onConnectionChange?.(devId, true, rotateRemoteSecret, syncRemoteRelays, tId, {
-        transport,
-        relayName: activeRelayName || undefined,
-        relayUrl: activeRelayUrl || undefined,
-      });
+      onConnectionChange?.(
+        devId,
+        true,
+        rotateRemoteSecret,
+        syncRemoteRelays,
+        tId,
+        {
+          transport,
+          relayName: activeRelayName || undefined,
+          relayUrl: activeRelayUrl || undefined,
+        },
+        upgradeRemoteAgent
+      );
     } else {
-      onConnectionChange?.(devId, false, null, null, tId);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null);
     }
     return () => {
-      onConnectionChange?.(devId, false, null, null, tId);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null);
     };
   }, [
     status,
@@ -716,6 +754,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     onConnectionChange,
     rotateRemoteSecret,
     syncRemoteRelays,
+    upgradeRemoteAgent,
   ]);
 
   useEffect(() => {

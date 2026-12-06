@@ -2912,6 +2912,162 @@ select.select-sm {
   flex-shrink: 0;
 }
 
+.settings-nav-count.warn {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.48);
+  color: #fcd34d;
+}
+
+/* Batch Host Upgrade Panel inside Settings -> Update */
+.batch-upgrade-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.batch-upgrade-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.batch-upgrade-head-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.batch-upgrade-all-btn {
+  width: 146px;
+  justify-content: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.batch-upgrade-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.batch-host-row {
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: rgba(7, 11, 20, 0.48);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px 98px;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-host-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.batch-host-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-host-ver {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-ver-diff {
+  color: #fcd34d;
+}
+
+.batch-ver-diff b {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.batch-ver-ok {
+  color: #6ee7b7;
+}
+
+.batch-ver-muted {
+  color: var(--text-muted);
+}
+
+.batch-host-action {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.batch-status-pill {
+  width: 92px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.batch-status-pill.ok {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.34);
+  color: #6ee7b7;
+}
+
+.batch-status-pill.info {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(96, 165, 250, 0.36);
+  color: #93c5fd;
+}
+
+.batch-status-pill.warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.34);
+  color: #fcd34d;
+}
+
+.batch-status-pill.muted {
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text-muted);
+}
+
+.batch-host-btn {
+  width: 92px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.batch-host-btn.err {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.42);
+  color: #fca5a5;
+}
+
 .relay-list-toolbar {
   display: flex;
   align-items: center;

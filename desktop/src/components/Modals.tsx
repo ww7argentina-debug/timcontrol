@@ -11,6 +11,7 @@ import {
   EyeOff,
   Globe,
   Keyboard,
+  Laptop,
   Monitor,
   Plus,
   RefreshCw,
@@ -24,7 +25,9 @@ import {
   X,
 } from 'lucide-react';
 import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
+import { AgentUpgradeOutcome } from '../lib/connection';
 import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
+import { isVersionOlder, normalizeVersion } from '../lib/version';
 
 export type SettingsTab = 'security' | 'relay' | 'update';
 
@@ -133,12 +136,29 @@ export interface HostRelayStatusSummary {
   mountedNames: string[];
 }
 
+export interface HostUpgradeTarget {
+  id: string;
+  name: string;
+  os: string;
+  version: string;
+  online: boolean;
+  connected: boolean;
+  hasKey: boolean;
+}
+
 interface SettingsModalProps {
   settings: AppSettings;
   initialTab?: SettingsTab;
+  latestReleaseVersion?: string;
+  onLatestVersionFound?: (ver: string) => void;
   relayStatusById?: Record<string, RelayNodeStatus>;
   connectedHosts?: Array<{ id: string; name: string }>;
   hostRelayStatuses?: HostRelayStatusSummary[];
+  hostUpgradeTargets?: HostUpgradeTarget[];
+  onUpgradeHost?: (
+    deviceId: string,
+    onStage?: (stage: 'connecting' | 'upgrading') => void
+  ) => Promise<AgentUpgradeOutcome>;
   onSyncRelaysToHosts?: (
     relays: RelayEntry[],
     targetIds?: string[]
@@ -163,9 +183,13 @@ function serializeRelaysForDiff(relays: RelayEntry[]): string {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   initialTab = 'security',
+  latestReleaseVersion = '',
+  onLatestVersionFound,
   relayStatusById = {},
   connectedHosts = [],
   hostRelayStatuses = [],
+  hostUpgradeTargets = [],
+  onUpgradeHost,
   onSyncRelaysToHosts,
   onSave,
   onClose,
@@ -173,7 +197,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.32');
+  const [appVersion, setAppVersion] = useState('0.6.33');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -193,6 +217,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [hostUpgradeStates, setHostUpgradeStates] = useState<
+    Record<string, { phase: 'connecting' | 'upgrading' | 'restarting' | 'done' | 'error'; detail?: string }>
+  >({});
+  const [batchUpgrading, setBatchUpgrading] = useState(false);
+  const [batchUpgradeFeedback, setBatchUpgradeFeedback] = useState<{
+    kind: 'ok' | 'err' | 'info';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     void window.timcontrol?.getVersion?.().then((v) => {
@@ -405,6 +437,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         token: form.githubToken,
       });
       setUpdateInfo(res);
+      if (res.latestVersion) {
+        onLatestVersionFound?.(res.latestVersion);
+      }
       if (res.hasUpdate) {
         setUpdateMsgKind('ok');
         setUpdateMsg(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}），可点击右侧一键升级`);
@@ -439,6 +474,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setUpdateMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const targetAgentVer = normalizeVersion(updateInfo?.latestVersion || latestReleaseVersion || appVersion);
+  const outdatedHosts = hostUpgradeTargets.filter((h) => {
+    const v = normalizeVersion(h.version);
+    return Boolean(v && targetAgentVer && isVersionOlder(v, targetAgentVer));
+  });
+  const readyOutdatedHosts = outdatedHosts.filter((h) => h.online && (h.connected || h.hasKey));
+
+  const runUpgradeForHost = async (host: HostUpgradeTarget): Promise<{ name: string; ok: boolean; error?: string }> => {
+    if (!onUpgradeHost) return { name: host.name, ok: false, error: '当前环境不支持远程升级' };
+    setHostUpgradeStates((prev) => ({
+      ...prev,
+      [host.id]: { phase: host.connected ? 'upgrading' : 'connecting' },
+    }));
+    const res = await onUpgradeHost(host.id, (stage) => {
+      setHostUpgradeStates((prev) => ({
+        ...prev,
+        [host.id]: { phase: stage },
+      }));
+    });
+    if (res.ok) {
+      setHostUpgradeStates((prev) => ({
+        ...prev,
+        [host.id]: {
+          phase: res.restarting ? 'restarting' : 'done',
+          detail: res.version ? `v${normalizeVersion(res.version)}` : res.message,
+        },
+      }));
+      return { name: host.name, ok: true };
+    }
+    setHostUpgradeStates((prev) => ({
+      ...prev,
+      [host.id]: { phase: 'error', detail: res.error || '升级失败' },
+    }));
+    return { name: host.name, ok: false, error: res.error || '升级失败' };
+  };
+
+  const handleUpgradeAllHosts = async () => {
+    if (!onUpgradeHost || batchUpgrading || readyOutdatedHosts.length === 0) return;
+    setBatchUpgrading(true);
+    setBatchUpgradeFeedback({
+      kind: 'info',
+      text: `正在并行向 ${readyOutdatedHosts.length} 台待升级主机下发最新安装包...`,
+    });
+    try {
+      const results = await Promise.all(readyOutdatedHosts.map((h) => runUpgradeForHost(h)));
+      const nowStr = new Date().toTimeString().slice(0, 8);
+      const okNames = results.filter((r) => r.ok).map((r) => r.name);
+      const failItems = results.filter((r) => !r.ok);
+      if (failItems.length === 0) {
+        setBatchUpgradeFeedback({
+          kind: 'ok',
+          text: `已向 ${okNames.join('、')} 下发升级（${nowStr} · 数秒内自动重启生效）`,
+        });
+      } else if (okNames.length > 0) {
+        const failDetail = failItems.map((f) => `${f.name}（${f.error}）`).join('；');
+        setBatchUpgradeFeedback({
+          kind: 'err',
+          text: `部分成功（${nowStr}）：${okNames.join('、')} 已下发；失败：${failDetail}`,
+        });
+      } else {
+        const failDetail = failItems.map((f) => `${f.name}（${f.error}）`).join('；');
+        setBatchUpgradeFeedback({ kind: 'err', text: `批量升级失败（${nowStr}）：${failDetail}` });
+      }
+    } finally {
+      setBatchUpgrading(false);
     }
   };
 
@@ -514,7 +617,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <ArrowUpCircle size={13} />
                 </span>
                 <span className="settings-nav-label">软件更新</span>
-                {updateInfo?.hasUpdate && <span className="settings-nav-pill">新</span>}
+                {updateInfo?.hasUpdate ? (
+                  <span className="settings-nav-pill">新</span>
+                ) : (
+                  outdatedHosts.length > 0 && (
+                    <span
+                      className="settings-nav-count warn"
+                      title={`有 ${outdatedHosts.length} 台远程主机可升级`}
+                    >
+                      {outdatedHosts.length}
+                    </span>
+                  )
+                )}
               </button>
             </nav>
           </div>
@@ -1056,16 +1170,182 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {updateMsg && <div className={`modal-feedback ${updateMsgKind}`} style={{ marginTop: 0 }}>{updateMsg}</div>}
 
-                <div className="settings-group-card">
-                  <div className="settings-group-head">
-                    <div className="settings-group-title">
-                      <span>升级说明</span>
+                <div className="settings-group-card batch-upgrade-card">
+                  <div className="batch-upgrade-head">
+                    <div className="batch-upgrade-head-left">
+                      <Server size={14} color="#60a5fa" />
+                      <span>远程主机被控端</span>
+                      {hostUpgradeTargets.length > 0 &&
+                        (outdatedHosts.length > 0 ? (
+                          <span className="badge badge-amber" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                            {outdatedHosts.length} 台待升级
+                          </span>
+                        ) : (
+                          <span className="badge badge-green">全部最新</span>
+                        ))}
                     </div>
-                    <span className="badge badge-muted">自动保留配置</span>
+                    {onUpgradeHost && (
+                      <button
+                        type="button"
+                        className={`btn btn-sm batch-upgrade-all-btn ${
+                          readyOutdatedHosts.length > 0 ? 'btn-primary' : ''
+                        }`}
+                        disabled={batchUpgrading || readyOutdatedHosts.length === 0}
+                        onClick={() => void handleUpgradeAllHosts()}
+                        title={
+                          readyOutdatedHosts.length > 0
+                            ? `一键并行升级全部 ${readyOutdatedHosts.length} 台已存密钥的待升级主机（无需逐一打开标签页）`
+                            : outdatedHosts.length > 0
+                            ? '待升级主机尚未保存访问密钥，请先连接一次并记住密钥'
+                            : '所有发现的主机均已是最新版本'
+                        }
+                      >
+                        {batchUpgrading ? (
+                          <>
+                            <RefreshCw size={12} className="spin" />
+                            升级中...
+                          </>
+                        ) : readyOutdatedHosts.length > 0 ? (
+                          <>
+                            <ArrowUpCircle size={12} />
+                            一键升级全部 ({readyOutdatedHosts.length}台)
+                          </>
+                        ) : (
+                          <>
+                            <Check size={12} color="#34d399" />
+                            全部已是最新
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
-                  <div className="field-hint" style={{ marginTop: 0, lineHeight: 1.7 }}>
-                    <div>• Mac 客户端一键升级后会自动重启，并保留已保存密钥与本地网络权限。</div>
-                    <div>• Windows / Linux 被控端连接后，可点击顶部工具栏「升级」远程同步到最新版本。</div>
+
+                  {hostUpgradeTargets.length === 0 ? (
+                    <div className="field-hint" style={{ marginTop: 4 }}>
+                      暂未发现远程主机；在侧边栏扫描局域网或连上中转 VPS 后，这里可直接一键批量升级所有主机。
+                    </div>
+                  ) : (
+                    <div className="batch-upgrade-list">
+                      {hostUpgradeTargets.map((h) => {
+                        const curVer = normalizeVersion(h.version);
+                        const isOutdated = Boolean(curVer && targetAgentVer && isVersionOlder(curVer, targetAgentVer));
+                        const isUpToDate = Boolean(curVer && targetAgentVer && !isVersionOlder(curVer, targetAgentVer));
+                        const st = hostUpgradeStates[h.id];
+                        const effectivePhase =
+                          st?.phase === 'restarting' && isUpToDate ? 'done' : st?.phase;
+                        const canSingleUpgrade =
+                          Boolean(onUpgradeHost) &&
+                          h.online &&
+                          (h.connected || h.hasKey) &&
+                          (isOutdated || effectivePhase === 'error') &&
+                          effectivePhase !== 'connecting' &&
+                          effectivePhase !== 'upgrading';
+                        return (
+                          <div key={h.id} className="batch-host-row">
+                            <div className="batch-host-name-wrap">
+                              <span className={`dot ${h.online ? 'online' : 'offline'}`} style={{ flexShrink: 0 }} />
+                              {h.os === 'windows' ? (
+                                <Monitor size={13} color="#60a5fa" style={{ flexShrink: 0 }} />
+                              ) : h.os === 'linux' ? (
+                                <Server size={13} color="#fb923c" style={{ flexShrink: 0 }} />
+                              ) : (
+                                <Laptop size={13} color="#a78bfa" style={{ flexShrink: 0 }} />
+                              )}
+                              <span className="batch-host-name" title={h.name}>
+                                {h.name}
+                              </span>
+                            </div>
+
+                            <div className="batch-host-ver">
+                              {curVer ? (
+                                isOutdated && targetAgentVer ? (
+                                  <span className="batch-ver-diff">
+                                    v{curVer} → <b>v{targetAgentVer}</b>
+                                  </span>
+                                ) : (
+                                  <span className="batch-ver-ok">v{curVer}</span>
+                                )
+                              ) : (
+                                <span className="batch-ver-muted">未知版本</span>
+                              )}
+                            </div>
+
+                            <div className="batch-host-action">
+                              {effectivePhase === 'connecting' ? (
+                                <span className="batch-status-pill info">
+                                  <RefreshCw size={10} className="spin" />
+                                  连接中...
+                                </span>
+                              ) : effectivePhase === 'upgrading' ? (
+                                <span className="batch-status-pill info">
+                                  <RefreshCw size={10} className="spin" />
+                                  下载安装中
+                                </span>
+                              ) : effectivePhase === 'restarting' ? (
+                                <span
+                                  className="batch-status-pill ok"
+                                  title="安装包已替换，等待被控端重启上线刷新版本"
+                                >
+                                  <RefreshCw size={10} className="spin" />
+                                  重启生效中
+                                </span>
+                              ) : effectivePhase === 'done' || isUpToDate ? (
+                                <span className="batch-status-pill ok">
+                                  <Check size={11} />
+                                  已是最新
+                                </span>
+                              ) : effectivePhase === 'error' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm batch-host-btn err"
+                                  title={`${st?.detail || '升级失败'}（点击重试）`}
+                                  onClick={() => void runUpgradeForHost(h)}
+                                >
+                                  失败 · 重试
+                                </button>
+                              ) : !h.online ? (
+                                <span className="batch-status-pill muted">离线</span>
+                              ) : !h.connected && !h.hasKey ? (
+                                <span
+                                  className="batch-status-pill warn"
+                                  title="尚未保存该主机的访问密钥，请先在侧边栏连接一次"
+                                >
+                                  待填密钥
+                                </span>
+                              ) : canSingleUpgrade ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm batch-host-btn"
+                                  disabled={batchUpgrading}
+                                  onClick={() => void runUpgradeForHost(h)}
+                                >
+                                  <ArrowUpCircle size={11} />
+                                  升级
+                                </button>
+                              ) : (
+                                <span className="batch-status-pill muted">--</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {batchUpgradeFeedback && (
+                    <div
+                      className={`modal-feedback relay-sync-feedback ${batchUpgradeFeedback.kind}`}
+                      style={{ marginTop: 10 }}
+                    >
+                      {batchUpgradeFeedback.kind === 'ok' && (
+                        <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                      )}
+                      <span>{batchUpgradeFeedback.text}</span>
+                    </div>
+                  )}
+
+                  <div className="field-hint" style={{ marginTop: 8, lineHeight: 1.5 }}>
+                    所有已保存密钥的在线主机（含未打开标签页的机器）均可并行一键升级，升级后自动保留配置并重启上线。
                   </div>
                 </div>
               </>

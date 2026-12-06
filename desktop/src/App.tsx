@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
-import { TransportKind } from './lib/connection';
+import { AgentUpgradeOutcome, runHeadlessAgentUpgrade, TransportKind } from './lib/connection';
 import { getEnabledRelays, MultiRelayPool, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
+import { normalizeVersion } from './lib/version';
 import { AppSettings, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
@@ -130,6 +131,7 @@ export const App: React.FC = () => {
         deviceId: string;
         rotateFn: (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
         syncRelaysFn?: (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>;
+        upgradeFn?: (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>;
         transport?: TransportKind;
         relayName?: string;
         relayUrl?: string;
@@ -144,6 +146,9 @@ export const App: React.FC = () => {
       string,
       (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>
     >
+  >(new Map());
+  const remoteUpgradeMapRef = useRef<
+    Map<string, (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>>
   >(new Map());
 
   const handleAgentVersionChange = useCallback((deviceId: string, version: string) => {
@@ -187,7 +192,8 @@ export const App: React.FC = () => {
         | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
         | null,
       tabId?: string,
-      routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string }
+      routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
+      upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null
     ) => {
       const key = tabId || deviceId;
       if (connected && rotateFn) {
@@ -195,6 +201,7 @@ export const App: React.FC = () => {
           deviceId,
           rotateFn,
           syncRelaysFn: syncRelaysFn || undefined,
+          upgradeFn: upgradeFn || undefined,
           transport: routeInfo?.transport,
           relayName: routeInfo?.relayName,
           relayUrl: routeInfo?.relayUrl,
@@ -211,14 +218,22 @@ export const App: React.FC = () => {
         string,
         (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>
       >();
+      const nextUpgrade = new Map<
+        string,
+        (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>
+      >();
       for (const entry of sessionRegistryRef.current.values()) {
         nextRotate.set(entry.deviceId, entry.rotateFn);
         if (entry.syncRelaysFn) {
           nextSync.set(entry.deviceId, entry.syncRelaysFn);
         }
+        if (entry.upgradeFn) {
+          nextUpgrade.set(entry.deviceId, entry.upgradeFn);
+        }
       }
       remoteRotateMapRef.current = nextRotate;
       remoteSyncRelaysMapRef.current = nextSync;
+      remoteUpgradeMapRef.current = nextUpgrade;
       setConnectedDeviceIds(Array.from(nextRotate.keys()));
       setSessionRouteVersion((v) => v + 1);
     },
@@ -538,6 +553,65 @@ export const App: React.FC = () => {
     [allDevices, connectedDeviceIds]
   );
 
+  const hostUpgradeTargets = useMemo(
+    () =>
+      allDevices.map((d) => ({
+        id: d.id,
+        name: d.name,
+        os: d.os,
+        version: normalizeVersion(liveAgentVersions[d.id] || d.version),
+        online: Boolean(d.online),
+        connected: connectedDeviceIds.includes(d.id),
+        hasKey: Boolean(deviceSecrets[d.id] || d.access_secret),
+      })),
+    [allDevices, liveAgentVersions, connectedDeviceIds, deviceSecrets]
+  );
+
+  const handleUpgradeSingleHost = useCallback(
+    async (
+      deviceId: string,
+      onStage?: (stage: 'connecting' | 'upgrading') => void
+    ): Promise<AgentUpgradeOutcome> => {
+      const repo = settings.githubRepo || 'ww7argentina-debug/timcontrol';
+      const token = settings.githubToken || '';
+
+      const existingUpgradeFn = remoteUpgradeMapRef.current.get(deviceId);
+      if (existingUpgradeFn) {
+        onStage?.('upgrading');
+        const res = await existingUpgradeFn(repo, token, false);
+        if (res.ok && res.restarting) {
+          window.setTimeout(() => void scanLan(), 7500);
+        }
+        return res;
+      }
+
+      const dev = allDevices.find((d) => d.id === deviceId);
+      if (!dev) {
+        return { ok: false, error: '未找到该主机' };
+      }
+      const sec = deviceSecrets[deviceId] || dev.access_secret || '';
+      if (!sec) {
+        return { ok: false, error: '尚未保存此主机访问密钥，请先连接一次并记住密钥' };
+      }
+      const res = await runHeadlessAgentUpgrade({
+        device: dev,
+        accessSecret: sec,
+        relayUrl: settings.relayUrl,
+        relaySecret: settings.relaySecret,
+        relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+        githubRepo: repo,
+        githubToken: token,
+        force: false,
+        onStage,
+      });
+      if (res.ok && res.restarting) {
+        window.setTimeout(() => void scanLan(), 7500);
+      }
+      return res;
+    },
+    [allDevices, deviceSecrets, enabledRelays, settings.githubRepo, settings.githubToken, settings.relayUrl, settings.relaySecret, scanLan]
+  );
+
   const handleSyncRelaysToHosts = useCallback(
     async (
       relays: RelayEntry[],
@@ -830,9 +904,13 @@ export const App: React.FC = () => {
         <SettingsModal
           settings={settings}
           initialTab={settingsModalTab}
+          latestReleaseVersion={latestReleaseVersion}
+          onLatestVersionFound={(v) => setLatestReleaseVersion(v)}
           relayStatusById={relayStatusById}
           connectedHosts={connectedDeviceSummaries}
           hostRelayStatuses={hostRelayStatuses}
+          hostUpgradeTargets={hostUpgradeTargets}
+          onUpgradeHost={handleUpgradeSingleHost}
           onSyncRelaysToHosts={handleSyncRelaysToHosts}
           onSave={saveSettings}
           onClose={() => setSettingsModalTab(null)}
