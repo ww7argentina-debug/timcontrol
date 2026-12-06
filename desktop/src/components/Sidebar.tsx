@@ -13,13 +13,14 @@ import {
   Monitor,
   MoreHorizontal,
   PanelLeftClose,
+  Plug,
   Plus,
-  Power,
   Radio,
   RefreshCw,
   Server,
   Settings,
   Trash2,
+  Unplug,
   Wifi,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
@@ -171,8 +172,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; flipped: boolean } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [confirmDisconnectAll, setConfirmDisconnectAll] = useState(false);
+  const confirmAllTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (connectedDeviceIds.length < 2 && confirmDisconnectAll) {
+      setConfirmDisconnectAll(false);
+      if (confirmAllTimerRef.current) {
+        window.clearTimeout(confirmAllTimerRef.current);
+        confirmAllTimerRef.current = null;
+      }
+    }
+  }, [connectedDeviceIds.length, confirmDisconnectAll]);
+
+  useEffect(() => {
+    return () => {
+      if (confirmAllTimerRef.current) window.clearTimeout(confirmAllTimerRef.current);
+    };
+  }, []);
 
   const activeMenuDevice = useMemo(
     () => (menuState ? devices.find((d) => d.id === menuState.deviceId) || null : null),
@@ -536,21 +555,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </span>
                           ))}
 
-                        {isConnected && onDisconnectDevice && (
-                          <button
-                            type="button"
-                            className="device-disconnect-btn"
-                            title={`断开与「${dev.name}」的连接（让出控制权）`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMenuState(null);
-                              onDisconnectDevice(dev.id);
-                            }}
-                          >
-                            <Power size={11.5} />
-                          </button>
-                        )}
-
                         <button
                           type="button"
                           className={`device-more-btn ${menuOpen ? 'open' : ''}`}
@@ -593,12 +597,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
           <button
             type="button"
-            className="sidebar-disconnect-all-btn"
-            title="一键断开当前所有已连接主机（让出控制权）"
-            onClick={onDisconnectAll}
+            className={`sidebar-disconnect-all-btn ${confirmDisconnectAll ? 'confirming' : ''}`}
+            title={
+              confirmDisconnectAll
+                ? '3 秒内再次点击即可断开所有主机连接'
+                : '点击后需再次确认，防止手滑误断全部连接'
+            }
+            onClick={() => {
+              if (confirmDisconnectAll) {
+                if (confirmAllTimerRef.current) {
+                  window.clearTimeout(confirmAllTimerRef.current);
+                  confirmAllTimerRef.current = null;
+                }
+                setConfirmDisconnectAll(false);
+                onDisconnectAll();
+                return;
+              }
+              setConfirmDisconnectAll(true);
+              if (confirmAllTimerRef.current) window.clearTimeout(confirmAllTimerRef.current);
+              confirmAllTimerRef.current = window.setTimeout(() => {
+                setConfirmDisconnectAll(false);
+                confirmAllTimerRef.current = null;
+              }, 3000);
+            }}
           >
-            <Power size={11} />
-            全部断开
+            <Unplug size={11} />
+            <span>{confirmDisconnectAll ? '确认全断?' : '全部断开'}</span>
           </button>
         </div>
       )}
@@ -738,7 +762,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onDisconnectDevice(dev.id);
                     }}
                   >
-                    <Power size={13} />
+                    <Unplug size={13} />
                     <span>断开连接（让出控制权）</span>
                   </button>
                   <div className="card-menu-divider" />
@@ -752,7 +776,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onConnect(dev, 'auto');
                     }}
                   >
-                    <Power size={13} />
+                    <Plug size={13} />
                     <span>连接此主机</span>
                   </button>
                   <div className="card-menu-divider" />

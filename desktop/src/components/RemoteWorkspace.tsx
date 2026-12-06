@@ -18,10 +18,10 @@ import {
   PanelLeftOpen,
   Pin,
   PinOff,
-  Power,
   RefreshCw,
   ShieldAlert,
   Terminal as TerminalIcon,
+  Unplug,
   Upload,
   Wifi,
   X,
@@ -159,6 +159,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [domFullscreen, setDomFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
   const [probingPing, setProbingPing] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const confirmDisconnectTimerRef = useRef<number | null>(null);
   const [upgradingAgent, setUpgradingAgent] = useState(false);
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [checkingLatestRelease, setCheckingLatestRelease] = useState(false);
@@ -731,6 +733,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     return () => {
       if (fsHideTimerRef.current) clearTimeout(fsHideTimerRef.current);
       if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
+      if (confirmDisconnectTimerRef.current) clearTimeout(confirmDisconnectTimerRef.current);
     };
   }, []);
 
@@ -1833,14 +1836,40 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           </button>
 
           {onDisconnect && (
-            <button
-              type="button"
-              className="btn btn-sm btn-toolbar-icon toolbar-btn-disconnect"
-              title="断开当前主机连接并关闭标签页（让出控制权）"
-              onClick={onDisconnect}
-            >
-              <Power size={12} />
-            </button>
+            <>
+              <span className="toolbar-sep" />
+              <button
+                type="button"
+                className={`btn btn-sm toolbar-btn-disconnect ${confirmDisconnect ? 'confirming' : ''}`}
+                title={
+                  confirmDisconnect
+                    ? '3 秒内再次点击即可断开连接并关闭标签页'
+                    : '断开当前主机连接并让出控制权（需点击两次确认，防误触）'
+                }
+                onClick={() => {
+                  if (confirmDisconnect) {
+                    if (confirmDisconnectTimerRef.current) {
+                      window.clearTimeout(confirmDisconnectTimerRef.current);
+                      confirmDisconnectTimerRef.current = null;
+                    }
+                    setConfirmDisconnect(false);
+                    onDisconnect();
+                    return;
+                  }
+                  setConfirmDisconnect(true);
+                  if (confirmDisconnectTimerRef.current) {
+                    window.clearTimeout(confirmDisconnectTimerRef.current);
+                  }
+                  confirmDisconnectTimerRef.current = window.setTimeout(() => {
+                    setConfirmDisconnect(false);
+                    confirmDisconnectTimerRef.current = null;
+                  }, 3000);
+                }}
+              >
+                <Unplug size={12} />
+                <span>{confirmDisconnect ? '确认断开' : '断开'}</span>
+              </button>
+            </>
           )}
         </div>
       </div>
