@@ -72,3 +72,36 @@ func TestAgentConfigReplaceRelaysPreservesLoopback(t *testing.T) {
 		t.Fatalf("expected rollback to restore old relays, got %+v", restored)
 	}
 }
+
+func TestAgentConfigRenameAndPersist(t *testing.T) {
+	path := t.TempDir() + "/agent.json"
+	cfg := &AgentConfig{
+		ConfigPath:   path,
+		DeviceID:     "tc-rename-1",
+		DeviceName:   "chg-24-026-88.8M",
+		AccessSecret: "secret-123456",
+	}
+
+	notified := 0
+	cfg.SetIdentityChangedCallback(func() { notified++ })
+
+	cfg.SetDeviceName("TW-2")
+	if got := cfg.GetDeviceName(); got != "TW-2" {
+		t.Fatalf("expected TW-2, got %q", got)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	cfg.NotifyIdentityChanged()
+	if notified != 1 {
+		t.Fatalf("expected 1 identity notification, got %d", notified)
+	}
+
+	reloaded, err := LoadOrCreateAgentConfig(path)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if reloaded.DeviceName != "TW-2" || reloaded.DeviceID != "tc-rename-1" {
+		t.Fatalf("unexpected reloaded config: %+v", reloaded)
+	}
+}

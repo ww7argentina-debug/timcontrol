@@ -745,6 +745,67 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			Message: "远程主机访问密钥已同步更新并立即生效",
 		})
 
+	case "rename_device":
+		newName := strings.TrimSpace(req.NewName)
+		if newName == "" {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "主机名称不能为空",
+			})
+			return
+		}
+		if len([]rune(newName)) > 64 {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "主机名称不能超过 64 个字符",
+			})
+			return
+		}
+		if strings.ContainsAny(newName, "\r\n\t\x00") {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "主机名称不能包含换行或控制字符",
+			})
+			return
+		}
+		if h.cfg == nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "agent config unavailable",
+			})
+			return
+		}
+		oldName := h.cfg.GetDeviceName()
+		h.cfg.SetDeviceName(newName)
+		if err := h.cfg.Save(); err != nil {
+			h.cfg.SetDeviceName(oldName)
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "保存远程配置失败: " + err.Error(),
+			})
+			return
+		}
+		h.cfg.NotifyIdentityChanged()
+		log.Printf("[session:%s] device renamed remotely: %q -> %q", h.transportTag, oldName, newName)
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:      req.ReqID,
+			Op:         req.Op,
+			OK:         true,
+			Updated:    true,
+			DeviceName: newName,
+			Message:    "主机名称已更新为「" + newName + "」并立即生效",
+		})
+
 	case "sync_relays":
 		if h.cfg == nil {
 			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{

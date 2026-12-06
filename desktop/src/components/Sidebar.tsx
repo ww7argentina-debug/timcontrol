@@ -13,6 +13,7 @@ import {
   Monitor,
   MoreHorizontal,
   PanelLeftClose,
+  Pencil,
   Plug,
   Plus,
   Radio,
@@ -71,6 +72,7 @@ interface SidebarProps {
   onDisconnectDevice?: (deviceId: string) => void;
   onDisconnectAll?: () => void;
   onEditSecret: (device: DeviceInfo) => void;
+  onRenameDevice?: (device: DeviceInfo) => void;
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
@@ -183,6 +185,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDisconnectDevice,
   onDisconnectAll,
   onEditSecret,
+  onRenameDevice,
   onSyncRelaysToDevice,
   onOpenRDP,
   onRemoveManual,
@@ -892,6 +895,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                   <div className="card-menu-divider" />
                 </>
+              )}
+
+              {onRenameDevice && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    onRenameDevice(dev);
+                  }}
+                >
+                  <Pencil size={13} />
+                  <span>重命名</span>
+                </button>
               )}
 
               <button

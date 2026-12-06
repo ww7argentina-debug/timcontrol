@@ -28,7 +28,13 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { AgentUpgradeOutcome, TimControlSession, SessionStatus, TransportKind } from '../lib/connection';
+import {
+  AgentRenameOutcome,
+  AgentUpgradeOutcome,
+  TimControlSession,
+  SessionStatus,
+  TransportKind,
+} from '../lib/connection';
 import { getEnabledRelays } from '../lib/relayClient';
 import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
 import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
@@ -82,7 +88,8 @@ interface RemoteWorkspaceProps {
       | null,
     tabId?: string,
     routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
-    upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null
+    upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null,
+    renameFn?: ((newName: string) => Promise<AgentRenameOutcome>) | null
   ) => void;
 }
 
@@ -798,6 +805,42 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     []
   );
 
+  const renameRemoteDevice = useCallback(
+    (newName: string): Promise<AgentRenameOutcome> => {
+      const sess = sessionRef.current;
+      if (!sess) {
+        return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+      }
+      const reqId = `ren-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return new Promise((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingControlRef.current.delete(reqId);
+          resolve({ ok: false, error: '等待远程主机响应超时，请稍后重试' });
+        }, 10000);
+        pendingControlRef.current.set(reqId, (resp) => {
+          clearTimeout(timer);
+          const rawErr = resp.error || '';
+          if (!resp.ok && rawErr.includes('unsupported control op')) {
+            resolve({
+              ok: false,
+              unsupported: true,
+              error: '该主机被控端版本较旧，请先点顶部工具栏「升级」升至最新版后再远程改名',
+            });
+            return;
+          }
+          resolve({
+            ok: resp.ok,
+            deviceName: resp.device_name,
+            message: resp.message,
+            error: rawErr || undefined,
+          });
+        });
+        sess.requestRenameDevice(reqId, newName);
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     const devId = deviceRef.current.id;
     const tId = tab.tabId;
@@ -813,13 +856,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           relayName: activeRelayName || undefined,
           relayUrl: activeRelayUrl || undefined,
         },
-        upgradeRemoteAgent
+        upgradeRemoteAgent,
+        renameRemoteDevice
       );
     } else {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null);
     }
     return () => {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null);
     };
   }, [
     status,
@@ -831,6 +875,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     rotateRemoteSecret,
     syncRemoteRelays,
     upgradeRemoteAgent,
+    renameRemoteDevice,
   ]);
 
   useEffect(() => {

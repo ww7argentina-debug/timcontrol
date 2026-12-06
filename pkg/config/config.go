@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "0.6.41"
+	Version           = "0.6.42"
 	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -42,9 +42,10 @@ type RelayEndpoint struct {
 
 // AgentConfig holds configuration for timcontrol-agent (installed on Windows / Ubuntu targets).
 type AgentConfig struct {
-	mu              sync.RWMutex
-	onRelaysChanged func()          `json:"-"`
-	ConfigPath      string          `json:"-"`
+	mu                sync.RWMutex
+	onRelaysChanged   func()          `json:"-"`
+	onIdentityChanged func()          `json:"-"`
+	ConfigPath        string          `json:"-"`
 	DeviceID     string          `json:"device_id"`
 	DeviceName   string          `json:"device_name"`
 	Group        string          `json:"group"`
@@ -246,6 +247,37 @@ func (c *AgentConfig) SetRelaysChangedCallback(fn func()) {
 func (c *AgentConfig) NotifyRelaysChanged() {
 	c.mu.RLock()
 	fn := c.onRelaysChanged
+	c.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// GetDeviceName safely reads the live device display name.
+func (c *AgentConfig) GetDeviceName() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.DeviceName
+}
+
+// SetDeviceName safely updates the live device display name in memory.
+func (c *AgentConfig) SetDeviceName(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.DeviceName = name
+}
+
+// SetIdentityChangedCallback registers a hook invoked whenever device identity fields (e.g. DeviceName) change remotely.
+func (c *AgentConfig) SetIdentityChangedCallback(fn func()) {
+	c.mu.Lock()
+	c.onIdentityChanged = fn
+	c.mu.Unlock()
+}
+
+// NotifyIdentityChanged invokes the registered identity-change broadcast hook (if any).
+func (c *AgentConfig) NotifyIdentityChanged() {
+	c.mu.RLock()
+	fn := c.onIdentityChanged
 	c.mu.RUnlock()
 	if fn != nil {
 		fn()

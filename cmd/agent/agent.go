@@ -44,6 +44,9 @@ type Agent struct {
 	relayMu      sync.Mutex
 	relayCtx     context.Context
 	activeRelays map[string]activeRelayLoop
+
+	announceMu  sync.Mutex
+	announceChs map[chan struct{}]struct{}
 }
 
 func NewAgent(cfg *config.AgentConfig, backend session.DesktopBackend) *Agent {
@@ -51,7 +54,36 @@ func NewAgent(cfg *config.AgentConfig, backend session.DesktopBackend) *Agent {
 		cfg:          cfg,
 		backend:      backend,
 		activeRelays: make(map[string]activeRelayLoop),
+		announceChs:  make(map[chan struct{}]struct{}),
 	}
+}
+
+func (a *Agent) registerAnnounceCh() chan struct{} {
+	ch := make(chan struct{}, 1)
+	a.announceMu.Lock()
+	if a.announceChs == nil {
+		a.announceChs = make(map[chan struct{}]struct{})
+	}
+	a.announceChs[ch] = struct{}{}
+	a.announceMu.Unlock()
+	return ch
+}
+
+func (a *Agent) unregisterAnnounceCh(ch chan struct{}) {
+	a.announceMu.Lock()
+	delete(a.announceChs, ch)
+	a.announceMu.Unlock()
+}
+
+func (a *Agent) broadcastIdentityNow() {
+	a.announceMu.Lock()
+	for ch := range a.announceChs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	a.announceMu.Unlock()
 }
 
 func (a *Agent) deviceInfo() *protocol.DeviceInfo {
@@ -66,7 +98,7 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 	}
 	return &protocol.DeviceInfo{
 		ID:             a.cfg.DeviceID,
-		Name:           a.cfg.DeviceName,
+		Name:           a.cfg.GetDeviceName(),
 		Group:          a.cfg.Group,
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
@@ -118,6 +150,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.relayCtx = ctx
 	a.relayMu.Unlock()
 	a.cfg.SetRelaysChangedCallback(a.reconcileRelays)
+	a.cfg.SetIdentityChangedCallback(a.broadcastIdentityNow)
 	a.reconcileRelays()
 
 	<-ctx.Done()
@@ -349,6 +382,8 @@ func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (
 
 	hbDone := make(chan struct{})
 	defer close(hbDone)
+	announceCh := a.registerAnnounceCh()
+	defer a.unregisterAnnounceCh(announceCh)
 	go func() {
 		pingTicker := time.NewTicker(agentRelayPingInterval)
 		hbTicker := time.NewTicker(agentRelayHeartbeatInterval)
@@ -363,6 +398,14 @@ func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (
 				return
 			case <-pingTicker.C:
 				if err := writeRelayPing(); err != nil {
+					_ = ws.Close()
+					return
+				}
+			case <-announceCh:
+				if err := writeRelayJSON(protocol.RelayEnvelope{
+					Type:   "heartbeat",
+					Device: a.deviceInfo(),
+				}); err != nil {
 					_ = ws.Close()
 					return
 				}

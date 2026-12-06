@@ -292,6 +292,7 @@ export interface ControlResp {
   message?: string;
   error?: string;
   restarting?: boolean;
+  device_name?: string;
   display_index?: number;
   scale_percent?: number;
   recommended_scale?: number;

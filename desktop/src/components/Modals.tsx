@@ -13,6 +13,7 @@ import {
   Keyboard,
   Laptop,
   Monitor,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
@@ -25,7 +26,8 @@ import {
   X,
 } from 'lucide-react';
 import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
-import { AgentUpgradeOutcome } from '../lib/connection';
+import { AgentRenameOutcome, AgentUpgradeOutcome } from '../lib/connection';
+import { DeviceInfo } from '../lib/protocol';
 import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 
@@ -208,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.41');
+  const [appVersion, setAppVersion] = useState('0.6.42');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -2118,6 +2120,212 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
               syncToRemote && canRotateRemote ? '保存并同步到远程' : '保存本机密钥'
             ) : (
               '立即连接'
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface RenameDeviceModalProps {
+  device: DeviceInfo;
+  isConnected: boolean;
+  hasSavedKey: boolean;
+  onRename: (device: DeviceInfo, newName: string) => Promise<AgentRenameOutcome>;
+  onOpenSecret?: () => void;
+  onOpenUpdate?: () => void;
+  onClose: () => void;
+}
+
+// Remote Device Rename Modal (Explicit X / Cancel dismissal only; never backdrop-close or Escape-close)
+export const RenameDeviceModal: React.FC<RenameDeviceModalProps> = ({
+  device,
+  isConnected,
+  hasSavedKey,
+  onRename,
+  onOpenSecret,
+  onOpenUpdate,
+  onClose,
+}) => {
+  const [name, setName] = useState(device.name || '');
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'err' | 'ok'; text: string; unsupported?: boolean } | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, []);
+
+  const trimmed = name.trim();
+  const unchanged = trimmed === (device.name || '').trim();
+  const isManualOnlyWithoutKey = device.source === 'manual' && !isConnected && !hasSavedKey;
+  const needsKeyFirst = !isConnected && !hasSavedKey && device.source !== 'manual';
+
+  const submit = async () => {
+    if (saving) return;
+    if (!trimmed) {
+      setFeedback({ kind: 'err', text: '请输入新的主机名称' });
+      return;
+    }
+    if (Array.from(trimmed).length > 64) {
+      setFeedback({ kind: 'err', text: '主机名称不能超过 64 个字符' });
+      return;
+    }
+    if (unchanged) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await onRename(device, trimmed);
+      if (res.ok) {
+        onClose();
+      } else {
+        setFeedback({
+          kind: 'err',
+          text: res.error || '重命名失败，请稍后重试',
+          unsupported: res.unsupported,
+        });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: 432 }}>
+        <div className="modal-title" style={{ marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+            <span className="settings-nav-icon blue">
+              <Pencil size={14} />
+            </span>
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              重命名主机
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={() => !saving && onClose()}
+            disabled={saving}
+            title="关闭"
+            aria-label="关闭"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="settings-pane-sub" style={{ marginBottom: 14 }}>
+          当前名称：<strong style={{ color: 'var(--text-primary)' }}>{device.name}</strong>
+          {device.os ? ` · ${device.os === 'windows' ? 'Windows' : device.os === 'linux' ? 'Linux' : device.os}` : ''}
+        </div>
+
+        <div className="field" style={{ marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <label style={{ marginBottom: 0 }}>新主机名称</label>
+            <span
+              style={{
+                fontSize: 11,
+                color: Array.from(trimmed).length > 64 ? '#f87171' : 'var(--text-muted)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {Array.from(trimmed).length}/64
+            </span>
+          </div>
+          <input
+            ref={inputRef}
+            type="text"
+            maxLength={64}
+            disabled={saving || needsKeyFirst}
+            placeholder="例如 TW-2、SG1、Home-Win11"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (feedback) setFeedback(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !needsKeyFirst) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+          />
+        </div>
+
+        <div className="field-hint" style={{ marginTop: 2, marginBottom: 10 }}>
+          {needsKeyFirst ? (
+            <span>尚未保存此主机访问密钥，请先设置密钥或连接一次后再一键远程改名。</span>
+          ) : isManualOnlyWithoutKey ? (
+            <span>当前未保存访问密钥，确认后将更新本机列表中的显示名称。</span>
+          ) : isConnected ? (
+            <span>将通过当前端到端加密连接直接写入远程主机配置，实时同步到所有控制端且不中断当前会话。</span>
+          ) : (
+            <span>将静默建立端到端加密通道写入远程主机配置，无需打开标签页或重启服务，全端实时生效。</span>
+          )}
+        </div>
+
+        {needsKeyFirst && onOpenSecret && (
+          <div style={{ marginBottom: 10 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                onClose();
+                onOpenSecret();
+              }}
+            >
+              去设置此设备密钥
+            </button>
+          </div>
+        )}
+
+        {feedback && (
+          <div className={`modal-feedback ${feedback.kind}`} style={{ marginTop: 0, marginBottom: 10 }}>
+            <div>{feedback.text}</div>
+            {feedback.unsupported && onOpenUpdate && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    onClose();
+                    onOpenUpdate();
+                  }}
+                >
+                  <ArrowUpCircle size={12} />
+                  打开软件更新一键升级主机
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="modal-footer">
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ width: 112, justifyContent: 'center' }}
+            disabled={saving || needsKeyFirst || !trimmed || Array.from(trimmed).length > 64}
+            onClick={() => void submit()}
+          >
+            {saving ? (
+              <>
+                <RefreshCw size={12} className="spin" />
+                保存中...
+              </>
+            ) : (
+              '确认重命名'
             )}
           </button>
         </div>

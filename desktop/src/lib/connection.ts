@@ -1203,6 +1203,14 @@ export class TimControlSession {
     });
   }
 
+  public requestRenameDevice(reqId: string, newName: string): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'rename_device',
+      new_name: newName,
+    });
+  }
+
   public requestSyncRelays(
     reqId: string,
     relays: Array<{ url: string; secret: string }>,
@@ -1358,6 +1366,105 @@ export function runHeadlessAgentUpgrade(params: {
               version: resp.version,
               message: resp.message,
               error: resp.error,
+            });
+          }
+        },
+      }
+    );
+    void sess.connect();
+  });
+}
+
+export interface AgentRenameOutcome {
+  ok: boolean;
+  deviceName?: string;
+  message?: string;
+  error?: string;
+  unsupported?: boolean;
+}
+
+// runHeadlessAgentRename opens a short-lived, video-paused E2EE control session to a host
+// whose tab is not currently open, sends `rename_device`, waits for confirmation, and closes cleanly.
+export function runHeadlessAgentRename(params: {
+  device: DeviceInfo;
+  accessSecret: string;
+  newName: string;
+  relayUrl: string;
+  relaySecret: string;
+  relays?: RelayEndpointRef[];
+}): Promise<AgentRenameOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let sent = false;
+    const reqId = `bren-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let sess: TimControlSession | null = null;
+
+    const finish = (outcome: AgentRenameOutcome) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        sess?.disconnect();
+      } catch {
+        // ignore
+      }
+      sess = null;
+      resolve(outcome);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ ok: false, error: '连接远程主机重命名超时（15s）' });
+    }, 15000);
+
+    sess = new TimControlSession(
+      {
+        device: params.device,
+        accessSecret: params.accessSecret,
+        relayUrl: params.relayUrl,
+        relaySecret: params.relaySecret,
+        relays: params.relays,
+        routeMode: 'auto',
+      },
+      {
+        onStatus: (st, detail) => {
+          if (settled) return;
+          if (st === 'connected' && !sent) {
+            sent = true;
+            sess?.sendConfig({
+              display_index: 0,
+              quality: 48,
+              max_fps: 1,
+              scale: 1,
+              pause_video: true,
+            });
+            sess?.requestRenameDevice(reqId, params.newName);
+            return;
+          }
+          if (st === 'error') {
+            finish({ ok: false, error: detail || '连接远程主机失败（请检查访问密钥是否正确）' });
+            return;
+          }
+          if (st === 'reconnecting' && !sent) {
+            finish({ ok: false, error: detail || '无法连接到远程主机' });
+          }
+        },
+        onControlResp: (resp) => {
+          if (settled) return;
+          if (resp.req_id === reqId || resp.op === 'rename_device') {
+            const rawErr = resp.error || '';
+            if (!resp.ok && rawErr.includes('unsupported control op')) {
+              finish({
+                ok: false,
+                unsupported: true,
+                error: '该主机被控端版本较旧，请先在「设置 → 软件更新」一键升级后再远程改名',
+              });
+              return;
+            }
+            finish({
+              ok: resp.ok,
+              deviceName: resp.device_name,
+              message: resp.message,
+              error: rawErr || undefined,
             });
           }
         },

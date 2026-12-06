@@ -1,13 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
-import { AgentUpgradeOutcome, runHeadlessAgentUpgrade, TransportKind } from './lib/connection';
+import {
+  AgentRenameOutcome,
+  AgentUpgradeOutcome,
+  runHeadlessAgentRename,
+  runHeadlessAgentUpgrade,
+  TransportKind,
+} from './lib/connection';
 import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { normalizeVersion } from './lib/version';
 import { AppSettings, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
-import { AddManualModal, PasswordPromptModal, SettingsModal, SettingsTab } from './components/Modals';
+import {
+  AddManualModal,
+  PasswordPromptModal,
+  RenameDeviceModal,
+  SettingsModal,
+  SettingsTab,
+} from './components/Modals';
 
 const SETTINGS_KEY = 'timcontrol_settings_v1';
 const MANUAL_KEY = 'timcontrol_manual_devices_v1';
@@ -122,6 +134,7 @@ export const App: React.FC = () => {
     preferredRelayName?: string;
     editOnly?: boolean;
   } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<DeviceInfo | null>(null);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [fullscreenBarPinned, setFullscreenBarPinned] = useState(false);
@@ -138,6 +151,7 @@ export const App: React.FC = () => {
         rotateFn: (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
         syncRelaysFn?: (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>;
         upgradeFn?: (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>;
+        renameFn?: (newName: string) => Promise<AgentRenameOutcome>;
         transport?: TransportKind;
         relayName?: string;
         relayUrl?: string;
@@ -155,6 +169,9 @@ export const App: React.FC = () => {
   >(new Map());
   const remoteUpgradeMapRef = useRef<
     Map<string, (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>>
+  >(new Map());
+  const remoteRenameMapRef = useRef<
+    Map<string, (newName: string) => Promise<AgentRenameOutcome>>
   >(new Map());
 
   const handleAgentVersionChange = useCallback((deviceId: string, version: string) => {
@@ -199,7 +216,8 @@ export const App: React.FC = () => {
         | null,
       tabId?: string,
       routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
-      upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null
+      upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null,
+      renameFn?: ((newName: string) => Promise<AgentRenameOutcome>) | null
     ) => {
       const key = tabId || deviceId;
       if (connected && rotateFn) {
@@ -208,6 +226,7 @@ export const App: React.FC = () => {
           rotateFn,
           syncRelaysFn: syncRelaysFn || undefined,
           upgradeFn: upgradeFn || undefined,
+          renameFn: renameFn || undefined,
           transport: routeInfo?.transport,
           relayName: routeInfo?.relayName,
           relayUrl: routeInfo?.relayUrl,
@@ -228,6 +247,7 @@ export const App: React.FC = () => {
         string,
         (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>
       >();
+      const nextRename = new Map<string, (newName: string) => Promise<AgentRenameOutcome>>();
       for (const entry of sessionRegistryRef.current.values()) {
         nextRotate.set(entry.deviceId, entry.rotateFn);
         if (entry.syncRelaysFn) {
@@ -236,10 +256,14 @@ export const App: React.FC = () => {
         if (entry.upgradeFn) {
           nextUpgrade.set(entry.deviceId, entry.upgradeFn);
         }
+        if (entry.renameFn) {
+          nextRename.set(entry.deviceId, entry.renameFn);
+        }
       }
       remoteRotateMapRef.current = nextRotate;
       remoteSyncRelaysMapRef.current = nextSync;
       remoteUpgradeMapRef.current = nextUpgrade;
+      remoteRenameMapRef.current = nextRename;
       setConnectedDeviceIds(Array.from(nextRotate.keys()));
       setSessionRouteVersion((v) => v + 1);
     },
@@ -506,6 +530,98 @@ export const App: React.FC = () => {
     }
     return Array.from(byId.values());
   }, [relayDevices, lanDevices, manualDevices]);
+
+  // Keep open tab display names synchronized when a host is renamed from this or another controller
+  useEffect(() => {
+    if (allDevices.length === 0) return;
+    const nameById = new Map(allDevices.map((d) => [d.id, d.name]));
+    setTabs((prev) => {
+      let changed = false;
+      const next = prev.map((t) => {
+        const liveName = nameById.get(t.device.id);
+        if (liveName && liveName !== t.device.name) {
+          changed = true;
+          return { ...t, device: { ...t.device, name: liveName } };
+        }
+        return t;
+      });
+      return changed ? next : prev;
+    });
+  }, [allDevices]);
+
+  const applyLocalDeviceNameUpdate = useCallback((deviceId: string, newName: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.device.id === deviceId && t.device.name !== newName
+          ? { ...t, device: { ...t.device, name: newName } }
+          : t
+      )
+    );
+    setRelayDevices((prev) =>
+      prev.map((d) => (d.id === deviceId && d.name !== newName ? { ...d, name: newName } : d))
+    );
+    setLanDevices((prev) =>
+      prev.map((d) => (d.id === deviceId && d.name !== newName ? { ...d, name: newName } : d))
+    );
+    setManualDevices((prev) => {
+      if (!prev.some((m) => m.id === deviceId && m.name !== newName)) return prev;
+      const next = prev.map((m) => (m.id === deviceId ? { ...m, name: newName } : m));
+      localStorage.setItem(MANUAL_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const handleRenameDevice = useCallback(
+    async (device: DeviceInfo, rawNewName: string): Promise<AgentRenameOutcome> => {
+      const trimmed = rawNewName.trim();
+      if (!trimmed) {
+        return { ok: false, error: '主机名称不能为空' };
+      }
+
+      const existingRenameFn = remoteRenameMapRef.current.get(device.id);
+      let res: AgentRenameOutcome;
+      if (existingRenameFn) {
+        res = await existingRenameFn(trimmed);
+      } else {
+        const sec = deviceSecrets[device.id] || device.access_secret || '';
+        if (!sec) {
+          if (device.source === 'manual') {
+            applyLocalDeviceNameUpdate(device.id, trimmed);
+            showScanHint(`已将手动主机重命名为「${trimmed}」`, 3200);
+            return { ok: true, deviceName: trimmed };
+          }
+          return { ok: false, error: '尚未保存此主机访问密钥，请先连接一次或通过「设置此设备密钥」保存密钥' };
+        }
+        res = await runHeadlessAgentRename({
+          device,
+          accessSecret: sec,
+          newName: trimmed,
+          relayUrl: settings.relayUrl,
+          relaySecret: settings.relaySecret,
+          relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+        });
+      }
+
+      if (res.ok) {
+        const finalName = res.deviceName || trimmed;
+        applyLocalDeviceNameUpdate(device.id, finalName);
+        showScanHint(`已将主机重命名为「${finalName}」（全端同步生效）`, 3800);
+        if (device.lan_ips && device.lan_ips.length > 0) {
+          window.setTimeout(() => void scanLan(true), 600);
+        }
+      }
+      return res;
+    },
+    [
+      deviceSecrets,
+      enabledRelays,
+      settings.relayUrl,
+      settings.relaySecret,
+      applyLocalDeviceNameUpdate,
+      showScanHint,
+      scanLan,
+    ]
+  );
 
   const existingGroups = useMemo<string[]>(() => {
     const seen = new Set<string>();
@@ -857,6 +973,7 @@ export const App: React.FC = () => {
         onDisconnectDevice={handleDisconnectDevice}
         onDisconnectAll={handleDisconnectAll}
         onEditSecret={handleEditDeviceSecret}
+        onRenameDevice={(dev) => setRenameTarget(dev)}
         onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
@@ -1033,6 +1150,18 @@ export const App: React.FC = () => {
           }}
           onAdd={addManualDevice}
           onClose={() => setShowAddManual(false)}
+        />
+      )}
+
+      {renameTarget && (
+        <RenameDeviceModal
+          device={renameTarget}
+          isConnected={connectedDeviceIds.includes(renameTarget.id)}
+          hasSavedKey={Boolean(deviceSecrets[renameTarget.id] || renameTarget.access_secret)}
+          onRename={handleRenameDevice}
+          onOpenSecret={() => handleEditDeviceSecret(renameTarget)}
+          onOpenUpdate={() => setSettingsModalTab('update')}
+          onClose={() => setRenameTarget(null)}
         />
       )}
 

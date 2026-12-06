@@ -372,11 +372,12 @@ type SysStats struct {
 
 type ControlReq struct {
 	ReqID            string               `json:"req_id"`
-	Op               string               `json:"op"` // "upgrade", "rotate_secret", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report"
+	Op               string               `json:"op"` // "upgrade", "rotate_secret", "rename_device", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report"
 	GitHubRepo       string               `json:"github_repo,omitempty"`
 	GitHubToken      string               `json:"github_token,omitempty"`
 	Force            bool                 `json:"force,omitempty"`
 	NewSecret        string               `json:"new_secret,omitempty"`
+	NewName          string               `json:"new_name,omitempty"`
 	Relays           []RelaySyncItem      `json:"relays,omitempty"`
 	KeepLoopback     *bool                `json:"keep_loopback,omitempty"`
 	DisplayIndex     int                  `json:"display_index,omitempty"`
@@ -395,6 +396,7 @@ type ControlResp struct {
 	Message          string            `json:"message,omitempty"`
 	Error            string            `json:"error,omitempty"`
 	Restarting       bool              `json:"restarting,omitempty"`
+	DeviceName       string            `json:"device_name,omitempty"`
 	RelayCount       int               `json:"relay_count,omitempty"`
 	DisplayIndex     int               `json:"display_index,omitempty"`
 	ScalePercent     int               `json:"scale_percent,omitempty"`
