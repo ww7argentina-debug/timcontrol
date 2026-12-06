@@ -68,7 +68,9 @@ declare global {
     timcontrol?: {
       platform: string;
       getVersion: () => Promise<string>;
-      discoverLAN: () => Promise<{ devices: DeviceInfo[]; subnets: string[] } | DeviceInfo[]>;
+      discoverLAN: (
+        knownTargets?: Array<{ ip: string; port?: number }>
+      ) => Promise<{ devices: DeviceInfo[]; subnets: string[] } | DeviceInfo[]>;
       openRDP: (host: string) => Promise<{ ok: boolean; error?: string }>;
       readClipboard: () => Promise<string>;
       writeClipboard: (text: string) => Promise<void>;

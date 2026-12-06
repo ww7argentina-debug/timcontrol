@@ -93,42 +93,78 @@ interface LocalSubnet {
   broadcast: string;
 }
 
+function isVirtualInterfaceName(name: string): boolean {
+  const lname = name.toLowerCase();
+  return (
+    lname.startsWith('utun') ||
+    lname.startsWith('tun') ||
+    lname.startsWith('tap') ||
+    lname.startsWith('awdl') ||
+    lname.startsWith('llw') ||
+    lname.startsWith('docker') ||
+    lname.startsWith('veth') ||
+    lname.startsWith('br-') ||
+    lname.startsWith('bridge') ||
+    lname.startsWith('vnic') ||
+    lname.startsWith('vmnet') ||
+    lname.startsWith('virbr') ||
+    lname.startsWith('vboxnet') ||
+    lname.startsWith('feth') ||
+    lname.startsWith('anpi') ||
+    lname.startsWith('gif') ||
+    lname.startsWith('stf') ||
+    lname.includes('tailscale') ||
+    lname.includes('zerotier') ||
+    lname.includes('wintun') ||
+    lname.includes('mihomo') ||
+    lname.includes('clash') ||
+    lname.includes('wsl') ||
+    lname.includes('hyper-v') ||
+    lname.includes('default switch') ||
+    lname.includes('loopback')
+  );
+}
+
+function interfacePriority(name: string): number {
+  const lname = name.toLowerCase();
+  if (lname === 'en0' || lname === 'eth0' || lname === 'wlan0') return 0;
+  if (lname === 'en1' || lname.startsWith('en') || lname.startsWith('eth') || lname.startsWith('wl')) return 1;
+  if (lname.includes('wi-fi') || lname.includes('wifi') || lname.includes('ethernet') || lname.includes('以太网')) return 1;
+  return 2;
+}
+
+function isPrivateIPv4(ipStr: string): boolean {
+  const ip = ipStr.split('.').map(Number);
+  if (ip.length !== 4 || ip.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if ((ip[0] === 169 && ip[1] === 254) || (ip[0] === 198 && (ip[1] === 18 || ip[1] === 19))) return false;
+  return (
+    ip[0] === 10 ||
+    (ip[0] === 172 && ip[1] >= 16 && ip[1] <= 31) ||
+    (ip[0] === 192 && ip[1] === 168)
+  );
+}
+
 function getRealLANSubnets(): LocalSubnet[] {
   const subnets: LocalSubnet[] = [];
   const seenPrefix = new Set<string>();
   const ifaces = os.networkInterfaces();
 
-  for (const [name, entries] of Object.entries(ifaces)) {
+  const sortedIfaces = Object.entries(ifaces).sort(([a], [b]) => {
+    const pa = interfacePriority(a);
+    const pb = interfacePriority(b);
+    if (pa !== pb) return pa - pb;
+    return a.localeCompare(b);
+  });
+
+  for (const [name, entries] of sortedIfaces) {
     if (!entries) continue;
-    const lname = name.toLowerCase();
-    // Skip VPN/proxy TUNs, Docker bridges, Apple AWDL/llw/bridge virtual links
-    if (
-      lname.startsWith('utun') ||
-      lname.startsWith('tun') ||
-      lname.startsWith('tap') ||
-      lname.startsWith('awdl') ||
-      lname.startsWith('llw') ||
-      lname.startsWith('docker') ||
-      lname.startsWith('veth') ||
-      lname.startsWith('br-')
-    ) {
-      continue;
-    }
+    if (isVirtualInterfaceName(name)) continue;
     for (const info of entries) {
       if (info.family !== 'IPv4' || info.internal || !info.address || !info.netmask) continue;
+      if (!isPrivateIPv4(info.address)) continue;
       const ip = info.address.split('.').map(Number);
       const mask = info.netmask.split('.').map(Number);
       if (ip.length !== 4 || mask.length !== 4) continue;
-      // Skip link-local 169.254.x.x and proxy TUN fake-IP 198.18.0.0/15
-      if ((ip[0] === 169 && ip[1] === 254) || (ip[0] === 198 && (ip[1] === 18 || ip[1] === 19))) {
-        continue;
-      }
-      // Only scan standard private RFC1918 LAN ranges
-      const isPrivate =
-        ip[0] === 10 ||
-        (ip[0] === 172 && ip[1] >= 16 && ip[1] <= 31) ||
-        (ip[0] === 192 && ip[1] === 168);
-      if (!isPrivate) continue;
 
       const prefix3 = `${ip[0]}.${ip[1]}.${ip[2]}`;
       if (seenPrefix.has(prefix3)) continue;
@@ -140,7 +176,12 @@ function getRealLANSubnets(): LocalSubnet[] {
   return subnets;
 }
 
-async function probeAgentHTTP(ip: string, port = 17890, timeoutMs = 450): Promise<Record<string, unknown> | null> {
+interface KnownLanTarget {
+  ip: string;
+  port?: number;
+}
+
+async function probeAgentHTTP(ip: string, port = 17890, timeoutMs = 600): Promise<Record<string, unknown> | null> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -162,6 +203,32 @@ async function probeAgentHTTP(ip: string, port = 17890, timeoutMs = 450): Promis
   return null;
 }
 
+async function probeKnownLanTargets(
+  knownTargets: KnownLanTarget[],
+  found: Map<string, Record<string, unknown>>
+): Promise<void> {
+  if (!Array.isArray(knownTargets) || knownTargets.length === 0) return;
+  const seen = new Set<string>();
+  const valid: Array<{ ip: string; port: number }> = [];
+  for (const t of knownTargets) {
+    const ip = typeof t?.ip === 'string' ? t.ip.trim() : '';
+    const port = typeof t?.port === 'number' && t.port > 0 && t.port <= 65535 ? t.port : 17890;
+    if (!ip || !isPrivateIPv4(ip)) continue;
+    const key = `${ip}:${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    valid.push({ ip, port });
+  }
+  await Promise.all(
+    valid.map(async ({ ip, port }) => {
+      const dev = await probeAgentHTTP(ip, port, 750);
+      if (dev && typeof dev.id === 'string') {
+        found.set(dev.id, dev);
+      }
+    })
+  );
+}
+
 async function sweepSubnetsHTTP(subnets: LocalSubnet[], found: Map<string, Record<string, unknown>>): Promise<void> {
   const targets: string[] = [];
   for (const s of subnets.slice(0, 2)) {
@@ -176,7 +243,7 @@ async function sweepSubnetsHTTP(subnets: LocalSubnet[], found: Map<string, Recor
   const workers = Array.from({ length: Math.min(concurrency, targets.length) }, async () => {
     while (idx < targets.length) {
       const ip = targets[idx++];
-      const dev = await probeAgentHTTP(ip, 17890, 420);
+      const dev = await probeAgentHTTP(ip, 17890, 550);
       if (dev && typeof dev.id === 'string') {
         found.set(dev.id, dev);
       }
@@ -279,11 +346,17 @@ function udpBroadcastDiscover(
   });
 }
 
-async function discoverLANDevices(): Promise<{ devices: unknown[]; subnets: string[] }> {
+async function discoverLANDevices(
+  knownTargets: KnownLanTarget[] = []
+): Promise<{ devices: unknown[]; subnets: string[] }> {
   const subnets = getRealLANSubnets();
   const found = new Map<string, Record<string, unknown>>();
-  // Race BOTH UDP broadcast AND parallel /24 HTTP /health sweep (works even when routers drop UDP broadcast!)
-  await Promise.all([udpBroadcastDiscover(subnets, found, 1300), sweepSubnetsHTTP(subnets, found)]);
+  // Race UDP broadcast, direct probe of known relay-reported LAN IPs, AND parallel /24 HTTP sweep
+  await Promise.all([
+    udpBroadcastDiscover(subnets, found, 1300),
+    probeKnownLanTargets(knownTargets, found),
+    sweepSubnetsHTTP(subnets, found),
+  ]);
   return {
     devices: Array.from(found.values()),
     subnets: subnets.map((s) => `${s.prefix3}.0/24`),
@@ -336,7 +409,9 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   }
 
-  ipcMain.handle('timcontrol:discover-lan', async () => discoverLANDevices());
+  ipcMain.handle('timcontrol:discover-lan', async (_ev, knownTargets?: KnownLanTarget[]) =>
+    discoverLANDevices(Array.isArray(knownTargets) ? knownTargets : [])
+  );
 
   // Direct Node.js WebSocket bridge in Main Process:
   // Bypasses macOS System Proxy (Clash/Surge/Mihomo) and Chromium Helper Local-Network restrictions

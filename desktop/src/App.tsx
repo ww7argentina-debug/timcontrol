@@ -84,6 +84,11 @@ export const App: React.FC = () => {
   const [scanningLan, setScanningLan] = useState(false);
   const [scanHint, setScanHint] = useState('');
   const scanHintTimerRef = useRef<number | null>(null);
+  const lanScanInFlightRef = useRef(false);
+  const pendingSilentLanScanRef = useRef(false);
+  const lastLanScanAtRef = useRef(0);
+  const knownLanTargetsRef = useRef<Array<{ ip: string; port?: number }>>([]);
+  const probedRelayLanKeyRef = useRef('');
 
   const showScanHint = useCallback((msg: string, autoHideMs = 3500) => {
     setScanHint(msg);
@@ -345,35 +350,113 @@ export const App: React.FC = () => {
     return () => pool.stop();
   }, [enabledRelaysKey]);
 
-  // Scan home LAN via Electron UDP broadcast + parallel /24 HTTP health sweep
-  const scanLan = useCallback(async () => {
-    if (!window.timcontrol) {
-      showScanHint('仅桌面客户端支持局域网扫描', 3500);
-      return;
-    }
-    setScanningLan(true);
-    showScanHint('正在扫描局域网（UDP + 全网段探测）...', 0);
-    try {
-      const res = await window.timcontrol.discoverLAN();
-      const found = Array.isArray(res) ? res : res.devices || [];
-      const subnets = Array.isArray(res) ? [] : res.subnets || [];
-      setLanDevices(found.map((d) => ({ ...d, source: 'lan', online: true })));
-      const netLabel = subnets.length > 0 ? subnets.join(', ') : '本地网段';
-      if (found.length > 0) {
-        showScanHint(`已扫描 ${netLabel}：发现 ${found.length} 台设备`, 3500);
-      } else {
-        showScanHint(`已扫描 ${netLabel}：暂未发现设备（请确认目标电脑已启动被控端）`, 5000);
+  // Keep a live list of known LAN IPs (from relay & manual devices) so Electron can probe them directly
+  useEffect(() => {
+    const targets: Array<{ ip: string; port?: number }> = [];
+    for (const d of relayDevices) {
+      if (d.lan_port === 0) continue;
+      const port = d.lan_port || 17890;
+      for (const ip of d.lan_ips || []) {
+        if (ip) targets.push({ ip, port });
       }
-    } catch (e) {
-      showScanHint(`扫描失败: ${e instanceof Error ? e.message : String(e)}`, 5000);
-    } finally {
-      setScanningLan(false);
     }
-  }, [showScanHint]);
+    for (const m of manualDevices) {
+      if (m.host) targets.push({ ip: m.host, port: m.port || 17890 });
+    }
+    knownLanTargetsRef.current = targets;
+  }, [relayDevices, manualDevices]);
+
+  // Scan home LAN via Electron UDP broadcast + direct known-IP probe + parallel /24 HTTP health sweep
+  const scanLan = useCallback(
+    async (silent = false) => {
+      if (!window.timcontrol) {
+        if (!silent) showScanHint('仅桌面客户端支持局域网扫描', 3500);
+        return;
+      }
+      if (lanScanInFlightRef.current) {
+        if (silent) pendingSilentLanScanRef.current = true;
+        return;
+      }
+      lanScanInFlightRef.current = true;
+      pendingSilentLanScanRef.current = false;
+      if (!silent) {
+        setScanningLan(true);
+        showScanHint('正在扫描局域网（UDP + 全网段探测）...', 0);
+      }
+      let foundIds = new Set<string>();
+      try {
+        const res = await window.timcontrol.discoverLAN(knownLanTargetsRef.current);
+        const found = Array.isArray(res) ? res : res.devices || [];
+        const subnets = Array.isArray(res) ? [] : res.subnets || [];
+        foundIds = new Set(found.map((d) => d.id));
+        setLanDevices(found.map((d) => ({ ...d, source: 'lan', online: true })));
+        lastLanScanAtRef.current = Date.now();
+        if (!silent) {
+          const netLabel = subnets.length > 0 ? subnets.join(', ') : '本地网段';
+          if (found.length > 0) {
+            showScanHint(`已扫描 ${netLabel}：发现 ${found.length} 台设备`, 3500);
+          } else {
+            showScanHint(`已扫描 ${netLabel}：暂未发现设备（请确认目标电脑已启动被控端）`, 5000);
+          }
+        }
+      } catch (e) {
+        if (!silent) {
+          showScanHint(`扫描失败: ${e instanceof Error ? e.message : String(e)}`, 5000);
+        }
+      } finally {
+        lanScanInFlightRef.current = false;
+        if (!silent) setScanningLan(false);
+        if (pendingSilentLanScanRef.current) {
+          pendingSilentLanScanRef.current = false;
+          // Only run queued follow-up if we still have known targets not yet discovered
+          const hasUndiscovered = knownLanTargetsRef.current.length > 0 && foundIds.size < knownLanTargetsRef.current.length;
+          if (hasUndiscovered) {
+            window.setTimeout(() => void scanLan(true), 200);
+          }
+        }
+      }
+    },
+    [showScanHint]
+  );
 
   useEffect(() => {
-    void scanLan();
+    void scanLan(false);
   }, [scanLan]);
+
+  // Silently re-verify LAN reachability once relay device list reports new LAN IPs
+  useEffect(() => {
+    const key = relayDevices
+      .filter((d) => d.online && d.lan_port !== 0 && (d.lan_ips || []).length > 0)
+      .map((d) => `${d.id}:${(d.lan_ips || []).join(',')}:${d.lan_port || 17890}`)
+      .sort()
+      .join('|');
+    if (!key || key === probedRelayLanKeyRef.current) return;
+    probedRelayLanKeyRef.current = key;
+    const timer = window.setTimeout(() => {
+      void scanLan(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [relayDevices, scanLan]);
+
+  // Silently re-scan LAN when network comes online or window regains focus after idle (home <-> away switch)
+  useEffect(() => {
+    const onOnline = () => {
+      void scanLan(true);
+    };
+    const onFocus = () => {
+      if (Date.now() - lastLanScanAtRef.current > 60_000) {
+        void scanLan(true);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [scanLan]);
+
+  const lanReachableIds = useMemo(() => lanDevices.map((d) => d.id), [lanDevices]);
 
   // Merge Relay + LAN + Manual devices cleanly (deduplicated by device ID)
   const allDevices = useMemo<DeviceInfo[]>(() => {
@@ -580,7 +663,7 @@ export const App: React.FC = () => {
         onStage?.('upgrading');
         const res = await existingUpgradeFn(repo, token, false);
         if (res.ok && res.restarting) {
-          window.setTimeout(() => void scanLan(), 7500);
+          window.setTimeout(() => void scanLan(true), 7500);
         }
         return res;
       }
@@ -605,7 +688,7 @@ export const App: React.FC = () => {
         onStage,
       });
       if (res.ok && res.restarting) {
-        window.setTimeout(() => void scanLan(), 7500);
+        window.setTimeout(() => void scanLan(true), 7500);
       }
       return res;
     },
@@ -735,6 +818,7 @@ export const App: React.FC = () => {
         savedSecretIds={deviceSecrets}
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
         connectedDeviceIds={connectedDeviceIds}
+        lanReachableIds={lanReachableIds}
         activeDeviceId={activeTab?.device.id || null}
         activeRoutesByDevice={activeRoutesByDevice}
         hasRelay={enabledRelays.length > 0}

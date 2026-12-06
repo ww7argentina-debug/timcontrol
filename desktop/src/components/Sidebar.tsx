@@ -50,6 +50,7 @@ interface SidebarProps {
   savedSecretIds: Record<string, string>;
   hasDefaultSecret: boolean;
   connectedDeviceIds: string[];
+  lanReachableIds?: string[];
   activeDeviceId?: string | null;
   activeRoutesByDevice?: Record<string, ActiveDeviceRoute>;
   hasRelay: boolean;
@@ -140,6 +141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   savedSecretIds,
   hasDefaultSecret,
   connectedDeviceIds,
+  lanReachableIds = [],
   activeDeviceId = null,
   activeRoutesByDevice = {},
   hasRelay,
@@ -418,14 +420,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return Boolean(!activeRelayUrlKey && activeRoute.relayName && r.name === activeRoute.relayName);
                   };
                   const mountedRelays = getOrderedMountedRelays(dev, enabledRelays);
-                  const hasLanOption = Boolean(dev.lan_ips && dev.lan_ips.length > 0);
+                  const isLanReachable = lanReachableIds.includes(dev.id);
+                  const hasLanOption = Boolean(isLanReachable || (dev.lan_ips && dev.lan_ips.length > 0));
                   const totalRouteOptions = (hasLanOption ? 1 : 0) + mountedRelays.length;
                   const canSwitchRoute = totalRouteOptions > 1;
                   const activeMountedRelay = mountedRelays.find((r) => isRelayActive(r));
 
                   let routePillLabel = '';
-                  let routePillKind: 'active' | 'idle' = 'idle';
-                  let routePillIcon: 'dot' | 'globe' = 'globe';
+                  let routePillKind: 'active' | 'idle-lan' | 'idle' = 'idle';
+                  let routePillIcon: 'dot' | 'wifi' | 'globe' = 'globe';
                   let routePillTip = '';
                   if (isConnected && activeRoute?.transport) {
                     routePillKind = 'active';
@@ -441,6 +444,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         ? `当前通过 ${activeRoute.transport} 直连 · 点击切换至中转 VPS`
                         : `当前通过 ${activeRoute.transport} 直连`;
                     }
+                  } else if (isLanReachable) {
+                    routePillKind = 'idle-lan';
+                    routePillIcon = 'wifi';
+                    routePillLabel = 'LAN';
+                    const lanIpHint = dev.lan_ips?.[0] ? `（${dev.lan_ips[0]}）` : '';
+                    routePillTip =
+                      mountedRelays.length > 0
+                        ? `已在当前局域网发现${lanIpHint}，点击将优先局域网直连 · 也可切换中转（${mountedRelays.map((r) => r.name).join('、')}）`
+                        : `已在当前局域网发现${lanIpHint}，点击将局域网直连`;
                   } else if (mountedRelays.length > 0) {
                     routePillKind = 'idle';
                     routePillIcon = 'globe';
@@ -452,11 +464,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         ? `已挂载中转「${mountedRelays[0].name}」· 点击可指定线路连接`
                         : `已挂载中转：${mountedRelays[0].name}`;
                   } else if (dev.source === 'manual') {
-                    routePillKind = 'idle';
-                    routePillIcon = 'globe';
-                    routePillLabel = '手动';
-                    routePillTip = '手动添加的局域网直连主机';
+                    routePillKind = 'idle-lan';
+                    routePillIcon = 'wifi';
+                    routePillLabel = 'LAN';
+                    routePillTip = dev.lan_ips?.[0]
+                      ? `手动添加的局域网直连主机（${dev.lan_ips[0]}）`
+                      : '手动添加的局域网直连主机';
                   }
+
+                  const routePillToneClass =
+                    routePillKind === 'active'
+                      ? 'badge-green'
+                      : routePillKind === 'idle-lan'
+                      ? 'badge-lan-idle'
+                      : 'badge-blue';
 
                   const hoverDetails = [
                     dev.name,
@@ -514,7 +535,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <button
                               type="button"
                               data-route-menu-trigger="true"
-                              className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill clickable ${routeMenuOpen ? 'open' : ''}`}
+                              className={`badge ${routePillToneClass} device-route-pill clickable ${routeMenuOpen ? 'open' : ''}`}
                               title={routePillTip}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -535,6 +556,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             >
                               {routePillIcon === 'dot' ? (
                                 <span className="dot online" style={{ width: 5, height: 5, flexShrink: 0 }} />
+                              ) : routePillIcon === 'wifi' ? (
+                                <Wifi size={9.5} style={{ flexShrink: 0 }} />
                               ) : (
                                 <Globe size={9.5} style={{ flexShrink: 0 }} />
                               )}
@@ -543,11 +566,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </button>
                           ) : (
                             <span
-                              className={`badge ${routePillKind === 'active' ? 'badge-green' : 'badge-blue'} device-route-pill`}
+                              className={`badge ${routePillToneClass} device-route-pill`}
                               title={routePillTip}
                             >
                               {routePillIcon === 'dot' ? (
                                 <span className="dot online" style={{ width: 5, height: 5, flexShrink: 0 }} />
+                              ) : routePillIcon === 'wifi' ? (
+                                <Wifi size={9.5} style={{ flexShrink: 0 }} />
                               ) : (
                                 <Globe size={9.5} style={{ flexShrink: 0 }} />
                               )}
