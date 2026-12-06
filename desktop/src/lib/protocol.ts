@@ -63,6 +63,7 @@ export interface DeviceInfo {
   source?: 'relay' | 'lan' | 'manual';
   access_secret?: string;
   relay_endpoints?: RelayEndpointRef[];
+  self_relay_url?: string;
 }
 
 export interface ClipboardPayload {

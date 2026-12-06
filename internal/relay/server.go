@@ -23,9 +23,10 @@ var upgrader = websocket.Upgrader{
 }
 
 type agentConn struct {
-	deviceID string
-	ws       *websocket.Conn
-	writeMu  sync.Mutex
+	deviceID   string
+	ws         *websocket.Conn
+	isLoopback bool
+	writeMu    sync.Mutex
 }
 
 func (a *agentConn) sendJSON(v any) error {
@@ -331,6 +332,11 @@ func remoteIP(r *http.Request) string {
 	return host
 }
 
+func isLoopbackIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -358,10 +364,20 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	dev.LastSeen = time.Now().Unix()
 	dev.PublicIP = remoteIP(r)
 
-	ag := &agentConn{deviceID: dev.ID, ws: ws}
+	ag := &agentConn{deviceID: dev.ID, ws: ws, isLoopback: isLoopbackIP(dev.PublicIP)}
 
 	s.mu.Lock()
 	if old := s.agents[dev.ID]; old != nil && old.ws != ws {
+		// Prevent self-kick ping-pong when a co-located Relay VPS agent dials both
+		// ws://127.0.0.1:17880 and its own public wss:// URL: always keep loopback.
+		if old.isLoopback && !ag.isLoopback {
+			s.mu.Unlock()
+			_ = ag.sendJSON(protocol.RelayEnvelope{
+				Type:  "error",
+				Error: "duplicate_self_relay",
+			})
+			return
+		}
 		_ = old.ws.Close()
 	}
 	s.agents[dev.ID] = ag

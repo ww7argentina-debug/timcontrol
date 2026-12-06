@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -111,5 +112,65 @@ func TestRelayRegisterAndTunnelBridge(t *testing.T) {
 	mt, data, err = tClient.ReadMessage()
 	if err != nil || mt != websocket.BinaryMessage || string(data) != "encrypted-pong" {
 		t.Fatalf("client tunnel read failed: mt=%d data=%q err=%v", mt, string(data), err)
+	}
+}
+
+func TestRelayPrefersLoopbackOverDuplicateSelf(t *testing.T) {
+	srv := NewServer("test-relay-secret")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// 1. Co-located agent registers via loopback (127.0.0.1)
+	loopWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/ws/agent", nil)
+	if err != nil {
+		t.Fatalf("loopback dial: %v", err)
+	}
+	defer loopWS.Close()
+
+	regMsg := protocol.RelayEnvelope{
+		Type:        "register",
+		RelaySecret: "test-relay-secret",
+		Device: &protocol.DeviceInfo{
+			ID:          "tc-sg-relay",
+			Name:        "sg-amd1",
+			Group:       "Overseas VPS",
+			OS:          "linux",
+			Arch:        "amd64",
+			IsRelayHost: true,
+		},
+	}
+	if err := loopWS.WriteJSON(regMsg); err != nil {
+		t.Fatalf("loopback register: %v", err)
+	}
+	var resp protocol.RelayEnvelope
+	if err := loopWS.ReadJSON(&resp); err != nil || resp.Type != "registered" {
+		t.Fatalf("loopback expected registered, got %+v err=%v", resp, err)
+	}
+
+	// 2. Duplicate public self-connection arrives with same device ID (non-loopback IP)
+	pubHeaders := http.Header{"X-Forwarded-For": []string{"161.118.211.98"}}
+	pubWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/ws/agent", pubHeaders)
+	if err != nil {
+		t.Fatalf("public dial: %v", err)
+	}
+	defer pubWS.Close()
+
+	if err := pubWS.WriteJSON(regMsg); err != nil {
+		t.Fatalf("public register: %v", err)
+	}
+	var pubResp protocol.RelayEnvelope
+	if err := pubWS.ReadJSON(&pubResp); err != nil {
+		t.Fatalf("public read resp: %v", err)
+	}
+	if pubResp.Type != "error" || pubResp.Error != "duplicate_self_relay" {
+		t.Fatalf("expected duplicate_self_relay rejection, got %+v", pubResp)
+	}
+
+	// 3. Original loopback connection must still be active and healthy
+	devs := srv.snapshotDevices()
+	if len(devs) != 1 || !devs[0].Online || devs[0].PublicIP != "127.0.0.1" {
+		t.Fatalf("expected loopback registration to stay online, got %+v", devs)
 	}
 }

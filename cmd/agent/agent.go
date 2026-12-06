@@ -255,6 +255,15 @@ func (a *Agent) relayLoop(ctx context.Context, ep config.RelayEndpoint) {
 			backoff = 1 * time.Second
 		}
 		if err != nil {
+			if strings.Contains(err.Error(), "duplicate_self_relay") {
+				log.Printf("[agent] relay %s already connected via local loopback; idling duplicate route", ep.URL)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Minute):
+				}
+				continue
+			}
 			log.Printf("[agent] relay %s disconnected (%v); reconnecting in %s", ep.URL, err, backoff)
 		}
 		select {

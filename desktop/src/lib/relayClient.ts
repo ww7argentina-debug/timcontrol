@@ -260,6 +260,7 @@ export class MultiRelayPool {
   private subscribers: Array<{ entry: RelayEntry; sub: RelaySubscriber }> = [];
   private devicesByRelay = new Map<string, DeviceInfo[]>();
   private statusByRelay = new Map<string, RelayNodeStatus>();
+  private knownRelayHosts = new Map<string, string>();
   private stopped = false;
 
   constructor(
@@ -379,12 +380,24 @@ export class MultiRelayPool {
         ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 
       for (const d of devs) {
-        const dIsRelayHost = Boolean(d.is_relay_host || isLoopbackIP(d.public_ip));
+        const isSelfLoopback = isLoopbackIP(d.public_ip);
+        if (isSelfLoopback) {
+          this.knownRelayHosts.set(d.id, epKey);
+        } else if (d.is_relay_host && !this.knownRelayHosts.has(d.id)) {
+          this.knownRelayHosts.set(d.id, '');
+        }
+        const dIsRelayHost = Boolean(d.is_relay_host || isSelfLoopback || this.knownRelayHosts.has(d.id));
+        const selfRelayUrl = this.knownRelayHosts.get(d.id) || undefined;
         const cur = merged.get(d.id);
         if (!cur) {
           const seenKeys = new Set<string>([epKey]);
           merged.set(d.id, {
-            dev: { ...d, is_relay_host: dIsRelayHost || undefined, source: 'relay' },
+            dev: {
+              ...d,
+              is_relay_host: dIsRelayHost || undefined,
+              self_relay_url: selfRelayUrl,
+              source: 'relay',
+            },
             onlineRelays: d.online ? [epRef] : [],
             offlineRelays: d.online ? [] : [epRef],
             seenKeys,
@@ -403,6 +416,7 @@ export class MultiRelayPool {
             online: Boolean(prev.online || d.online),
             last_seen: Math.max(prev.last_seen || 0, d.last_seen || 0),
             is_relay_host: isRelayHost || undefined,
+            self_relay_url: prev.self_relay_url || selfRelayUrl,
             source: 'relay',
           };
           if (!cur.seenKeys.has(epKey)) {

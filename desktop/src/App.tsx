@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo } from './lib/protocol';
 import { AgentUpgradeOutcome, runHeadlessAgentUpgrade, TransportKind } from './lib/connection';
-import { getEnabledRelays, MultiRelayPool, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
+import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { normalizeVersion } from './lib/version';
 import { AppSettings, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
@@ -721,8 +721,9 @@ export const App: React.FC = () => {
 
       await Promise.all(
         ids.map(async (id) => {
+          const devMatch = allDevices.find((d) => d.id === id);
           const devName =
-            allDevices.find((d) => d.id === id)?.name ||
+            devMatch?.name ||
             tabs.find((t) => t.device.id === id)?.device.name ||
             id;
           const fn = remoteSyncRelaysMapRef.current.get(id);
@@ -730,8 +731,13 @@ export const App: React.FC = () => {
             failed.push({ name: devName, error: '主机未连接' });
             return;
           }
+          // Skip a relay VPS's own public URL since keepLoopback preserves its zero-hop 127.0.0.1 link
+          const selfKey = devMatch?.self_relay_url || '';
+          const perHostPayload = selfKey
+            ? payload.filter((r) => normalizeRelayKey(r.url) !== selfKey)
+            : payload;
           try {
-            const res = await fn(payload);
+            const res = await fn(perHostPayload);
             if (res.ok) {
               succeeded.push(devName);
             } else {
