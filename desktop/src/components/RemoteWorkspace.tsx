@@ -18,6 +18,7 @@ import {
   PanelLeftOpen,
   Pin,
   PinOff,
+  Power,
   RefreshCw,
   ShieldAlert,
   Terminal as TerminalIcon,
@@ -64,6 +65,7 @@ interface RemoteWorkspaceProps {
   onAgentVersionChange?: (deviceId: string, version: string) => void;
   onOpenSettings?: (tab: SettingsTab) => void;
   onEditSecret?: (device: DeviceInfo) => void;
+  onDisconnect?: () => void;
   settings: AppSettings;
   onChangeView: (view: 'desktop' | 'terminal' | 'files') => void;
   onConnectionChange?: (
@@ -136,6 +138,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onAgentVersionChange,
   onOpenSettings,
   onEditSecret,
+  onDisconnect,
   settings,
   onChangeView,
   onConnectionChange,
@@ -1828,6 +1831,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           >
             <RefreshCw size={12} />
           </button>
+
+          {onDisconnect && (
+            <button
+              type="button"
+              className="btn btn-sm btn-toolbar-icon toolbar-btn-disconnect"
+              title="断开当前主机连接并关闭标签页（让出控制权）"
+              onClick={onDisconnect}
+            >
+              <Power size={12} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -2089,12 +2103,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       />
 
       {status !== 'connected' && (() => {
+        const isTakenOver = status === 'taken_over';
         const isAuthError =
           status === 'error' && /invalid access secret|认证失败|访问密钥/i.test(statusDetail);
         return (
           <div className="status-overlay">
             <div style={{ fontSize: 16, fontWeight: 600 }}>
-              {isAuthError
+              {isTakenOver
+                ? '此主机已由另一台控制端接管'
+                : isAuthError
                 ? '访问密钥验证失败'
                 : status === 'error'
                 ? '连接失败'
@@ -2103,7 +2120,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 : '正在连接远程主机'}
             </div>
             <div style={{ color: 'var(--text-secondary)', maxWidth: 440, lineHeight: 1.55 }}>
-              {isAuthError
+              {isTakenOver
+                ? '为避免多台设备同时操控鼠标、键盘与剪贴板冲突，本机连接已自动让出且不会自动抢占重连。'
+                : isAuthError
                 ? `远程主机「${tab.device.name}」拒绝了当前访问密钥，请核对并输入该主机安装时生成的 Access Secret。`
                 : statusDetail}
             </div>
@@ -2119,8 +2138,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 onClick={() => sessionRef.current?.reconnectNow()}
               >
                 <RefreshCw size={13} />
-                立即重试
+                {isTakenOver ? '重新接管此主机' : '立即重试'}
               </button>
+              {isTakenOver && onDisconnect && (
+                <button className="btn" onClick={onDisconnect}>
+                  <X size={13} />
+                  关闭标签页
+                </button>
+              )}
             </div>
           </div>
         );

@@ -625,6 +625,23 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleDisconnectDevice = (deviceId: string) => {
+    setTabs((prev) => {
+      const next = prev.filter((t) => t.device.id !== deviceId);
+      setActiveTabId((cur) => {
+        if (cur && next.some((t) => t.tabId === cur)) return cur;
+        return next.length > 0 ? next[next.length - 1].tabId : null;
+      });
+      return next;
+    });
+  };
+
+  const handleDisconnectAll = () => {
+    setTabs([]);
+    setActiveTabId(null);
+    showScanHint('已断开全部主机连接', 2500);
+  };
+
   const changeTabView = (tabId: string, view: 'desktop' | 'terminal' | 'files') => {
     setTabs((prev) => prev.map((t) => (t.tabId === tabId ? { ...t, activeView: view } : t)));
   };
@@ -659,6 +676,8 @@ export const App: React.FC = () => {
         onOpenAddManual={() => setShowAddManual(true)}
         onConnect={handleConnect}
         onSwitchRoute={handleSwitchRoute}
+        onDisconnectDevice={handleDisconnectDevice}
+        onDisconnectAll={handleDisconnectAll}
         onEditSecret={handleEditDeviceSecret}
         onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
@@ -798,6 +817,7 @@ export const App: React.FC = () => {
               onAgentVersionChange={handleAgentVersionChange}
               onOpenSettings={(tabName) => setSettingsModalTab(tabName)}
               onEditSecret={handleEditDeviceSecret}
+              onDisconnect={() => closeTab(t.tabId)}
               settings={settings}
               onChangeView={(v) => changeTabView(t.tabId, v)}
               onConnectionChange={handleSessionConnectionChange}

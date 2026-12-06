@@ -14,6 +14,7 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   Plus,
+  Power,
   Radio,
   RefreshCw,
   Server,
@@ -63,6 +64,8 @@ interface SidebarProps {
   onOpenAddManual: () => void;
   onConnect: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
   onSwitchRoute?: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
+  onDisconnectDevice?: (deviceId: string) => void;
+  onDisconnectAll?: () => void;
   onEditSecret: (device: DeviceInfo) => void;
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
@@ -151,6 +154,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAddManual,
   onConnect,
   onSwitchRoute,
+  onDisconnectDevice,
+  onDisconnectAll,
   onEditSecret,
   onSyncRelaysToDevice,
   onOpenRDP,
@@ -531,6 +536,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </span>
                           ))}
 
+                        {isConnected && onDisconnectDevice && (
+                          <button
+                            type="button"
+                            className="device-disconnect-btn"
+                            title={`断开与「${dev.name}」的连接（让出控制权）`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMenuState(null);
+                              onDisconnectDevice(dev.id);
+                            }}
+                          >
+                            <Power size={11.5} />
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           className={`device-more-btn ${menuOpen ? 'open' : ''}`}
@@ -564,6 +584,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })
         )}
       </div>
+
+      {connectedDeviceIds.length >= 2 && onDisconnectAll && (
+        <div className="sidebar-disconnect-bar">
+          <span className="sidebar-disconnect-count">
+            <span className="dot online" style={{ width: 6, height: 6 }} />
+            已连接 {connectedDeviceIds.length} 台
+          </span>
+          <button
+            type="button"
+            className="sidebar-disconnect-all-btn"
+            title="一键断开当前所有已连接主机（让出控制权）"
+            onClick={onDisconnectAll}
+          >
+            <Power size={11} />
+            全部断开
+          </button>
+        </div>
+      )}
 
       <div className="sidebar-footer">
         <span className="sidebar-version-label" title="当前本机客户端版本">
@@ -691,6 +729,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               onClick={(e) => e.stopPropagation()}
             >
+              {isConnected && onDisconnectDevice ? (
+                <>
+                  <button
+                    className="card-menu-item danger"
+                    onClick={() => {
+                      setMenuState(null);
+                      onDisconnectDevice(dev.id);
+                    }}
+                  >
+                    <Power size={13} />
+                    <span>断开连接（让出控制权）</span>
+                  </button>
+                  <div className="card-menu-divider" />
+                </>
+              ) : (
+                <>
+                  <button
+                    className="card-menu-item"
+                    onClick={() => {
+                      setMenuState(null);
+                      onConnect(dev, 'auto');
+                    }}
+                  >
+                    <Power size={13} />
+                    <span>连接此主机</span>
+                  </button>
+                  <div className="card-menu-divider" />
+                </>
+              )}
+
               <button
                 className="card-menu-item"
                 onClick={() => {

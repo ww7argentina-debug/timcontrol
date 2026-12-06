@@ -65,6 +65,78 @@ type Handler struct {
 	pendingMove *queuedInput
 	inputQueue  chan queuedInput
 	inputWake   chan struct{}
+
+	takenOver atomic.Bool
+}
+
+var (
+	activeDesktopMu      sync.Mutex
+	activeDesktopSession *Handler
+)
+
+// isHeadlessHost reports whether the host has no interactive graphical desktop
+// (e.g. 1C1G headless Linux VPS). Headless hosts allow parallel terminal/monitor
+// sessions from multiple controllers without displacing each other, while desktop
+// hosts enforce single-controller exclusivity so two machines never fight over
+// mouse, keyboard, and clipboard.
+func (h *Handler) isHeadlessHost() bool {
+	if h.backend == nil {
+		return true
+	}
+	status := strings.ToLower(strings.TrimSpace(h.backend.DesktopStatus()))
+	if strings.HasPrefix(status, "headless") {
+		return true
+	}
+	disps := h.backend.Displays()
+	if runtime.GOOS == "linux" && len(disps) == 1 && strings.EqualFold(strings.TrimSpace(disps[0].Name), "headless") {
+		return true
+	}
+	return false
+}
+
+// claimDesktopExclusivity atomically registers h as the sole active desktop
+// controller and returns any previously active session so the caller can
+// gracefully notify and close it outside the lock.
+func (h *Handler) claimDesktopExclusivity() *Handler {
+	if h.isHeadlessHost() {
+		return nil
+	}
+	activeDesktopMu.Lock()
+	defer activeDesktopMu.Unlock()
+	prev := activeDesktopSession
+	if prev == h {
+		return nil
+	}
+	activeDesktopSession = h
+	return prev
+}
+
+func (h *Handler) releaseDesktopExclusivity() {
+	activeDesktopMu.Lock()
+	if activeDesktopSession == h {
+		activeDesktopSession = nil
+	}
+	activeDesktopMu.Unlock()
+}
+
+// TakeOver notifies a previously active desktop controller that another
+// controller has assumed control, then cleanly shuts down the old session.
+func (h *Handler) TakeOver(reason string) {
+	if h.closed.Load() || !h.takenOver.CompareAndSwap(false, true) {
+		return
+	}
+	if reason == "" {
+		reason = "此主机已由另一台控制端接管"
+	}
+	_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+		ReqID:   "takeover",
+		Op:      "session_taken_over",
+		OK:      true,
+		Message: reason,
+	})
+	// Brief grace so the encrypted takeover frame flushes before closing transport
+	time.Sleep(80 * time.Millisecond)
+	h.cleanup()
 }
 
 type queuedInput struct {
@@ -124,6 +196,13 @@ func (h *Handler) Run() {
 	h.cipher = sc
 	log.Printf("[session:%s] E2EE session established!", h.transportTag)
 
+	// Step 1.5: For desktop hosts, gracefully take over from any previous active controller
+	// (only AFTER E2EE authentication succeeds, so invalid secrets can never displace a live session).
+	if prev := h.claimDesktopExclusivity(); prev != nil {
+		log.Printf("[session:%s] taking over desktop control from previous session (%s)", h.transportTag, prev.transportTag)
+		prev.TakeOver("此主机已由另一台控制端接管")
+	}
+
 	// Step 2: Send host info & monitor metadata
 	h.sendHostInfo()
 	h.backend.ResetDiffer()
@@ -156,6 +235,7 @@ func (h *Handler) Run() {
 }
 
 func (h *Handler) cleanup() {
+	h.releaseDesktopExclusivity()
 	if h.closed.Swap(true) {
 		return
 	}
@@ -170,8 +250,12 @@ func (h *Handler) cleanup() {
 	}
 	h.termMu.Unlock()
 
-	h.files.closeAll()
-	_ = h.transport.Close()
+	if h.files != nil {
+		h.files.closeAll()
+	}
+	if h.transport != nil {
+		_ = h.transport.Close()
+	}
 	log.Printf("[session:%s] session closed", h.transportTag)
 }
 

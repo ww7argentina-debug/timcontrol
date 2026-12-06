@@ -23,7 +23,14 @@ import {
 import { normalizeRelayKey } from './relayClient';
 import { MainWSEvent, RouteMode } from '../types';
 
-export type SessionStatus = 'connecting' | 'authenticating' | 'connected' | 'reconnecting' | 'error' | 'closed';
+export type SessionStatus =
+  | 'connecting'
+  | 'authenticating'
+  | 'connected'
+  | 'reconnecting'
+  | 'taken_over'
+  | 'error'
+  | 'closed';
 export type TransportKind = 'LAN' | 'IPv6' | 'P2P' | 'Relay';
 
 export interface SessionCallbacks {
@@ -1009,7 +1016,19 @@ export class TimControlSession {
         break;
       }
       case MsgType.ControlResp: {
-        this.cb.onControlResp?.(decodeJSONPayload<ControlResp>(payload));
+        const resp = decodeJSONPayload<ControlResp>(payload);
+        if (resp.op === 'session_taken_over') {
+          this.closedByUser = true;
+          this.clearTimers();
+          if (this.transportObj) {
+            this.transportObj.close();
+            this.transportObj = null;
+          }
+          this.cipher = null;
+          this.cb.onStatus?.('taken_over', resp.message || '此主机已由另一台控制端接管', this.transportKind);
+          return;
+        }
+        this.cb.onControlResp?.(resp);
         break;
       }
       case MsgType.Pong: {
