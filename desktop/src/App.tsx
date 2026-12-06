@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
-import { DeviceInfo } from './lib/protocol';
+import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from './lib/protocol';
 import {
   AgentRenameOutcome,
   AgentUpgradeOutcome,
   runHeadlessAgentRename,
   runHeadlessAgentUpgrade,
+  runHeadlessSetProbeTargets,
   TransportKind,
 } from './lib/connection';
+import { isHomeLanDevice } from './lib/regions';
 import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { normalizeVersion } from './lib/version';
 import { AppSettings, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
+import { FleetDashboard } from './components/FleetDashboard';
 import {
   AddManualModal,
   PasswordPromptModal,
@@ -125,6 +128,8 @@ export const App: React.FC = () => {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [showFleetDashboard, setShowFleetDashboard] = useState(false);
+  const [lanTelemetryById, setLanTelemetryById] = useState<Record<string, DeviceTelemetry>>({});
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
   const [showAddManual, setShowAddManual] = useState(false);
   const [pendingConnect, setPendingConnect] = useState<{
@@ -496,6 +501,10 @@ export const App: React.FC = () => {
 
   // Merge Relay + LAN + Manual devices cleanly (deduplicated by device ID)
   const allDevices = useMemo<DeviceInfo[]>(() => {
+    const pickTelemetry = (a?: DeviceTelemetry, b?: DeviceTelemetry): DeviceTelemetry | undefined => {
+      if (a && b) return (b.sampled_at || 0) >= (a.sampled_at || 0) ? b : a;
+      return b || a;
+    };
     const byId = new Map<string, DeviceInfo>();
     for (const d of relayDevices) {
       byId.set(d.id, d);
@@ -503,9 +512,14 @@ export const App: React.FC = () => {
     for (const d of lanDevices) {
       const existing = byId.get(d.id);
       if (existing) {
-        // Merge freshly discovered LAN IPs onto Relay device so home LAN direct works immediately!
+        // Merge freshly discovered LAN IPs & freshest telemetry onto Relay device so home LAN direct works immediately!
         const mergedIPs = Array.from(new Set([...(d.lan_ips || []), ...(existing.lan_ips || [])]));
-        byId.set(d.id, { ...existing, lan_ips: mergedIPs, online: true });
+        byId.set(d.id, {
+          ...existing,
+          lan_ips: mergedIPs,
+          online: true,
+          telemetry: pickTelemetry(existing.telemetry, d.telemetry),
+        });
       } else {
         byId.set(d.id, d);
       }
@@ -528,8 +542,92 @@ export const App: React.FC = () => {
         access_secret: m.accessSecret,
       });
     }
-    return Array.from(byId.values());
-  }, [relayDevices, lanDevices, manualDevices]);
+    return Array.from(byId.values()).map((d) => {
+      const lanTel = lanTelemetryById[d.id];
+      const mergedTel = pickTelemetry(d.telemetry, lanTel);
+      return mergedTel !== d.telemetry ? { ...d, telemetry: mergedTel } : d;
+    });
+  }, [relayDevices, lanDevices, manualDevices, lanTelemetryById]);
+
+  // Keep live LAN /health telemetry polling every 3.5s ONLY while Fleet Dashboard is visible
+  const lanPollDevicesRef = useRef<DeviceInfo[]>([]);
+  lanPollDevicesRef.current = allDevices;
+  useEffect(() => {
+    if (!showFleetDashboard) return;
+    let cancelled = false;
+    const pollLanHealthOnce = async () => {
+      const targets = lanPollDevicesRef.current.filter(
+        (d) => d.lan_ips && d.lan_ips.length > 0 && d.lan_port !== 0 && !d.is_relay_host
+      );
+      if (targets.length === 0) return;
+      const updates: Record<string, DeviceTelemetry> = {};
+      await Promise.all(
+        targets.map(async (dev) => {
+          const ip = dev.lan_ips[0];
+          const port = dev.lan_port || 17890;
+          const ctrl = new AbortController();
+          const timer = window.setTimeout(() => ctrl.abort(), 2000);
+          try {
+            const resp = await fetch(`http://${ip}:${port}/health`, { signal: ctrl.signal });
+            if (!resp.ok) return;
+            const info = (await resp.json()) as DeviceInfo;
+            if (info?.telemetry) {
+              updates[dev.id] = info.telemetry;
+            }
+          } catch {
+            // unreachable on current network; relay heartbeat still serves remote telemetry
+          } finally {
+            window.clearTimeout(timer);
+          }
+        })
+      );
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setLanTelemetryById((prev) => ({ ...prev, ...updates }));
+      }
+    };
+    void pollLanHealthOnce();
+    const timer = window.setInterval(() => void pollLanHealthOnce(), 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [showFleetDashboard]);
+
+  const handlePushProbeTargets = useCallback(
+    async (
+      targets: ProbeTargetSpec[]
+    ): Promise<{ succeeded: number; failed: number; error?: string }> => {
+      const vpsNodes = allDevices.filter(
+        (d) => d.online && d.os === 'linux' && !isHomeLanDevice(d)
+      );
+      if (vpsNodes.length === 0) {
+        return { succeeded: 0, failed: 0 };
+      }
+      let succeeded = 0;
+      let failed = 0;
+      await Promise.all(
+        vpsNodes.map(async (dev) => {
+          const sec = deviceSecrets[dev.id] || dev.access_secret || '';
+          if (!sec) {
+            failed += 1;
+            return;
+          }
+          const res = await runHeadlessSetProbeTargets({
+            device: dev,
+            accessSecret: sec,
+            targets,
+            relayUrl: settings.relayUrl,
+            relaySecret: settings.relaySecret,
+            relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+          });
+          if (res.ok) succeeded += 1;
+          else failed += 1;
+        })
+      );
+      return { succeeded, failed };
+    },
+    [allDevices, deviceSecrets, enabledRelays, settings.relayUrl, settings.relaySecret]
+  );
 
   // Keep open tab display names synchronized when a host is renamed from this or another controller
   useEffect(() => {
@@ -649,6 +747,7 @@ export const App: React.FC = () => {
         (t.preferredRelayUrl || '') === relayUrlKey
     );
     if (existing) {
+      setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
       return;
     }
@@ -663,6 +762,7 @@ export const App: React.FC = () => {
       activeView: 'desktop',
     };
     setTabs((prev) => [...prev, newTab]);
+    setShowFleetDashboard(false);
     setActiveTabId(newTab.tabId);
   };
 
@@ -677,6 +777,7 @@ export const App: React.FC = () => {
         tabs.find((t) => t.tabId === activeTabId && t.device.id === device.id) ||
         tabs.find((t) => t.device.id === device.id);
       if (anyExisting) {
+        setShowFleetDashboard(false);
         setActiveTabId(anyExisting.tabId);
         return;
       }
@@ -688,6 +789,7 @@ export const App: React.FC = () => {
         (t.preferredRelayUrl || '') === relayUrlKey
     );
     if (existing) {
+      setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
       return;
     }
@@ -720,6 +822,7 @@ export const App: React.FC = () => {
       const sameRoute =
         existingForDevice.routeMode === routeMode &&
         (existingForDevice.preferredRelayUrl || '') === relayUrlKey;
+      setShowFleetDashboard(false);
       setActiveTabId(existingForDevice.tabId);
       if (!sameRoute) {
         setTabs((prev) =>
@@ -953,7 +1056,7 @@ export const App: React.FC = () => {
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
         connectedDeviceIds={connectedDeviceIds}
         lanReachableIds={lanReachableIds}
-        activeDeviceId={activeTab?.device.id || null}
+        activeDeviceId={showFleetDashboard ? null : activeTab?.device.id || null}
         activeRoutesByDevice={activeRoutesByDevice}
         hasRelay={enabledRelays.length > 0}
         enabledRelays={enabledRelays}
@@ -965,6 +1068,8 @@ export const App: React.FC = () => {
         scanningLan={scanningLan}
         scanHint={scanHint}
         onCollapse={() => setSidebarHidden(true)}
+        fleetActive={showFleetDashboard}
+        onToggleFleet={() => setShowFleetDashboard((v) => !v)}
         onScanLan={() => void scanLan()}
         onOpenSettings={(tab = 'security') => setSettingsModalTab(tab)}
         onOpenAddManual={() => setShowAddManual(true)}
@@ -1009,9 +1114,12 @@ export const App: React.FC = () => {
               return (
                 <div
                   key={t.tabId}
-                  className={`tab-item ${t.tabId === activeTabId ? 'active' : ''}`}
+                  className={`tab-item ${!showFleetDashboard && t.tabId === activeTabId ? 'active' : ''}`}
                   title={tabTitle}
-                  onClick={() => setActiveTabId(t.tabId)}
+                  onClick={() => {
+                    setShowFleetDashboard(false);
+                    setActiveTabId(t.tabId);
+                  }}
                 >
                   {t.routeMode === 'relay' ? <Globe size={13} /> : <Monitor size={13} />}
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1032,7 +1140,24 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {tabs.length === 0 ? (
+        <div
+          className="fleet-shell"
+          style={{ display: showFleetDashboard ? 'flex' : 'none' }}
+        >
+          <FleetDashboard
+            visible={showFleetDashboard}
+            devices={allDevices}
+            sidebarHidden={sidebarHidden}
+            isMac={isMac}
+            isWindowFullscreen={windowFullscreen}
+            onExpandSidebar={() => setSidebarHidden(false)}
+            onSelectDevice={(dev) => handleConnect(dev, 'auto')}
+            onOpenUpdateSettings={() => setSettingsModalTab('update')}
+            onPushProbeTargets={handlePushProbeTargets}
+          />
+        </div>
+
+        {!showFleetDashboard && tabs.length === 0 ? (
           <div className="welcome">
             {sidebarHidden && (
               <div className={`welcome-topbar ${isMac && !windowFullscreen ? 'mac-inset-left' : ''}`}>
@@ -1099,7 +1224,7 @@ export const App: React.FC = () => {
             <RemoteWorkspace
               key={t.tabId}
               tab={t}
-              visible={t.tabId === activeTabId}
+              visible={!showFleetDashboard && t.tabId === activeTabId}
               isMac={isMac}
               isWindowFullscreen={windowFullscreen}
               fullscreenBarPinned={fullscreenBarPinned}

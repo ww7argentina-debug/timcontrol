@@ -10,6 +10,7 @@ import {
   KeyRound,
   Laptop,
   Layers,
+  LayoutGrid,
   Monitor,
   MoreHorizontal,
   PanelLeftClose,
@@ -64,6 +65,8 @@ interface SidebarProps {
   scanningLan: boolean;
   scanHint?: string;
   onCollapse: () => void;
+  fleetActive?: boolean;
+  onToggleFleet?: () => void;
   onScanLan: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onOpenAddManual: () => void;
@@ -177,6 +180,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   scanningLan,
   scanHint,
   onCollapse,
+  fleetActive = false,
+  onToggleFleet,
   onScanLan,
   onOpenSettings,
   onOpenAddManual,
@@ -324,6 +329,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>WANG Control</span>
           </div>
           <div className="sidebar-header-actions no-drag">
+            {onToggleFleet && (
+              <button
+                type="button"
+                className={`btn btn-icon ${fleetActive ? 'btn-primary' : ''}`}
+                title={fleetActive ? '返回远程会话视图' : '全网节点监控大盘（3D 地球 / 实时性能 / 三网延迟）'}
+                aria-label="全网节点监控大盘"
+                onClick={onToggleFleet}
+              >
+                <LayoutGrid size={15} />
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-icon"

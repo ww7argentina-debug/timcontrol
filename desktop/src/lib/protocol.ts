@@ -42,6 +42,56 @@ export interface RelayEndpointRef {
   name?: string;
 }
 
+export interface ProbeTargetSpec {
+  key: string; // "CT" | "CU" | "CM"
+  label: string; // "电信" | "联通" | "移动"
+  target: string; // "host:port"
+}
+
+export interface ProbeLine {
+  key: string;
+  label?: string;
+  target?: string;
+  last_ms: number;
+  avg_ms: number;
+  loss_pct: number;
+  history?: number[];
+}
+
+export interface DeviceTelemetry {
+  os_pretty?: string;
+  cpu_cores?: number;
+  cpu_pct: number;
+  load1?: number;
+  load5?: number;
+  load15?: number;
+  mem_total?: number;
+  mem_used?: number;
+  mem_pct: number;
+  disk_total?: number;
+  disk_used?: number;
+  disk_pct: number;
+  net_tx_rate: number;
+  net_rx_rate: number;
+  boot_tx_bytes?: number;
+  boot_rx_bytes?: number;
+  cycle_tx_bytes?: number;
+  cycle_rx_bytes?: number;
+  cycle_billed?: number;
+  cycle_quota?: number;
+  cycle_used_pct?: number;
+  year_tx_bytes?: number;
+  year_rx_bytes?: number;
+  uptime_sec?: number;
+  geo_cc?: string;
+  geo_country?: string;
+  geo_city?: string;
+  geo_lat?: number;
+  geo_lon?: number;
+  probes?: ProbeLine[];
+  sampled_at?: number;
+}
+
 export interface DeviceInfo {
   id: string;
   name: string;
@@ -55,10 +105,13 @@ export interface DeviceInfo {
   privileged: boolean;
   privilege_label: string;
   displays?: DisplayInfo[];
+  cpu_percent?: number;
+  mem_percent?: number;
   online: boolean;
   last_seen: number;
   public_ip?: string;
   is_relay_host?: boolean;
+  telemetry?: DeviceTelemetry;
   // Local UI metadata
   source?: 'relay' | 'lan' | 'manual';
   access_secret?: string;

@@ -407,8 +407,13 @@ export class MultiRelayPool {
           const mergedIPs = Array.from(new Set([...(prev.lan_ips || []), ...(d.lan_ips || [])]));
           const mergedIPv6s = Array.from(new Set([...(prev.ipv6s || []), ...(d.ipv6s || [])]));
           const isRelayHost = Boolean(prev.is_relay_host || dIsRelayHost);
-          // Prefer metadata from an online report or newer last_seen
+          // Prefer metadata from an online report or newer last_seen, while always preserving the freshest telemetry!
           const preferNew = (!prev.online && d.online) || (d.online === prev.online && (d.last_seen || 0) > (prev.last_seen || 0));
+          const bestTelemetry =
+            d.telemetry &&
+            (!prev.telemetry || (d.telemetry.sampled_at || 0) >= (prev.telemetry.sampled_at || 0))
+              ? d.telemetry
+              : prev.telemetry;
           cur.dev = {
             ...(preferNew ? d : prev),
             lan_ips: mergedIPs,
@@ -417,6 +422,7 @@ export class MultiRelayPool {
             last_seen: Math.max(prev.last_seen || 0, d.last_seen || 0),
             is_relay_host: isRelayHost || undefined,
             self_relay_url: prev.self_relay_url || selfRelayUrl,
+            telemetry: bestTelemetry,
             source: 'relay',
           };
           if (!cur.seenKeys.has(epKey)) {

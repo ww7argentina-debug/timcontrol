@@ -16,6 +16,7 @@ import {
   HostInfo,
   InputEvent,
   MsgType,
+  ProbeTargetSpec,
   RelayEndpointRef,
   SessionConfig,
   DeviceInfo,
@@ -1266,6 +1267,14 @@ export class TimControlSession {
     });
   }
 
+  public requestSetProbeTargets(reqId: string, targets: ProbeTargetSpec[]): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'set_probe_targets',
+      probe_targets: targets,
+    });
+  }
+
   public requestSetDisplayScale(reqId: string, displayIndex: number, scalePercent: number): void {
     this.sendJSON(MsgType.ControlReq, {
       req_id: reqId,
@@ -1466,6 +1475,81 @@ export function runHeadlessAgentRename(params: {
               message: resp.message,
               error: rawErr || undefined,
             });
+          }
+        },
+      }
+    );
+    void sess.connect();
+  });
+}
+
+export function runHeadlessSetProbeTargets(params: {
+  device: DeviceInfo;
+  accessSecret: string;
+  targets: ProbeTargetSpec[];
+  relayUrl: string;
+  relaySecret: string;
+  relays?: RelayEndpointRef[];
+}): Promise<{ ok: boolean; message?: string; error?: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let sent = false;
+    const reqId = `bprb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let sess: TimControlSession | null = null;
+
+    const finish = (outcome: { ok: boolean; message?: string; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        sess?.disconnect();
+      } catch {
+        // ignore
+      }
+      sess = null;
+      resolve(outcome);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ ok: false, error: '连接超时' });
+    }, 14000);
+
+    sess = new TimControlSession(
+      {
+        device: params.device,
+        accessSecret: params.accessSecret,
+        relayUrl: params.relayUrl,
+        relaySecret: params.relaySecret,
+        relays: params.relays,
+        routeMode: 'auto',
+      },
+      {
+        onStatus: (st, detail) => {
+          if (settled) return;
+          if (st === 'connected' && !sent) {
+            sent = true;
+            sess?.sendConfig({
+              display_index: 0,
+              quality: 48,
+              max_fps: 1,
+              scale: 1,
+              pause_video: true,
+            });
+            sess?.requestSetProbeTargets(reqId, params.targets);
+            return;
+          }
+          if (st === 'error') {
+            finish({ ok: false, error: detail || '连接失败' });
+            return;
+          }
+          if (st === 'reconnecting' && !sent) {
+            finish({ ok: false, error: detail || '无法连接' });
+          }
+        },
+        onControlResp: (resp) => {
+          if (settled) return;
+          if (resp.req_id === reqId || resp.op === 'set_probe_targets') {
+            finish({ ok: resp.ok, message: resp.message, error: resp.error });
           }
         },
       }

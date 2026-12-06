@@ -976,6 +976,51 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			OK:            true,
 			TrafficReport: rep,
 		})
+
+	case "set_probe_targets":
+		if h.cfg == nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "agent config unavailable",
+			})
+			return
+		}
+		saved := make([]config.ProbeTarget, 0, len(req.ProbeTargets))
+		for _, pt := range req.ProbeTargets {
+			k := strings.TrimSpace(pt.Key)
+			t := strings.TrimSpace(pt.Target)
+			if k == "" || t == "" {
+				continue
+			}
+			lbl := strings.TrimSpace(pt.Label)
+			if lbl == "" {
+				lbl = k
+			}
+			saved = append(saved, config.ProbeTarget{Key: k, Label: lbl, Target: t})
+		}
+		oldTargets := h.cfg.GetProbeTargets()
+		h.cfg.SetProbeTargets(saved)
+		if err := h.cfg.Save(); err != nil {
+			h.cfg.SetProbeTargets(oldTargets)
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "保存三网探针配置失败: " + err.Error(),
+			})
+			return
+		}
+		hoststats.SetProbeTargets(req.ProbeTargets)
+		h.cfg.NotifyIdentityChanged()
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:   req.ReqID,
+			Op:      req.Op,
+			OK:      true,
+			Updated: true,
+			Message: "三网延迟探针目标已更新并立即测速",
+		})
 	default:
 		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
 			ReqID: req.ReqID,

@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/timcontrol/timcontrol/pkg/config"
 	"github.com/timcontrol/timcontrol/pkg/protocol"
 	"github.com/timcontrol/timcontrol/pkg/sysinfo"
+	"github.com/timcontrol/timcontrol/pkg/updater"
 )
 
 var directUpgrader = websocket.Upgrader{
@@ -96,6 +99,12 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 		ipv6s = sysinfo.LocalIPv6s()
 		lanPort = a.cfg.LANPort
 	}
+	tel := hoststats.LatestTelemetry()
+	var cpuPct, memPct float64
+	if tel != nil {
+		cpuPct = tel.CPUPct
+		memPct = tel.MemPct
+	}
 	return &protocol.DeviceInfo{
 		ID:             a.cfg.DeviceID,
 		Name:           a.cfg.GetDeviceName(),
@@ -109,9 +118,12 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 		Privileged:     priv,
 		PrivilegeLabel: label,
 		Displays:       a.backend.Displays(),
+		CPUPercent:     cpuPct,
+		MemPercent:     memPct,
 		Online:         true,
 		LastSeen:       time.Now().Unix(),
 		IsRelayHost:    a.cfg.HasLoopbackRelay(),
+		Telemetry:      tel,
 	}
 }
 
@@ -138,6 +150,27 @@ func (a *Agent) Run(ctx context.Context) error {
 		cfgPath = config.DefaultAgentConfigPath()
 	}
 	hoststats.InitTrafficTracker(ctx, filepath.Join(filepath.Dir(cfgPath), "traffic.json"))
+
+	// Start lightweight background live telemetry (CPU, Mem, Disk, Net, Traffic, GeoIP & CT/CU/CM TCPing)
+	isWANVPS := runtime.GOOS == "linux" && (!a.cfg.EnableLAN || a.cfg.HasLoopbackRelay())
+	rawProbes := a.cfg.GetProbeTargets()
+	probeSpecs := make([]protocol.ProbeTargetSpec, 0, len(rawProbes))
+	for _, pt := range rawProbes {
+		probeSpecs = append(probeSpecs, protocol.ProbeTargetSpec{
+			Key:    pt.Key,
+			Label:  pt.Label,
+			Target: pt.Target,
+		})
+	}
+	hoststats.StartTelemetryLoop(ctx, hoststats.TelemetryOptions{
+		EnableWANProbe: isWANVPS,
+		EnableGeoIP:    isWANVPS,
+		ProbeTargets:   probeSpecs,
+	})
+
+	if runtime.GOOS == "linux" && a.cfg.HasLoopbackRelay() {
+		go a.syncColocatedRelayOnce(ctx)
+	}
 
 	if a.cfg.EnableLAN {
 		go a.serveDirectLAN(ctx)
@@ -321,10 +354,106 @@ func (a *Agent) relayLoop(ctx context.Context, ep config.RelayEndpoint) {
 
 var (
 	agentRelayPingInterval      = 10 * time.Second
-	agentRelayHeartbeatInterval = 20 * time.Second
+	agentRelayHeartbeatInterval = 5 * time.Second
 	agentRelayReadTimeout       = 30 * time.Second
 	agentRelayWriteTimeout      = 10 * time.Second
 )
+
+func compareSemverLoose(a, b string) int {
+	pa := strings.Split(strings.TrimPrefix(strings.TrimSpace(a), "v"), ".")
+	pb := strings.Split(strings.TrimPrefix(strings.TrimSpace(b), "v"), ".")
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		var va, vb int
+		if i < len(pa) {
+			va, _ = strconv.Atoi(strings.SplitN(pa[i], "-", 2)[0])
+		}
+		if i < len(pb) {
+			vb, _ = strconv.Atoi(strings.SplitN(pb[i], "-", 2)[0])
+		}
+		if va != vb {
+			if va < vb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// syncColocatedRelayOnce automatically keeps a co-located timcontrol-relay binary on the same VPS
+// aligned with the newly upgraded timcontrol-agent version so relay protocol enhancements (such as
+// live telemetry forwarding) work seamlessly after a 1-click batch upgrade without manual SSH.
+func (a *Agent) syncColocatedRelayOnce(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(4 * time.Second):
+	}
+
+	const relayBin = "/usr/local/bin/timcontrol-relay"
+	if _, err := os.Stat(relayBin); err != nil {
+		return
+	}
+
+	var loopbackHealthURL string
+	for _, ep := range a.cfg.AllRelays() {
+		u, err := url.Parse(ep.URL)
+		if err != nil {
+			continue
+		}
+		h := strings.ToLower(u.Hostname())
+		if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+			scheme := "http"
+			if u.Scheme == "wss" || u.Scheme == "https" {
+				scheme = "https"
+			}
+			loopbackHealthURL = scheme + "://" + u.Host + "/health"
+			break
+		}
+	}
+	if loopbackHealthURL == "" {
+		return
+	}
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, loopbackHealthURL, nil)
+	if err != nil {
+		return
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	var health struct {
+		Service string `json:"service"`
+		Version string `json:"version"`
+	}
+	decErr := json.NewDecoder(resp.Body).Decode(&health)
+	_ = resp.Body.Close()
+	if decErr != nil || health.Service != "timcontrol-relay" || health.Version == "" {
+		return
+	}
+	if compareSemverLoose(health.Version, config.Version) >= 0 {
+		return
+	}
+
+	log.Printf("[agent] co-located timcontrol-relay is v%s (< v%s); auto-upgrading relay binary...", health.Version, config.Version)
+	res, err := updater.UpgradeExecutableAt("relay", relayBin, health.Version, a.cfg.GitHubRepo, a.cfg.GitHubToken, false)
+	if err != nil {
+		log.Printf("[agent] co-located relay auto-upgrade skipped: %v", err)
+		return
+	}
+	if res != nil && res.Updated {
+		log.Printf("[agent] co-located timcontrol-relay upgraded to v%s; restarting timcontrol-relay service...", res.LatestVersion)
+		if err := updater.RestartServiceNow("relay"); err != nil {
+			log.Printf("[agent] failed to restart timcontrol-relay: %v", err)
+		}
+	}
+}
 
 func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (bool, error) {
 	wsURL, err := buildWSURL(ep.URL, "/ws/agent", "")

@@ -52,26 +52,81 @@ type DisplayInfo struct {
 	Primary bool   `json:"primary"`
 }
 
+// ProbeTargetSpec defines a customizable TCPing carrier probe target (e.g. CT / CU / CM).
+type ProbeTargetSpec struct {
+	Key    string `json:"key"`    // "CT" | "CU" | "CM"
+	Label  string `json:"label"`  // "电信" | "联通" | "移动"
+	Target string `json:"target"` // "host:port"
+}
+
+// ProbeLine holds live latency & recent 20-sample TCPing history for one carrier line.
+type ProbeLine struct {
+	Key     string `json:"key"`
+	Label   string `json:"label,omitempty"`
+	Target  string `json:"target,omitempty"`
+	LastMS  int    `json:"last_ms"`           // -1 if last probe timed out / failed
+	AvgMS   int    `json:"avg_ms"`            // average ms of successful samples in ring
+	LossPct int    `json:"loss_pct"`          // 0..100 integer packet-loss percentage
+	History []int  `json:"history,omitempty"` // up to 20 most recent samples (-1 = timeout/loss)
+}
+
+// DeviceTelemetry is a compact, non-sensitive live host summary piggybacked on heartbeats
+// and /health so the Global Fleet Dashboard displays all nodes live without opening sessions.
+type DeviceTelemetry struct {
+	OSPretty       string      `json:"os_pretty,omitempty"`
+	CPUCores       int         `json:"cpu_cores,omitempty"`
+	CPUPct         float64     `json:"cpu_pct"`
+	Load1          float64     `json:"load1,omitempty"`
+	Load5          float64     `json:"load5,omitempty"`
+	Load15         float64     `json:"load15,omitempty"`
+	MemTotal       uint64      `json:"mem_total,omitempty"`
+	MemUsed        uint64      `json:"mem_used,omitempty"`
+	MemPct         float64     `json:"mem_pct"`
+	DiskTotal      uint64      `json:"disk_total,omitempty"`
+	DiskUsed       uint64      `json:"disk_used,omitempty"`
+	DiskPct        float64     `json:"disk_pct"`
+	NetTxRate      float64     `json:"net_tx_rate"`
+	NetRxRate      float64     `json:"net_rx_rate"`
+	BootTxBytes    uint64      `json:"boot_tx_bytes,omitempty"`
+	BootRxBytes    uint64      `json:"boot_rx_bytes,omitempty"`
+	CycleTxBytes   uint64      `json:"cycle_tx_bytes,omitempty"`
+	CycleRxBytes   uint64      `json:"cycle_rx_bytes,omitempty"`
+	CycleBilled    uint64      `json:"cycle_billed,omitempty"`
+	CycleQuota     uint64      `json:"cycle_quota,omitempty"`
+	CycleUsedPct   float64     `json:"cycle_used_pct,omitempty"`
+	YearTxBytes    uint64      `json:"year_tx_bytes,omitempty"`
+	YearRxBytes    uint64      `json:"year_rx_bytes,omitempty"`
+	UptimeSec      uint64      `json:"uptime_sec,omitempty"`
+	GeoCountryCode string      `json:"geo_cc,omitempty"`
+	GeoCountry     string      `json:"geo_country,omitempty"`
+	GeoCity        string      `json:"geo_city,omitempty"`
+	GeoLat         float64     `json:"geo_lat,omitempty"`
+	GeoLon         float64     `json:"geo_lon,omitempty"`
+	Probes         []ProbeLine `json:"probes,omitempty"`
+	SampledAt      int64       `json:"sampled_at,omitempty"`
+}
+
 // DeviceInfo describes an online or registered managed device.
 type DeviceInfo struct {
-	ID             string        `json:"id"`
-	Name           string        `json:"name"`
-	Group          string        `json:"group"`
-	OS             string        `json:"os"`
-	Arch           string        `json:"arch"`
-	Version        string        `json:"version"`
-	LANIPs         []string      `json:"lan_ips"`
-	IPv6s          []string      `json:"ipv6s,omitempty"`
-	LANPort        int           `json:"lan_port"`
-	Privileged     bool          `json:"privileged"`
-	PrivilegeLabel string        `json:"privilege_label"`
-	Displays       []DisplayInfo `json:"displays,omitempty"`
-	CPUPercent     float64       `json:"cpu_percent"`
-	MemPercent     float64       `json:"mem_percent"`
-	Online         bool          `json:"online"`
-	LastSeen       int64         `json:"last_seen"`
-	PublicIP       string        `json:"public_ip,omitempty"`
-	IsRelayHost    bool          `json:"is_relay_host,omitempty"`
+	ID             string           `json:"id"`
+	Name           string           `json:"name"`
+	Group          string           `json:"group"`
+	OS             string           `json:"os"`
+	Arch           string           `json:"arch"`
+	Version        string           `json:"version"`
+	LANIPs         []string         `json:"lan_ips"`
+	IPv6s          []string         `json:"ipv6s,omitempty"`
+	LANPort        int              `json:"lan_port"`
+	Privileged     bool             `json:"privileged"`
+	PrivilegeLabel string           `json:"privilege_label"`
+	Displays       []DisplayInfo    `json:"displays,omitempty"`
+	CPUPercent     float64          `json:"cpu_percent"`
+	MemPercent     float64          `json:"mem_percent"`
+	Online         bool             `json:"online"`
+	LastSeen       int64            `json:"last_seen"`
+	PublicIP       string           `json:"public_ip,omitempty"`
+	IsRelayHost    bool             `json:"is_relay_host,omitempty"`
+	Telemetry      *DeviceTelemetry `json:"telemetry,omitempty"`
 }
 
 // RelayEnvelope is used on the control WebSockets between Agent/Client and Relay.
@@ -372,7 +427,7 @@ type SysStats struct {
 
 type ControlReq struct {
 	ReqID            string               `json:"req_id"`
-	Op               string               `json:"op"` // "upgrade", "rotate_secret", "rename_device", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report"
+	Op               string               `json:"op"` // "upgrade", "rotate_secret", "rename_device", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report", "set_probe_targets"
 	GitHubRepo       string               `json:"github_repo,omitempty"`
 	GitHubToken      string               `json:"github_token,omitempty"`
 	Force            bool                 `json:"force,omitempty"`
@@ -385,6 +440,7 @@ type ControlReq struct {
 	TrafficConfig    *TrafficConfigUpdate `json:"traffic_config,omitempty"`
 	TrafficYear      int                  `json:"traffic_year,omitempty"`
 	TrafficInterface string               `json:"traffic_interface,omitempty"`
+	ProbeTargets     []ProbeTargetSpec    `json:"probe_targets,omitempty"`
 }
 
 type ControlResp struct {

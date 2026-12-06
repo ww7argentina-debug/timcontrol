@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "0.6.42"
+	Version           = "0.6.43"
 	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -40,6 +40,13 @@ type RelayEndpoint struct {
 	Secret string `json:"secret,omitempty"`
 }
 
+// ProbeTarget defines a persisted TCPing target (e.g. CT / CU / CM carrier probes).
+type ProbeTarget struct {
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Target string `json:"target"`
+}
+
 // AgentConfig holds configuration for timcontrol-agent (installed on Windows / Ubuntu targets).
 type AgentConfig struct {
 	mu                sync.RWMutex
@@ -58,6 +65,7 @@ type AgentConfig struct {
 	EnableBeacon bool            `json:"enable_beacon"`    // broadcast presence on local LAN UDP 17891
 	GitHubRepo   string          `json:"github_repo,omitempty"`
 	GitHubToken  string          `json:"github_token,omitempty"`
+	ProbeTargets []ProbeTarget   `json:"probe_targets,omitempty"`
 }
 
 // AllRelays returns the deduplicated ordered list of all configured relay endpoints.
@@ -282,6 +290,31 @@ func (c *AgentConfig) NotifyIdentityChanged() {
 	if fn != nil {
 		fn()
 	}
+}
+
+// GetProbeTargets returns a copy of any user-customized TCPing probe targets.
+func (c *AgentConfig) GetProbeTargets() []ProbeTarget {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.ProbeTargets) == 0 {
+		return nil
+	}
+	cp := make([]ProbeTarget, len(c.ProbeTargets))
+	copy(cp, c.ProbeTargets)
+	return cp
+}
+
+// SetProbeTargets updates custom TCPing probe targets safely in memory.
+func (c *AgentConfig) SetProbeTargets(targets []ProbeTarget) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(targets) == 0 {
+		c.ProbeTargets = nil
+		return
+	}
+	cp := make([]ProbeTarget, len(targets))
+	copy(cp, targets)
+	c.ProbeTargets = cp
 }
 
 // GetAccessSecret safely reads the live E2EE access secret.

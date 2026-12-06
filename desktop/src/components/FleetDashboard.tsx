@@ -1,0 +1,1380 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpCircle,
+  Calendar,
+  Check,
+  Eye,
+  EyeOff,
+  Home,
+  LayoutGrid,
+  List,
+  Moon,
+  PanelLeftOpen,
+  Pencil,
+  RefreshCw,
+  Search,
+  Server,
+  SlidersHorizontal,
+  Sun,
+  X,
+} from 'lucide-react';
+import { DeviceInfo, ProbeTargetSpec } from '../lib/protocol';
+import { formatBytesShort, meterTone } from '../lib/trafficFormat';
+import {
+  inferDeviceRegion,
+  isHomeLanDevice,
+  REGION_CATALOG,
+  RegionFlag,
+} from '../lib/regions';
+import { DotGlobe, GlobeClusterPin } from './DotGlobe';
+
+export interface NodeLocalMeta {
+  regionCode?: string; // "AUTO" | "" | ISO-2 | "LAN"
+  expiryDate?: string; // "YYYY-MM-DD"
+  note?: string;
+}
+
+export interface FleetDashboardProps {
+  visible: boolean;
+  devices: DeviceInfo[];
+  sidebarHidden: boolean;
+  isMac: boolean;
+  isWindowFullscreen: boolean;
+  onExpandSidebar: () => void;
+  onSelectDevice: (device: DeviceInfo) => void;
+  onOpenUpdateSettings: () => void;
+  onPushProbeTargets?: (
+    targets: ProbeTargetSpec[]
+  ) => Promise<{ succeeded: number; failed: number; error?: string }>;
+}
+
+const FLEET_THEME_KEY = 'timcontrol_fleet_theme_v1';
+const NODE_META_KEY = 'timcontrol_node_meta_v1';
+const PROBE_TARGETS_KEY = 'timcontrol_probe_targets_v1';
+
+const DEFAULT_PROBE_TARGETS: ProbeTargetSpec[] = [
+  { key: 'CT', label: '电信', target: '202.96.209.133:53' },
+  { key: 'CU', label: '联通', target: '210.21.4.130:53' },
+  { key: 'CM', label: '移动', target: '211.136.112.50:53' },
+];
+
+type GroupFilter = 'all' | 'lan' | 'relay' | 'vps';
+type SortMode = 'default' | 'cpu' | 'mem' | 'speed' | 'traffic' | 'expiry';
+
+function loadFleetTheme(): 'dark' | 'light' {
+  try {
+    const v = localStorage.getItem(FLEET_THEME_KEY);
+    if (v === 'light' || v === 'dark') return v;
+  } catch {
+    // ignore
+  }
+  return 'dark';
+}
+
+function loadNodeMetaMap(): Record<string, NodeLocalMeta> {
+  try {
+    const raw = localStorage.getItem(NODE_META_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function loadSavedProbeTargets(): ProbeTargetSpec[] {
+  try {
+    const raw = localStorage.getItem(PROBE_TARGETS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_PROBE_TARGETS;
+}
+
+function splitRateDisplay(bps: number): { num: string; unit: string } {
+  if (!Number.isFinite(bps) || bps <= 0) return { num: '0', unit: 'B/s' };
+  if (bps < 1024) return { num: String(Math.round(bps)), unit: 'B/s' };
+  if (bps < 1024 * 1024) return { num: (bps / 1024).toFixed(bps < 10 * 1024 ? 1 : 0), unit: 'KB/s' };
+  if (bps < 1024 * 1024 * 1024) return { num: (bps / (1024 * 1024)).toFixed(1), unit: 'MB/s' };
+  return { num: (bps / (1024 * 1024 * 1024)).toFixed(2), unit: 'GB/s' };
+}
+
+function formatRateCompact(bps: number): string {
+  const { num, unit } = splitRateDisplay(bps);
+  return `${num} ${unit}`;
+}
+
+function formatUptimeDays(sec?: number): string {
+  if (!sec || sec <= 0) return '--';
+  const days = Math.floor(sec / 86400);
+  if (days >= 1) return `${days} 天`;
+  const hrs = Math.floor(sec / 3600);
+  if (hrs >= 1) return `${hrs} 小时`;
+  return `${Math.max(1, Math.floor(sec / 60))} 分`;
+}
+
+function daysUntilExpiry(isoDate?: string): number | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const target = new Date(y, m - 1, d, 23, 59, 59).getTime();
+  const diff = Math.ceil((target - Date.now()) / 86400000);
+  return diff;
+}
+
+function probeBarTone(ms: number): 'empty' | 'ok' | 'warn' | 'crit' {
+  if (ms === -2) return 'empty';
+  if (ms < 0 || ms >= 180) return 'crit';
+  if (ms >= 85) return 'warn';
+  return 'ok';
+}
+
+function classifyGroup(dev: DeviceInfo): 'lan' | 'relay' | 'vps' {
+  if (dev.is_relay_host) return 'relay';
+  if (isHomeLanDevice(dev)) return 'lan';
+  return 'vps';
+}
+
+export const FleetDashboard: React.FC<FleetDashboardProps> = ({
+  visible,
+  devices,
+  sidebarHidden,
+  isMac,
+  isWindowFullscreen,
+  onExpandSidebar,
+  onSelectDevice,
+  onOpenUpdateSettings,
+  onPushProbeTargets,
+}) => {
+  const [theme, setTheme] = useState<'dark' | 'light'>(loadFleetTheme);
+  const [privacyMode, setPrivacyMode] = useState(false);
+  const [groupFilter, setGroupFilter] = useState<GroupFilter>('all');
+  const [regionFilter, setRegionFilter] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<SortMode>('default');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [nodeMetaMap, setNodeMetaMap] = useState<Record<string, NodeLocalMeta>>(loadNodeMetaMap);
+  const [editingDevice, setEditingDevice] = useState<DeviceInfo | null>(null);
+  const [showProbeModal, setShowProbeModal] = useState(false);
+  const [probeTargets, setProbeTargets] = useState<ProbeTargetSpec[]>(loadSavedProbeTargets);
+  const [globeFocus, setGlobeFocus] = useState<{ lat: number; lon: number; seq: number } | null>(null);
+
+  // Rolling 10-minute aggregate bandwidth history (sampled every 3s, up to 120 points)
+  const [bwSeries, setBwSeries] = useState<Array<{ rx: number; tx: number }>>([]);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const toggleTheme = () => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try {
+        localStorage.setItem(FLEET_THEME_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const saveNodeMeta = (deviceId: string, nextMeta: NodeLocalMeta) => {
+    setNodeMetaMap((prev) => {
+      const updated = { ...prev, [deviceId]: nextMeta };
+      try {
+        localStorage.setItem(NODE_META_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+  };
+
+  // Enrich every device with resolved region + expiry + group
+  const enrichedNodes = useMemo(() => {
+    return devices.map((dev, idx) => {
+      const meta = nodeMetaMap[dev.id] || {};
+      const region = inferDeviceRegion(dev, meta.regionCode);
+      const grp = classifyGroup(dev);
+      const expDays = daysUntilExpiry(meta.expiryDate);
+      const tel = dev.telemetry;
+      const cpuPct = tel?.cpu_pct ?? dev.cpu_percent ?? 0;
+      const memPct = tel?.mem_pct ?? dev.mem_percent ?? 0;
+      const rxRate = tel?.net_rx_rate ?? 0;
+      const txRate = tel?.net_tx_rate ?? 0;
+      const cycleRx = tel?.cycle_rx_bytes ?? 0;
+      const cycleTx = tel?.cycle_tx_bytes ?? 0;
+      const cycleBilled = tel?.cycle_billed ?? cycleRx + cycleTx;
+      const yearRx = tel?.year_rx_bytes ?? cycleRx;
+      const yearTx = tel?.year_tx_bytes ?? cycleTx;
+      return {
+        dev,
+        index: idx,
+        meta,
+        region,
+        grp,
+        expDays,
+        tel,
+        cpuPct,
+        memPct,
+        rxRate,
+        txRate,
+        cycleRx,
+        cycleTx,
+        cycleBilled,
+        yearRx,
+        yearTx,
+      };
+    });
+  }, [devices, nodeMetaMap]);
+
+  // Global fleet aggregate metrics
+  const fleetTotals = useMemo(() => {
+    let onlineCount = 0;
+    let totalRxRate = 0;
+    let totalTxRate = 0;
+    let monthRx = 0;
+    let monthTx = 0;
+    let yearRx = 0;
+    let yearTx = 0;
+    let topCpuName = '';
+    let topCpuPct = -1;
+    let nearestExpiry: { name: string; days: number; date: string } | null = null;
+    let lanCount = 0;
+    let relayCount = 0;
+    let vpsCount = 0;
+
+    for (const n of enrichedNodes) {
+      if (n.grp === 'lan') lanCount++;
+      else if (n.grp === 'relay') relayCount++;
+      else vpsCount++;
+
+      if (n.dev.online) {
+        onlineCount++;
+        totalRxRate += n.rxRate;
+        totalTxRate += n.txRate;
+        if (n.cpuPct > topCpuPct) {
+          topCpuPct = n.cpuPct;
+          topCpuName = n.dev.name;
+        }
+      }
+      monthRx += n.cycleRx;
+      monthTx += n.cycleTx;
+      yearRx += n.yearRx;
+      yearTx += n.yearTx;
+
+      if (n.expDays !== null && n.meta.expiryDate) {
+        if (!nearestExpiry || n.expDays < nearestExpiry.days) {
+          nearestExpiry = { name: n.dev.name, days: n.expDays, date: n.meta.expiryDate };
+        }
+      }
+    }
+
+    return {
+      total: enrichedNodes.length,
+      onlineCount,
+      totalRxRate,
+      totalTxRate,
+      monthRx,
+      monthTx,
+      yearRx,
+      yearTx,
+      topCpuName,
+      topCpuPct: topCpuPct < 0 ? 0 : topCpuPct,
+      nearestExpiry,
+      lanCount,
+      relayCount,
+      vpsCount,
+    };
+  }, [enrichedNodes]);
+
+  // Keep latest live rates in ref so our 3s sparkline sampler doesn't restart its interval
+  const latestTotalsRef = useRef({ rx: 0, tx: 0 });
+  latestTotalsRef.current = { rx: fleetTotals.totalRxRate, tx: fleetTotals.totalTxRate };
+
+  useEffect(() => {
+    if (!visible) return;
+    const sample = () => {
+      const { rx, tx } = latestTotalsRef.current;
+      setBwSeries((prev) => {
+        const next = [...prev, { rx, tx }];
+        return next.length > 120 ? next.slice(-120) : next;
+      });
+    };
+    sample();
+    const timer = window.setInterval(sample, 3000);
+    return () => window.clearInterval(timer);
+  }, [visible]);
+
+  // Keyboard shortcut `/` focuses search input cleanly when dashboard is visible
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === '/' && !editingDevice && !showProbeModal) {
+        const tag = (e.target as HTMLElement | null)?.tagName || '';
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          searchInputRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [visible, editingDevice, showProbeModal]);
+
+  // Build globe cluster pins + region distribution pills
+  const globeClusters = useMemo<GlobeClusterPin[]>(() => {
+    const map = new Map<string, GlobeClusterPin>();
+    for (const n of enrichedNodes) {
+      const existing = map.get(n.region.code);
+      if (existing) {
+        existing.count += 1;
+        if (n.dev.online) existing.onlineCount += 1;
+      } else {
+        map.set(n.region.code, {
+          code: n.region.code,
+          label: n.region.label,
+          lat: n.region.lat,
+          lon: n.region.lon,
+          count: 1,
+          onlineCount: n.dev.online ? 1 : 0,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.code.localeCompare(b.code);
+    });
+  }, [enrichedNodes]);
+
+  const handleToggleRegion = (code: string) => {
+    setRegionFilter((prev) => {
+      const next = prev === code ? null : code;
+      if (next) {
+        const cluster = globeClusters.find((c) => c.code === next);
+        if (cluster) {
+          setGlobeFocus({ lat: cluster.lat, lon: cluster.lon, seq: Date.now() });
+        }
+      }
+      return next;
+    });
+  };
+
+  // Filtered & sorted nodes
+  const visibleNodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = enrichedNodes.filter((n) => {
+      if (groupFilter !== 'all' && n.grp !== groupFilter) return false;
+      if (regionFilter && n.region.code !== regionFilter) return false;
+      if (q) {
+        const hay = `${n.dev.name} ${n.tel?.os_pretty || n.dev.os} ${n.region.label} ${n.region.code} ${n.meta.note || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      if (sortMode === 'cpu') return b.cpuPct - a.cpuPct;
+      if (sortMode === 'mem') return b.memPct - a.memPct;
+      if (sortMode === 'speed') return b.rxRate + b.txRate - (a.rxRate + a.txRate);
+      if (sortMode === 'traffic') return b.cycleBilled - a.cycleBilled;
+      if (sortMode === 'expiry') {
+        const ea = a.expDays === null ? 999999 : a.expDays;
+        const eb = b.expDays === null ? 999999 : b.expDays;
+        return ea - eb;
+      }
+      // default: online first, then Relay VPS -> Public VPS -> Home LAN, then name
+      if (a.dev.online !== b.dev.online) return a.dev.online ? -1 : 1;
+      const ord = { relay: 0, vps: 1, lan: 2 };
+      if (ord[a.grp] !== ord[b.grp]) return ord[a.grp] - ord[b.grp];
+      return a.dev.name.localeCompare(b.dev.name);
+    });
+    return sorted;
+  }, [enrichedNodes, groupFilter, regionFilter, searchQuery, sortMode]);
+
+  // Sparkline SVG geometry
+  const sparkData = useMemo(() => {
+    const pts = bwSeries.length > 0 ? bwSeries : [{ rx: 0, tx: 0 }];
+    let peak = 1024;
+    for (const p of pts) {
+      if (p.rx > peak) peak = p.rx;
+      if (p.tx > peak) peak = p.tx;
+    }
+    const W = 520;
+    const H = 64;
+    const maxSlots = 60;
+    const slice = pts.slice(-maxSlots);
+    const step = slice.length > 1 ? W / (maxSlots - 1) : W;
+    const startX = W - (slice.length - 1) * step;
+
+    const rxCoords: string[] = [];
+    const txCoords: string[] = [];
+    slice.forEach((p, idx) => {
+      const x = slice.length === 1 ? W : startX + idx * step;
+      const yRx = H - 3 - Math.min(H - 6, (p.rx / (peak * 1.15)) * (H - 8));
+      const yTx = H - 3 - Math.min(H - 6, (p.tx / (peak * 1.15)) * (H - 8));
+      rxCoords.push(`${x.toFixed(1)},${yRx.toFixed(1)}`);
+      txCoords.push(`${x.toFixed(1)},${yTx.toFixed(1)}`);
+    });
+
+    const rxLine = rxCoords.join(' ');
+    const txLine = txCoords.join(' ');
+    const firstX = slice.length === 1 ? 0 : startX;
+    const rxArea =
+      slice.length > 1
+        ? `M ${firstX.toFixed(1)},${H} L ${rxCoords.join(' L ')} L ${W},${H} Z`
+        : '';
+    return { rxLine, txLine, rxArea };
+  }, [bwSeries]);
+
+  const downDisp = splitRateDisplay(fleetTotals.totalRxRate);
+  const upDisp = splitRateDisplay(fleetTotals.totalTxRate);
+  const maskName = (name: string, idx: number) => (privacyMode ? `NODE-${String(idx + 1).padStart(2, '0')}` : name);
+
+  return (
+    <div className={`fleet-root fleet-theme-${theme}`}>
+      {/* Sticky Top Header Bar */}
+      <header className={`fleet-topbar ${sidebarHidden && isMac && !isWindowFullscreen ? 'mac-inset-left' : ''}`}>
+        <div className="fleet-topbar-left">
+          {sidebarHidden && (
+            <button
+              type="button"
+              className="fleet-icon-btn no-drag"
+              onClick={onExpandSidebar}
+              title="展开左侧设备列表"
+            >
+              <PanelLeftOpen size={14} />
+            </button>
+          )}
+          <span className="fleet-brand-mark">
+            <Activity size={14} />
+          </span>
+          <span className="fleet-topbar-title">WANG Control · 全网节点监控大盘</span>
+          <span className="fleet-live-pill">
+            <span className="fleet-live-dot" />
+            实时刷新
+          </span>
+        </div>
+
+        <div className="fleet-topbar-actions no-drag">
+          <button
+            type="button"
+            className={`fleet-tool-btn ${privacyMode ? 'active' : ''}`}
+            style={{ width: 80 }}
+            onClick={() => setPrivacyMode((v) => !v)}
+            title="隐藏/显示节点名称与 IP（方便截屏分享）"
+          >
+            {privacyMode ? <EyeOff size={13} /> : <Eye size={13} />}
+            <span>{privacyMode ? '已脱敏' : '脱敏'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="fleet-tool-btn"
+            style={{ width: 84 }}
+            onClick={toggleTheme}
+            title={theme === 'dark' ? '切换为暖白极简浅色风格' : '切换回深色科技风格'}
+          >
+            {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+            <span>{theme === 'dark' ? '暖白浅色' : '深色模式'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="fleet-tool-btn"
+            style={{ width: 88 }}
+            onClick={() => setShowProbeModal(true)}
+            title="查看或自定义 VPS 电信/联通/移动三网 TCPing 探针目标"
+          >
+            <SlidersHorizontal size={13} />
+            <span>三网探针</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="fleet-scroll">
+        <div className="fleet-inner">
+          {/* Hero Section: Left Live Bandwidth & Totals + Right 3D DotGlobe */}
+          <section className="fleet-hero">
+            <div className="fleet-hero-left">
+              <div className="fleet-hero-badges fleet-num">
+                <span className="fleet-online-pill">
+                  <span className="fleet-online-dot" />
+                  {fleetTotals.onlineCount} / {fleetTotals.total} 在线
+                </span>
+                {fleetTotals.topCpuName && (
+                  <span className="fleet-top-cpu">
+                    Top CPU{' '}
+                    <strong>
+                      {privacyMode ? 'NODE' : fleetTotals.topCpuName}
+                    </strong>{' '}
+                    {fleetTotals.topCpuPct.toFixed(1)}%
+                  </span>
+                )}
+              </div>
+
+              <div className="fleet-bw-row fleet-num">
+                <div className="fleet-bw-block">
+                  <div className="fleet-bw-label">
+                    <ArrowDown size={12} />
+                    全网实时下行
+                  </div>
+                  <div className="fleet-bw-big">
+                    <span className="val">{downDisp.num}</span>
+                    <span className="unit">{downDisp.unit}</span>
+                  </div>
+                </div>
+                <div className="fleet-bw-block">
+                  <div className="fleet-bw-label">
+                    <ArrowUp size={12} />
+                    全网实时上行
+                  </div>
+                  <div className="fleet-bw-big">
+                    <span className="val">{upDisp.num}</span>
+                    <span className="unit">{upDisp.unit}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="fleet-spark-wrap">
+                <svg className="fleet-spark-svg" viewBox="0 0 520 64" preserveAspectRatio="none">
+                  <line x1="0" y1="62" x2="520" y2="62" className="fleet-spark-base" />
+                  {sparkData.rxArea && <path d={sparkData.rxArea} className="fleet-spark-area" />}
+                  {sparkData.rxLine && (
+                    <polyline fill="none" points={sparkData.rxLine} className="fleet-spark-rx" />
+                  )}
+                  {sparkData.txLine && (
+                    <polyline fill="none" points={sparkData.txLine} className="fleet-spark-tx" />
+                  )}
+                </svg>
+                <div className="fleet-spark-foot">
+                  <span>实时汇总曲线</span>
+                  <span className="fleet-spark-legend">
+                    <i className="line-rx" /> 下行
+                    <i className="line-tx" /> 上行
+                    <span className="now-tag">Now</span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="fleet-hero-summary fleet-num">
+                <div className="fleet-summary-col">
+                  <div className="fleet-summary-title">本周期汇总流量</div>
+                  <div className="fleet-summary-main">
+                    <span className="rx">↓ {formatBytesShort(fleetTotals.monthRx)}</span>
+                    <span className="tx">↑ {formatBytesShort(fleetTotals.monthTx)}</span>
+                  </div>
+                  <div className="fleet-summary-sub">
+                    年度累计 ↓ {formatBytesShort(fleetTotals.yearRx)} · ↑ {formatBytesShort(fleetTotals.yearTx)}
+                  </div>
+                </div>
+
+                <div className="fleet-summary-col">
+                  <div className="fleet-summary-title">最近到期提醒</div>
+                  {fleetTotals.nearestExpiry ? (
+                    <>
+                      <div
+                        className={`fleet-summary-main ${
+                          fleetTotals.nearestExpiry.days <= 7
+                            ? 'crit'
+                            : fleetTotals.nearestExpiry.days <= 20
+                            ? 'warn'
+                            : ''
+                        }`}
+                      >
+                        {privacyMode ? 'VPS 节点' : fleetTotals.nearestExpiry.name} ·{' '}
+                        {fleetTotals.nearestExpiry.days >= 0
+                          ? `剩 ${fleetTotals.nearestExpiry.days} 天`
+                          : `已超 ${Math.abs(fleetTotals.nearestExpiry.days)} 天`}
+                      </div>
+                      <div className="fleet-summary-sub">
+                        到期日 {fleetTotals.nearestExpiry.date}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="fleet-summary-main muted">—</div>
+                      <div className="fleet-summary-sub">点击卡片右上角铅笔可设到期日</div>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Hero Column: Interactive 3D Dot-Matrix Globe + Region Filter Pills */}
+            <div className="fleet-hero-right">
+              <DotGlobe
+                pins={globeClusters}
+                theme={theme}
+                activeRegion={regionFilter}
+                focusTarget={globeFocus}
+                size={212}
+                onSelectRegion={handleToggleRegion}
+              />
+              <div className="fleet-region-pills fleet-num">
+                {globeClusters.map((c) => (
+                  <button
+                    key={c.code}
+                    type="button"
+                    className={`fleet-region-pill ${regionFilter === c.code ? 'active' : ''}`}
+                    onClick={() => handleToggleRegion(c.code)}
+                    title={`点击定位地球并筛选「${c.label}」节点`}
+                  >
+                    <RegionFlag code={c.code} width={15} height={11} />
+                    <span>{c.label}</span>
+                    <strong>{c.count}</strong>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Middle Filter & Sort Toolbar */}
+          <div className="fleet-toolbar">
+            <div className="fleet-toolbar-left fleet-num">
+              <span className="fleet-nodes-heading">
+                节点 <strong>{visibleNodes.length}</strong>
+              </span>
+              <div className="fleet-group-tabs">
+                {(
+                  [
+                    { id: 'all', label: '全部', count: fleetTotals.total },
+                    { id: 'relay', label: '中转 VPS', count: fleetTotals.relayCount },
+                    { id: 'vps', label: '公网 VPS', count: fleetTotals.vpsCount },
+                    { id: 'lan', label: '家庭局域网', count: fleetTotals.lanCount },
+                  ] as const
+                ).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`fleet-group-tab ${groupFilter === g.id ? 'active' : ''}`}
+                    onClick={() => setGroupFilter(g.id)}
+                  >
+                    {g.label}
+                    <span className="cnt">{g.count}</span>
+                  </button>
+                ))}
+              </div>
+              {regionFilter && (
+                <button
+                  type="button"
+                  className="fleet-clear-region"
+                  onClick={() => setRegionFilter(null)}
+                  title="清除地区筛选"
+                >
+                  <RegionFlag code={regionFilter} width={14} height={10} />
+                  <span>{globeClusters.find((c) => c.code === regionFilter)?.label || regionFilter}</span>
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+
+            <div className="fleet-toolbar-right">
+              <div className="fleet-search-box">
+                <Search size={13} className="fleet-search-ico" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="搜索主机..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    className="fleet-search-clear"
+                    onClick={() => setSearchQuery('')}
+                  >
+                    <X size={11} />
+                  </button>
+                ) : (
+                  <span className="fleet-search-kbd">/</span>
+                )}
+              </div>
+
+              <select
+                className="fleet-sort-select"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SortMode)}
+                title="排序方式"
+              >
+                <option value="default">默认排序</option>
+                <option value="cpu">CPU 最高</option>
+                <option value="mem">内存最高</option>
+                <option value="speed">实时网速</option>
+                <option value="traffic">本月流量</option>
+                <option value="expiry">最近到期</option>
+              </select>
+
+              <div className="fleet-view-seg">
+                <button
+                  type="button"
+                  className={`fleet-view-btn ${viewMode === 'grid' ? 'active' : ''}`}
+                  onClick={() => setViewMode('grid')}
+                  title="卡片网格视图"
+                >
+                  <LayoutGrid size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`fleet-view-btn ${viewMode === 'list' ? 'active' : ''}`}
+                  onClick={() => setViewMode('list')}
+                  title="紧凑列表视图"
+                >
+                  <List size={13} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Node Cards Grid or Compact Table */}
+          {visibleNodes.length === 0 ? (
+            <div className="fleet-empty-box">
+              <Server size={24} style={{ opacity: 0.45, marginBottom: 8 }} />
+              <div>没有匹配当前筛选条件的主机节点</div>
+            </div>
+          ) : viewMode === 'grid' ? (
+            <div className="fleet-grid">
+              {visibleNodes.map((n) => {
+                const { dev, tel, region, expDays, meta } = n;
+                const displayName = maskName(dev.name, n.index);
+                const osLabel = tel?.os_pretty || (dev.os === 'windows' ? 'Windows' : dev.os === 'linux' ? 'Linux' : dev.os);
+                const hasTelemetry = Boolean(tel);
+                const isLan = n.grp === 'lan';
+                const memTotal = tel?.mem_total || 0;
+                const memUsed = tel?.mem_used || 0;
+                const diskTotal = tel?.disk_total || 0;
+                const diskUsed = tel?.disk_used || 0;
+                const diskPct = tel?.disk_pct || 0;
+                const quota = tel?.cycle_quota || 0;
+                const quotaPct = quota > 0 ? Math.min(100, tel?.cycle_used_pct || 0) : 0;
+
+                return (
+                  <article
+                    key={dev.id}
+                    className={`fleet-card ${dev.online ? '' : 'offline'}`}
+                    onClick={() => onSelectDevice(dev)}
+                    title={`点击进入「${dev.name}」控制台`}
+                  >
+                    {/* Card Header */}
+                    <div className="fleet-card-head">
+                      <div className="fleet-card-name-wrap">
+                        <RegionFlag code={region.code} width={18} height={13} />
+                        <span className="fleet-card-name">{displayName}</span>
+                      </div>
+                      <div className="fleet-card-head-right fleet-num">
+                        <span className={`fleet-uptime-badge ${dev.online ? 'online' : 'offline'}`}>
+                          <i className="u-dot" />
+                          {dev.online ? formatUptimeDays(tel?.uptime_sec) : '离线'}
+                        </span>
+                        <button
+                          type="button"
+                          className="fleet-card-edit-btn"
+                          title="编辑该主机的地区旗帜、到期日与备注"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingDevice(dev);
+                          }}
+                        >
+                          <Pencil size={11} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* OS & Expiry Sub-row */}
+                    <div className="fleet-card-sub fleet-num">
+                      <span className="fleet-os-txt" title={`${osLabel} · ${dev.arch}`}>
+                        {osLabel} · {dev.arch}
+                      </span>
+                      <span
+                        className={`fleet-exp-txt ${
+                          expDays !== null
+                            ? expDays <= 7
+                              ? 'crit'
+                              : expDays <= 20
+                              ? 'warn'
+                              : ''
+                            : ''
+                        }`}
+                      >
+                        {expDays !== null
+                          ? expDays >= 0
+                            ? `剩 ${expDays} 天`
+                            : `已过期`
+                          : meta.note
+                          ? meta.note
+                          : isLan
+                          ? '本地主机'
+                          : '未设到期'}
+                      </span>
+                    </div>
+
+                    {/* 2x2 Resource Meters */}
+                    <div className="fleet-meters-2x2 fleet-num">
+                      {/* CPU */}
+                      <div className="fleet-mcell">
+                        <div className="fleet-mhead">
+                          <span className="fleet-mlabel">
+                            CPU {tel?.cpu_cores ? `${tel.cpu_cores}核` : ''}
+                          </span>
+                          <span className="fleet-mval">
+                            {hasTelemetry ? `${n.cpuPct.toFixed(1)}%` : '--'}
+                          </span>
+                        </div>
+                        <div className="fleet-mtrack">
+                          <div
+                            className={`fleet-mfill ${meterTone(n.cpuPct)}`}
+                            style={{ width: `${Math.min(100, Math.max(0, n.cpuPct))}%` }}
+                          />
+                        </div>
+                        <div className="fleet-mfoot">
+                          {dev.os === 'linux' && hasTelemetry
+                            ? `负载 ${(tel?.load1 ?? 0).toFixed(2)} ${(tel?.load5 ?? 0).toFixed(2)} ${(tel?.load15 ?? 0).toFixed(2)}`
+                            : dev.os === 'windows' && hasTelemetry
+                            ? `${tel?.cpu_cores || 0} 逻辑核心`
+                            : '等待遥测'}
+                        </div>
+                      </div>
+
+                      {/* Memory */}
+                      <div className="fleet-mcell">
+                        <div className="fleet-mhead">
+                          <span className="fleet-mlabel">内存</span>
+                          <span className="fleet-mval">
+                            {hasTelemetry ? `${n.memPct.toFixed(1)}%` : '--'}
+                          </span>
+                        </div>
+                        <div className="fleet-mtrack">
+                          <div
+                            className={`fleet-mfill ${meterTone(n.memPct)}`}
+                            style={{ width: `${Math.min(100, Math.max(0, n.memPct))}%` }}
+                          />
+                        </div>
+                        <div className="fleet-mfoot">
+                          {memTotal > 0
+                            ? `${formatBytesShort(memUsed)} / ${formatBytesShort(memTotal)}`
+                            : '--'}
+                        </div>
+                      </div>
+
+                      {/* Disk */}
+                      <div className="fleet-mcell">
+                        <div className="fleet-mhead">
+                          <span className="fleet-mlabel">磁盘</span>
+                          <span className="fleet-mval">
+                            {diskTotal > 0 ? `${diskPct.toFixed(0)}%` : '--'}
+                          </span>
+                        </div>
+                        <div className="fleet-mtrack">
+                          <div
+                            className={`fleet-mfill ${meterTone(diskPct)}`}
+                            style={{ width: `${Math.min(100, Math.max(0, diskPct))}%` }}
+                          />
+                        </div>
+                        <div className="fleet-mfoot">
+                          {diskTotal > 0
+                            ? `${formatBytesShort(diskUsed)} / ${formatBytesShort(diskTotal)}`
+                            : '--'}
+                        </div>
+                      </div>
+
+                      {/* Monthly Traffic */}
+                      <div className="fleet-mcell">
+                        <div className="fleet-mhead">
+                          <span className="fleet-mlabel">本月流量</span>
+                          <span className="fleet-mval">
+                            {quota > 0 ? `${quotaPct.toFixed(0)}%` : '无限额'}
+                          </span>
+                        </div>
+                        <div className="fleet-mtrack">
+                          <div
+                            className={`fleet-mfill ${quota > 0 ? meterTone(quotaPct) : 'neutral'}`}
+                            style={{
+                              width:
+                                quota > 0
+                                  ? `${quotaPct}%`
+                                  : n.cycleBilled > 0
+                                  ? '16%'
+                                  : '0%',
+                            }}
+                          />
+                        </div>
+                        <div className="fleet-mfoot">
+                          {hasTelemetry
+                            ? `${formatBytesShort(n.cycleBilled)} / ${quota > 0 ? formatBytesShort(quota) : '不限'}`
+                            : '--'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Live Rate & Cumulative Totals */}
+                    <div className="fleet-net-strip fleet-num">
+                      <div className="fleet-net-col">
+                        <span className="fleet-net-rate rx">↓ {formatRateCompact(n.rxRate)}</span>
+                        <span className="fleet-net-tot">
+                          ↓ 累计 {formatBytesShort(n.cycleRx || tel?.boot_rx_bytes || 0)}
+                        </span>
+                      </div>
+                      <div className="fleet-net-col">
+                        <span className="fleet-net-rate tx">↑ {formatRateCompact(n.txRate)}</span>
+                        <span className="fleet-net-tot">
+                          ↑ 累计 {formatBytesShort(n.cycleTx || tel?.boot_tx_bytes || 0)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Bottom Carrier Latency Heatmap (CT / CU / CM) or LAN Status */}
+                    <div className="fleet-card-bottom fleet-num">
+                      {tel?.probes && tel.probes.length > 0 ? (
+                        <div className="fleet-probes">
+                          {tel.probes.slice(0, 3).map((line) => {
+                            const raw = line.history || [];
+                            const padded: number[] =
+                              raw.length >= 20
+                                ? raw.slice(-20)
+                                : [...Array(20 - raw.length).fill(-2), ...raw];
+                            return (
+                              <div
+                                key={line.key}
+                                className="fleet-probe-row"
+                                title={`${line.key} (${line.label || ''}) → ${line.target || ''} · 均值 ${
+                                  line.avg_ms >= 0 ? `${line.avg_ms}ms` : '超时'
+                                } · 丢包 ${line.loss_pct}%`}
+                              >
+                                <span className="fleet-probe-key">{line.key}</span>
+                                <div className="fleet-probe-bars">
+                                  {padded.map((ms, bIdx) => (
+                                    <span
+                                      key={bIdx}
+                                      className={`fleet-pbar ${probeBarTone(ms)}`}
+                                    />
+                                  ))}
+                                </div>
+                                <span
+                                  className={`fleet-probe-ms ${
+                                    line.last_ms < 0 || line.loss_pct >= 20
+                                      ? 'crit'
+                                      : line.last_ms >= 150
+                                      ? 'warn'
+                                      : ''
+                                  }`}
+                                >
+                                  {line.last_ms >= 0 ? `${line.last_ms} ms` : '超时'}
+                                  {line.loss_pct > 0 && (
+                                    <span className="fleet-probe-loss">{line.loss_pct}%</span>
+                                  )}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : isLan ? (
+                        <div className="fleet-lan-foot">
+                          <span className="fleet-lan-tag">
+                            <Home size={11} />
+                            家庭局域网直连
+                          </span>
+                          <span className="fleet-lan-ip">
+                            {privacyMode ? '192.168.x.x' : dev.lan_ips?.[0] || 'LAN'}
+                          </span>
+                        </div>
+                      ) : hasTelemetry ? (
+                        <div className="fleet-lan-foot">
+                          <span className="fleet-lan-tag">三网 TCPing 初始化中...</span>
+                          <span className="fleet-lan-ip">每 30 秒采样</span>
+                        </div>
+                      ) : (
+                        <div className="fleet-upgrade-foot">
+                          <span>升级至 v0.6.43 解锁实时遥测与三网延迟</span>
+                          <button
+                            type="button"
+                            className="fleet-upgrade-mini-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenUpdateSettings();
+                            }}
+                          >
+                            <ArrowUpCircle size={11} />
+                            升级
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            /* Compact List Table View */
+            <div className="fleet-list-wrap">
+              <table className="fleet-list-table fleet-num">
+                <thead>
+                  <tr>
+                    <th style={{ width: 170 }}>主机节点</th>
+                    <th style={{ width: 120 }}>系统</th>
+                    <th style={{ width: 68, textAlign: 'right' }}>运行</th>
+                    <th style={{ width: 66, textAlign: 'right' }}>CPU</th>
+                    <th style={{ width: 66, textAlign: 'right' }}>内存</th>
+                    <th style={{ width: 66, textAlign: 'right' }}>磁盘</th>
+                    <th style={{ width: 144, textAlign: 'right' }}>实时 ↓ / ↑</th>
+                    <th style={{ width: 96, textAlign: 'right' }}>本月流量</th>
+                    <th>三网延迟 (CT / CU / CM)</th>
+                    <th style={{ width: 76, textAlign: 'right' }}>到期</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleNodes.map((n) => {
+                    const { dev, tel, region, expDays } = n;
+                    return (
+                      <tr key={dev.id} onClick={() => onSelectDevice(dev)}>
+                        <td>
+                          <div className="fleet-list-host">
+                            <span className={`fleet-list-dot ${dev.online ? 'on' : 'off'}`} />
+                            <RegionFlag code={region.code} width={16} height={11} />
+                            <span className="name">{maskName(dev.name, n.index)}</span>
+                          </div>
+                        </td>
+                        <td className="muted-cell">
+                          {tel?.os_pretty || dev.os}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {dev.online ? formatUptimeDays(tel?.uptime_sec) : '离线'}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {tel ? `${n.cpuPct.toFixed(1)}%` : '--'}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {tel ? `${n.memPct.toFixed(1)}%` : '--'}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {tel?.disk_total ? `${tel.disk_pct.toFixed(0)}%` : '--'}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <span className="rx">↓{formatRateCompact(n.rxRate)}</span>{' '}
+                          <span className="tx">↑{formatRateCompact(n.txRate)}</span>
+                        </td>
+                        <td style={{ textAlign: 'right', fontWeight: 600 }}>
+                          {tel ? formatBytesShort(n.cycleBilled) : '--'}
+                        </td>
+                        <td>
+                          {tel?.probes && tel.probes.length > 0 ? (
+                            <div className="fleet-list-probes">
+                              {tel.probes.slice(0, 3).map((p) => (
+                                <span
+                                  key={p.key}
+                                  className={`fleet-list-ppill ${probeBarTone(p.last_ms)}`}
+                                >
+                                  {p.key} {p.last_ms >= 0 ? `${p.last_ms}ms` : '超时'}
+                                </span>
+                              ))}
+                            </div>
+                          ) : n.grp === 'lan' ? (
+                            <span className="muted-cell">家庭局域网直连</span>
+                          ) : (
+                            <span className="muted-cell">--</span>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          {expDays !== null ? (expDays >= 0 ? `剩 ${expDays}天` : '已过期') : '--'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Node Region & Expiry Metadata Modal (Explicit X / Cancel only — never backdrop-close) */}
+      {editingDevice && (
+        <NodeMetaModal
+          device={editingDevice}
+          initial={nodeMetaMap[editingDevice.id] || {}}
+          onSave={(meta) => {
+            saveNodeMeta(editingDevice.id, meta);
+            setEditingDevice(null);
+          }}
+          onClose={() => setEditingDevice(null)}
+        />
+      )}
+
+      {/* Carrier Probe Targets Modal (Explicit X / Cancel only — never backdrop-close) */}
+      {showProbeModal && (
+        <ProbeTargetsModal
+          initialTargets={probeTargets}
+          onSaveAndPush={async (nextTargets) => {
+            setProbeTargets(nextTargets);
+            try {
+              localStorage.setItem(PROBE_TARGETS_KEY, JSON.stringify(nextTargets));
+            } catch {
+              // ignore
+            }
+            if (onPushProbeTargets) {
+              return onPushProbeTargets(nextTargets);
+            }
+            return { succeeded: 0, failed: 0 };
+          }}
+          onClose={() => setShowProbeModal(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+// --- Sub-modal 1: Node Region & Expiry Editor (NO backdrop click-to-close) ---
+const NodeMetaModal: React.FC<{
+  device: DeviceInfo;
+  initial: NodeLocalMeta;
+  onSave: (meta: NodeLocalMeta) => void;
+  onClose: () => void;
+}> = ({ device, initial, onSave, onClose }) => {
+  const [regionCode, setRegionCode] = useState(initial.regionCode || 'AUTO');
+  const [expiryDate, setExpiryDate] = useState(initial.expiryDate || '');
+  const [note, setNote] = useState(initial.note || '');
+
+  const previewRegion = inferDeviceRegion(device, regionCode);
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: 440 }}>
+        <div className="modal-title" style={{ marginBottom: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+            <span className="settings-nav-icon blue">
+              <Calendar size={14} />
+            </span>
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              节点信息 — {device.name}
+            </span>
+          </div>
+          <button type="button" className="btn btn-icon" onClick={onClose} title="关闭" aria-label="关闭">
+            <X size={14} />
+          </button>
+        </div>
+        <div className="settings-pane-sub" style={{ marginBottom: 14 }}>
+          自定义此主机在 3D 地球仪上的归属地区旗帜、到期提醒日期与简短备注。
+        </div>
+
+        <div className="settings-group-card" style={{ marginBottom: 12 }}>
+          <div className="field">
+            <label>所属地区 / 旗帜</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <RegionFlag code={previewRegion.code} width={22} height={16} />
+              <select
+                style={{ flex: 1 }}
+                value={regionCode}
+                onChange={(e) => setRegionCode(e.target.value)}
+              >
+                <option value="AUTO">
+                  自动识别（当前：{inferDeviceRegion(device, 'AUTO').label}）
+                </option>
+                {REGION_CATALOG.map((r) => (
+                  <option key={r.code} value={r.code}>
+                    {r.name} ({r.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="field">
+            <label>到期日期（可选，用于大盘顶部最近到期提醒）</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                type="date"
+                style={{ flex: 1, fontVariantNumeric: 'tabular-nums' }}
+                value={expiryDate}
+                onChange={(e) => setExpiryDate(e.target.value)}
+              />
+              {expiryDate && (
+                <button type="button" className="btn btn-sm" onClick={() => setExpiryDate('')}>
+                  清空
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label>简短备注（可选，如「年付 $19 / CN2 GIA」）</label>
+            <input
+              type="text"
+              maxLength={32}
+              placeholder="例如 移动快乐鸡 · 年付"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="modal-footer">
+          <button type="button" className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ width: 96, justifyContent: 'center' }}
+            onClick={() =>
+              onSave({
+                regionCode: regionCode === 'AUTO' ? '' : regionCode,
+                expiryDate: expiryDate.trim(),
+                note: note.trim(),
+              })
+            }
+          >
+            保存设置
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// --- Sub-modal 2: Three-Carrier CT / CU / CM Probe Target Editor (NO backdrop click-to-close) ---
+const ProbeTargetsModal: React.FC<{
+  initialTargets: ProbeTargetSpec[];
+  onSaveAndPush: (targets: ProbeTargetSpec[]) => Promise<{ succeeded: number; failed: number; error?: string }>;
+  onClose: () => void;
+}> = ({ initialTargets, onSaveAndPush, onClose }) => {
+  const [rows, setRows] = useState<ProbeTargetSpec[]>(() =>
+    initialTargets.length >= 3 ? initialTargets.slice(0, 3) : DEFAULT_PROBE_TARGETS
+  );
+  const [pushing, setPushing] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const updateRow = (idx: number, field: keyof ProbeTargetSpec, val: string) => {
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, [field]: val } : r)));
+    if (feedback) setFeedback(null);
+  };
+
+  const handleApply = async () => {
+    for (const r of rows) {
+      if (!r.key.trim() || !r.target.trim() || !r.target.includes(':')) {
+        setFeedback({ kind: 'err', text: `探针「${r.key || '?'}」的目标地址必须是 host:port 格式（例如 202.96.209.133:53）` });
+        return;
+      }
+    }
+    setPushing(true);
+    setFeedback(null);
+    try {
+      const res = await onSaveAndPush(rows);
+      if (res.error) {
+        setFeedback({ kind: 'err', text: res.error });
+      } else if (res.succeeded > 0) {
+        setFeedback({
+          kind: 'ok',
+          text: `已推送至 ${res.succeeded} 台在线 VPS${res.failed > 0 ? `（${res.failed} 台未下发）` : ''}，30 秒内刷新延迟条`,
+        });
+      } else {
+        setFeedback({ kind: 'ok', text: '已保存默认探针配置（暂无已存密钥的在线 VPS 可推送）' });
+      }
+    } finally {
+      setPushing(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: 492 }}>
+        <div className="modal-title" style={{ marginBottom: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <span className="settings-nav-icon blue">
+              <SlidersHorizontal size={14} />
+            </span>
+            <span>三网 TCPing 延迟探针设置 (CT / CU / CM)</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={() => !pushing && onClose()}
+            disabled={pushing}
+            title="关闭"
+            aria-label="关闭"
+          >
+            <X size={14} />
+          </button>
+        </div>
+        <div className="settings-pane-sub" style={{ marginBottom: 14 }}>
+          各海外 VPS 每 30 秒对下方 3 个目标做一次极轻量 TCP 握手测速（几乎零流量），实时绘制大盘延迟与丢包条。
+        </div>
+
+        <div className="settings-group-card" style={{ marginBottom: 10 }}>
+          {rows.map((r, idx) => (
+            <div key={idx} style={{ display: 'flex', gap: 8, marginBottom: idx < rows.length - 1 ? 10 : 0 }}>
+              <input
+                style={{ width: 64, fontFamily: 'ui-monospace, monospace', fontWeight: 600 }}
+                value={r.key}
+                disabled={pushing}
+                onChange={(e) => updateRow(idx, 'key', e.target.value)}
+                placeholder="CT"
+              />
+              <input
+                style={{ width: 76 }}
+                value={r.label}
+                disabled={pushing}
+                onChange={(e) => updateRow(idx, 'label', e.target.value)}
+                placeholder="电信"
+              />
+              <input
+                style={{ flex: 1, fontFamily: 'ui-monospace, monospace' }}
+                value={r.target}
+                disabled={pushing}
+                onChange={(e) => updateRow(idx, 'target', e.target.value)}
+                placeholder="202.96.209.133:53"
+              />
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={pushing}
+            onClick={() => {
+              setRows(DEFAULT_PROBE_TARGETS);
+              setFeedback(null);
+            }}
+          >
+            恢复国内三网默认目标
+          </button>
+        </div>
+
+        {feedback && (
+          <div className={`modal-feedback ${feedback.kind}`} style={{ marginTop: 0, marginBottom: 10 }}>
+            {feedback.text}
+          </div>
+        )}
+
+        <div className="modal-footer">
+          <button type="button" className="btn" disabled={pushing} onClick={onClose}>
+            关闭
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ width: 146, justifyContent: 'center' }}
+            disabled={pushing}
+            onClick={() => void handleApply()}
+          >
+            {pushing ? (
+              <>
+                <RefreshCw size={12} className="spin" />
+                正在推送...
+              </>
+            ) : (
+              <>
+                <Check size={12} />
+                保存并推送全部 VPS
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
