@@ -117,26 +117,27 @@ sudo journalctl -u timcontrol-agent -n 50 --no-pager   # 查看实时运行日�
 
 ---
 
-### 4. 海外 Ubuntu 中转 VPS 与无头虚拟桌面（外出跨网穿透，可选）
+### 4. 海外 Ubuntu 中转 VPS 一键部署（一行命令，外出跨网穿透 + 服务器监控）
 
-#### 部署中转服务（Relay）
-```bash
-curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/timcontrol-linux.sh && \
-sudo bash /tmp/timcontrol-linux.sh install-relay --port 17880
-```
-安装完成后记录终端输出的 `Relay URL` 和 `Relay Secret`，分别填入 Mac「偏好设置 → 中转 VPS」及各台被控机配置即可。
+#### 方式 A：新装中转 VPS（中转 + 零冗余无桌面被控端 + 自动密钥 + 自动防火墙 + 自动 HTTPS/WSS）
 
-#### 为纯命令行无桌面 VPS/VM 安装被控端 + 1080p 虚拟桌面
 ```bash
-curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/timcontrol-linux.sh && \
-sudo bash /tmp/timcontrol-linux.sh install-agent \
-  --relay "ws://你的VPS_IP:17880" \
-  --relay-secret "你的RelaySecret" \
-  --access-secret "你的访问密钥" \
-  --name "Overseas-VPS" \
-  --group "Overseas VPS" \
-  --with-desktop
+# 有域名（推荐：443 空闲自动签 Let's Encrypt 证书；443 被占用自动用现成证书跑 17881，零影响现有 Nginx/面板）
+curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps --domain 你的域名
+
+# 无域名（纯 IP 直连，免改任何参数直接复制运行）
+curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-vps
 ```
+
+脚本会自动完成全部操作：
+- 下载安装 `timcontrol-relay` + `timcontrol-agent`（自动识别 `amd64` / `arm64`），1C1G 零冗余模式不装桌面组件；
+- 自动随机生成 **中转密钥（Relay Secret）** 和 **本机访问密钥（Access Secret）**，并将本机被控端挂载到本地回环中转；
+- 若提供 `--domain`，自动检测 443 占用与现有证书（`acme.sh` / Let's Encrypt / 宝塔 / Nginx），443 空闲时内置自动签发证书，443 被占时自动避让至 `17881` 启用原生 WSS；
+- 自动放行 UFW / iptables（适配甲骨文云 OCI）端口，并在末尾输出客户端配置信息及「其他 VPS 接入本中转」的一键命令。
+
+#### 方式 B：新 VPS 仅作为被控机接入已有中转
+- 直接在 Mac 客户端打开 **「偏好设置 → 中转 VPS」**，点击 **「复制新机接入命令」**，在目标 VPS 终端粘贴运行即可（自动带齐全部已启用中转地址与密钥）。
+- 如确实需要在无显示器 Linux VPS/VM 上启用 1080p 虚拟桌面，只需在安装命令末尾加 `--with-desktop`，或事后执行 `sudo timcontrol-ctl install-desktop`。
 
 ---
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+!/usr/bin/env bash
 set -euo pipefail
 
 # WANG Control Ubuntu / Linux 一键安装与全生命周期管理工具
@@ -951,12 +951,19 @@ do_install_vps() {
     echo "  中转地址 (直连)  : ws://${pub_ip}:${RELAY_PORT}  （放行 TCP ${RELAY_PORT} 立即可用）"
   fi
   echo "----------------------------------------------------------------"
-  echo "  本 VPS 设备名    : ${final_name}（无桌面，Mac 连上自动进「终端」）"
+  echo "  本 VPS 设备名    : ${final_name}（无桌面，Mac 连上自动进「概览监控 / Root 终端 / 文件」）"
   echo "  本 VPS 访问密钥  : ${final_secret}"
   echo "----------------------------------------------------------------"
+  local join_relay_url="${preferred_url}"
+  if [[ -n "$DOMAIN" && "$auto_tls_enabled" != "1" ]]; then
+    join_relay_url="ws://${DOMAIN}:${RELAY_PORT}"
+  fi
+  echo "  其他海外 VPS 接入本中转（一行命令，直接复制运行）："
+  echo "    curl -fsSL https://github.com/${REPO}/releases/latest/download/timcontrol-linux.sh | sudo bash -s -- install-agent --relay \"${join_relay_url}\" --relay-secret \"${RELAY_SECRET}\" --group \"Overseas VPS\" --no-lan"
+  echo "----------------------------------------------------------------"
   echo "  下一步："
-  echo "    1. 回到 Mac 端「偏好设置 → 中转 VPS」点「保存配置」，绿灯亮起后侧边栏自动出现「${final_name}」。"
-  echo "    2. 点击「${final_name}」，填入上方「本 VPS 访问密钥」即可直达 Root 终端！"
+  echo "    1. 回到 Mac 端「偏好设置 → 中转 VPS」填写上方中转地址与密钥并保存，侧边栏自动出现「${final_name}」。"
+  echo "    2. 点击「${final_name}」，填入上方「本 VPS 访问密钥」即可查看实时监控、Root 终端与全盘文件！"
   echo "    3. 在「偏好设置 → 中转 VPS」点「一键同步」，家里其他在线主机也会立即挂载此中转！"
   echo "================================================================"
 }
