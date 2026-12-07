@@ -124,6 +124,9 @@ function getOrderedMountedRelays(
 const RELAY_VPS_GROUP_KEY = '__relay_vps__';
 const COLLAPSED_GROUPS_KEY = 'wangcontrol_collapsed_groups_v1';
 const LEGACY_COLLAPSED_GROUPS_KEY = 'timcontrol_collapsed_groups_v1';
+const DEVICE_ORDER_KEY = 'wangcontrol_device_order_v1';
+const GROUP_ORDER_KEY = 'wangcontrol_group_order_v1';
+const DRAG_THRESHOLD_PX = 5;
 
 function loadCollapsedGroups(): Record<string, boolean> {
   try {
@@ -144,6 +147,114 @@ function loadCollapsedGroups(): Record<string, boolean> {
   }
   return {};
 }
+
+function loadDeviceOrder(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(DEVICE_ORDER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const out: Record<string, string[]> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (Array.isArray(v)) {
+            out[k] = v.filter((id): id is string => typeof id === 'string' && id.length > 0);
+          }
+        }
+        return out;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function loadGroupOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(GROUP_ORDER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((g): g is string => typeof g === 'string' && g.length > 0);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+type ActiveSidebarDrag =
+  | {
+      kind: 'device';
+      groupName: string;
+      deviceId: string;
+      label: string;
+      os: string;
+      online: boolean;
+      routePillLabel: string;
+      routePillToneClass: string;
+      fromIndex: number;
+      insertIndex: number | null;
+      lineTop: number | null;
+      ghostWidth: number;
+      ghostHeight: number;
+      startLeft: number;
+      startX: number;
+      offsetY: number;
+      clientX: number;
+      clientY: number;
+    }
+  | {
+      kind: 'group';
+      groupName: string;
+      label: string;
+      tone: 'lan' | 'relay' | 'vps' | 'vm' | 'custom';
+      countLabel: string;
+      fromIndex: number;
+      insertIndex: number | null;
+      lineTop: number | null;
+      ghostWidth: number;
+      ghostHeight: number;
+      startLeft: number;
+      startX: number;
+      offsetY: number;
+      clientX: number;
+      clientY: number;
+    };
+
+type PendingSidebarDrag =
+  | {
+      kind: 'device';
+      groupName: string;
+      deviceId: string;
+      label: string;
+      os: string;
+      online: boolean;
+      routePillLabel: string;
+      routePillToneClass: string;
+      fromIndex: number;
+      startX: number;
+      startY: number;
+      startLeft: number;
+      offsetY: number;
+      ghostWidth: number;
+      ghostHeight: number;
+    }
+  | {
+      kind: 'group';
+      groupName: string;
+      label: string;
+      tone: 'lan' | 'relay' | 'vps' | 'vm' | 'custom';
+      countLabel: string;
+      fromIndex: number;
+      startX: number;
+      startY: number;
+      startLeft: number;
+      offsetY: number;
+      ghostWidth: number;
+      ghostHeight: number;
+    };
 
 function getGroupDisplayMeta(rawName: string): {
   label: string;
@@ -216,7 +327,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; flipped: boolean } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(loadCollapsedGroups);
+  const [deviceOrder, setDeviceOrder] = useState<Record<string, string[]>>(loadDeviceOrder);
+  const [groupOrder, setGroupOrder] = useState<string[]>(loadGroupOrder);
+  const [activeDrag, setActiveDrag] = useState<ActiveSidebarDrag | null>(null);
+  const activeDragRef = useRef<ActiveSidebarDrag | null>(null);
+  const pendingDragRef = useRef<PendingSidebarDrag | null>(null);
+  const suppressClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const groupedRef = useRef<Array<[string, DeviceInfo[]]>>([]);
+
   const toggleGroupCollapsed = (groupName: string) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     setCollapsedGroups((prev) => {
       const next = { ...prev, [groupName]: !prev[groupName] };
       try {
@@ -245,6 +372,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     return () => {
       if (confirmAllTimerRef.current) window.clearTimeout(confirmAllTimerRef.current);
+      if (suppressClickTimerRef.current) window.clearTimeout(suppressClickTimerRef.current);
+      if (autoScrollRafRef.current !== null) window.cancelAnimationFrame(autoScrollRafRef.current);
+      if (dragCleanupRef.current) dragCleanupRef.current();
+      document.body.classList.remove('sidebar-reordering');
     };
   }, []);
 
@@ -313,13 +444,317 @@ export const Sidebar: React.FC<SidebarProps> = ({
       arr.push(d);
       map.set(g, arr);
     }
-    return Array.from(map.entries()).sort(([a], [b]) => {
-      const ma = getGroupDisplayMeta(a);
-      const mb = getGroupDisplayMeta(b);
-      if (ma.order !== mb.order) return ma.order - mb.order;
-      return a.localeCompare(b);
-    });
-  }, [devices]);
+    const groupIdx = new Map<string, number>();
+    groupOrder.forEach((key, idx) => groupIdx.set(key, idx));
+
+    return Array.from(map.entries())
+      .sort(([a], [b]) => {
+        const ia = groupIdx.get(a);
+        const ib = groupIdx.get(b);
+        if (ia !== undefined && ib !== undefined) return ia - ib;
+        if (ia !== undefined) return -1;
+        if (ib !== undefined) return 1;
+        const ma = getGroupDisplayMeta(a);
+        const mb = getGroupDisplayMeta(b);
+        if (ma.order !== mb.order) return ma.order - mb.order;
+        return a.localeCompare(b);
+      })
+      .map(([g, items]) => {
+        const savedIds = deviceOrder[g];
+        if (!savedIds || savedIds.length === 0 || items.length < 2) {
+          return [g, items] as [string, DeviceInfo[]];
+        }
+        const idxMap = new Map<string, number>();
+        savedIds.forEach((id, idx) => idxMap.set(id, idx));
+        const ordered = [...items].sort((a, b) => {
+          const ia = idxMap.get(a.id);
+          const ib = idxMap.get(b.id);
+          if (ia !== undefined && ib !== undefined) return ia - ib;
+          if (ia !== undefined) return -1;
+          if (ib !== undefined) return 1;
+          return 0;
+        });
+        return [g, ordered] as [string, DeviceInfo[]];
+      });
+  }, [devices, groupOrder, deviceOrder]);
+  groupedRef.current = grouped;
+
+  const computeDropTarget = (
+    drag: ActiveSidebarDrag,
+    clientY: number
+  ): { insertIndex: number | null; lineTop: number | null } => {
+    const listEl = listRef.current;
+    if (!listEl) return { insertIndex: null, lineTop: null };
+    const listRect = listEl.getBoundingClientRect();
+
+    if (drag.kind === 'device') {
+      const els = Array.from(listEl.querySelectorAll<HTMLElement>('[data-drag-device-id]')).filter(
+        (el) => el.dataset.dragGroup === drag.groupName
+      );
+      if (els.length < 2) return { insertIndex: null, lineTop: null };
+      let insertIndex = els.length;
+      for (let i = 0; i < els.length; i++) {
+        const r = els[i].getBoundingClientRect();
+        if (clientY < r.top + r.height / 2) {
+          insertIndex = i;
+          break;
+        }
+      }
+      if (insertIndex === drag.fromIndex || insertIndex === drag.fromIndex + 1) {
+        return { insertIndex: null, lineTop: null };
+      }
+      let viewportY: number;
+      if (insertIndex === 0) {
+        viewportY = els[0].getBoundingClientRect().top - 2;
+      } else if (insertIndex >= els.length) {
+        viewportY = els[els.length - 1].getBoundingClientRect().bottom + 2;
+      } else {
+        viewportY =
+          (els[insertIndex - 1].getBoundingClientRect().bottom +
+            els[insertIndex].getBoundingClientRect().top) /
+          2;
+      }
+      return {
+        insertIndex,
+        lineTop: Math.round(viewportY - listRect.top + listEl.scrollTop - 1),
+      };
+    }
+
+    const els = Array.from(listEl.querySelectorAll<HTMLElement>('[data-drag-group-section]'));
+    if (els.length < 2) return { insertIndex: null, lineTop: null };
+    let insertIndex = els.length;
+    for (let i = 0; i < els.length; i++) {
+      const r = els[i].getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) {
+        insertIndex = i;
+        break;
+      }
+    }
+    if (insertIndex === drag.fromIndex || insertIndex === drag.fromIndex + 1) {
+      return { insertIndex: null, lineTop: null };
+    }
+    let viewportY: number;
+    if (insertIndex === 0) {
+      viewportY = els[0].getBoundingClientRect().top - 3;
+    } else if (insertIndex >= els.length) {
+      viewportY = els[els.length - 1].getBoundingClientRect().bottom + 4;
+    } else {
+      viewportY = els[insertIndex].getBoundingClientRect().top;
+    }
+    return {
+      insertIndex,
+      lineTop: Math.round(viewportY - listRect.top + listEl.scrollTop - 1),
+    };
+  };
+
+  const beginDragCandidate = (pending: PendingSidebarDrag) => {
+    if (dragCleanupRef.current) {
+      dragCleanupRef.current();
+    }
+    pendingDragRef.current = pending;
+    lastPointerRef.current = { x: pending.startX, y: pending.startY };
+
+    const stopAutoScroll = () => {
+      if (autoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
+    };
+
+    const runAutoScrollTick = () => {
+      const cur = activeDragRef.current;
+      const listEl = listRef.current;
+      if (!cur || !listEl) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const rect = listEl.getBoundingClientRect();
+      const edge = 30;
+      const py = lastPointerRef.current.y;
+      let delta = 0;
+      if (py < rect.top + edge) {
+        delta = -Math.ceil(((rect.top + edge - py) / edge) * 7);
+      } else if (py > rect.bottom - edge) {
+        delta = Math.ceil(((py - (rect.bottom - edge)) / edge) * 7);
+      }
+      if (delta !== 0) {
+        const before = listEl.scrollTop;
+        listEl.scrollTop += delta;
+        if (listEl.scrollTop !== before) {
+          const target = computeDropTarget(cur, py);
+          const next: ActiveSidebarDrag = {
+            ...cur,
+            insertIndex: target.insertIndex,
+            lineTop: target.lineTop,
+          };
+          activeDragRef.current = next;
+          setActiveDrag(next);
+        }
+        autoScrollRafRef.current = window.requestAnimationFrame(runAutoScrollTick);
+      } else {
+        autoScrollRafRef.current = null;
+      }
+    };
+
+    const scheduleAutoScroll = () => {
+      if (autoScrollRafRef.current === null) {
+        autoScrollRafRef.current = window.requestAnimationFrame(runAutoScrollTick);
+      }
+    };
+
+    const finishDrag = (commit: boolean) => {
+      const active = activeDragRef.current;
+      cleanup();
+      if (active) {
+        suppressClickRef.current = true;
+        if (suppressClickTimerRef.current) window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = window.setTimeout(() => {
+          suppressClickRef.current = false;
+          suppressClickTimerRef.current = null;
+        }, 160);
+
+        if (commit && active.insertIndex !== null) {
+          if (active.kind === 'device') {
+            const entry = groupedRef.current.find(([g]) => g === active.groupName);
+            if (entry) {
+              const ids = entry[1].map((d) => d.id);
+              const from = ids.indexOf(active.deviceId);
+              if (from !== -1) {
+                const to = active.insertIndex > from ? active.insertIndex - 1 : active.insertIndex;
+                if (to !== from) {
+                  ids.splice(from, 1);
+                  ids.splice(Math.max(0, Math.min(to, ids.length)), 0, active.deviceId);
+                  setDeviceOrder((prev) => {
+                    const next = { ...prev, [active.groupName]: ids };
+                    try {
+                      localStorage.setItem(DEVICE_ORDER_KEY, JSON.stringify(next));
+                    } catch {
+                      // ignore
+                    }
+                    return next;
+                  });
+                }
+              }
+            }
+          } else {
+            const keys = groupedRef.current.map(([g]) => g);
+            const from = keys.indexOf(active.groupName);
+            if (from !== -1) {
+              const to = active.insertIndex > from ? active.insertIndex - 1 : active.insertIndex;
+              if (to !== from) {
+                keys.splice(from, 1);
+                keys.splice(Math.max(0, Math.min(to, keys.length)), 0, active.groupName);
+                setGroupOrder(keys);
+                try {
+                  localStorage.setItem(GROUP_ORDER_KEY, JSON.stringify(keys));
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      let cur = activeDragRef.current;
+      if (!cur) {
+        const p = pendingDragRef.current;
+        if (!p) return;
+        if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) < DRAG_THRESHOLD_PX) {
+          return;
+        }
+        setMenuState(null);
+        document.body.classList.add('sidebar-reordering');
+        if (p.kind === 'device') {
+          cur = {
+            kind: 'device',
+            groupName: p.groupName,
+            deviceId: p.deviceId,
+            label: p.label,
+            os: p.os,
+            online: p.online,
+            routePillLabel: p.routePillLabel,
+            routePillToneClass: p.routePillToneClass,
+            fromIndex: p.fromIndex,
+            insertIndex: null,
+            lineTop: null,
+            ghostWidth: p.ghostWidth,
+            ghostHeight: p.ghostHeight,
+            startLeft: p.startLeft,
+            startX: p.startX,
+            offsetY: p.offsetY,
+            clientX: e.clientX,
+            clientY: e.clientY,
+          };
+        } else {
+          cur = {
+            kind: 'group',
+            groupName: p.groupName,
+            label: p.label,
+            tone: p.tone,
+            countLabel: p.countLabel,
+            fromIndex: p.fromIndex,
+            insertIndex: null,
+            lineTop: null,
+            ghostWidth: p.ghostWidth,
+            ghostHeight: p.ghostHeight,
+            startLeft: p.startLeft,
+            startX: p.startX,
+            offsetY: p.offsetY,
+            clientX: e.clientX,
+            clientY: e.clientY,
+          };
+        }
+      }
+      const target = computeDropTarget(cur, e.clientY);
+      const next: ActiveSidebarDrag = {
+        ...cur,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        insertIndex: target.insertIndex,
+        lineTop: target.lineTop,
+      };
+      activeDragRef.current = next;
+      setActiveDrag(next);
+      scheduleAutoScroll();
+    };
+
+    const onPointerUp = () => finishDrag(true);
+    const onPointerCancel = () => finishDrag(false);
+    const onBlur = () => finishDrag(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        finishDrag(false);
+      }
+    };
+
+    const cleanup = () => {
+      stopAutoScroll();
+      pendingDragRef.current = null;
+      activeDragRef.current = null;
+      setActiveDrag(null);
+      document.body.classList.remove('sidebar-reordering');
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKeyDown);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKeyDown);
+  };
 
   const renderOsIcon = (os: string) => {
     if (os === 'windows') return <Monitor size={14} color="#60a5fa" style={{ flexShrink: 0 }} />;
@@ -419,25 +854,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         )}
-        {grouped.map(([groupName, items]) => {
+        {grouped.map(([groupName, items], groupIndex) => {
             const gm = getGroupDisplayMeta(groupName);
             const isRelayGroup = groupName === RELAY_VPS_GROUP_KEY;
             const isGroupCollapsed = Boolean(collapsedGroups[groupName]);
+            const isGroupDragging =
+              activeDrag?.kind === 'group' && activeDrag.groupName === groupName;
             const relayPillTone =
               relayTotalCount === 0 ? 'empty' : relayConnected ? 'online' : 'warn';
+            const groupCountLabel = isRelayGroup
+              ? relayTotalCount > 0
+                ? `${relayOnlineCount}/${relayTotalCount}`
+                : '未配置'
+              : String(items.length);
             return (
-            <div key={groupName} className={`device-group group-tone-${gm.tone}`}>
-              <div className={`group-header-row ${isGroupCollapsed ? 'collapsed' : ''}`}>
+            <div
+              key={groupName}
+              data-drag-group-section={groupName}
+              className={`device-group group-tone-${gm.tone} ${isGroupDragging ? 'is-dragging-group' : ''}`}
+            >
+              <div
+                className={`group-header-row ${isGroupCollapsed ? 'collapsed' : ''}`}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 || grouped.length < 2) return;
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest?.('.group-config-btn, .group-chevron-btn')) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  beginDragCandidate({
+                    kind: 'group',
+                    groupName,
+                    label: gm.label,
+                    tone: gm.tone,
+                    countLabel: groupCountLabel,
+                    fromIndex: groupIndex,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    startLeft: rect.left,
+                    offsetY: e.clientY - rect.top,
+                    ghostWidth: rect.width,
+                    ghostHeight: rect.height,
+                  });
+                }}
+              >
                 <button
                   type="button"
                   className="group-header-main"
                   onClick={() => toggleGroupCollapsed(groupName)}
                   title={
                     isRelayGroup
-                      ? `${relayStatusTooltip || relayStatusText} · 点击${isGroupCollapsed ? '展开' : '收起'}中转主机`
-                      : isGroupCollapsed
-                      ? `展开「${gm.label}」`
-                      : `收起「${gm.label}」`
+                      ? `${relayStatusTooltip || relayStatusText} · 点击${isGroupCollapsed ? '展开' : '收起'}中转主机${grouped.length >= 2 ? ' · 拖拽可调整分组顺序' : ''}`
+                      : `${isGroupCollapsed ? `展开「${gm.label}」` : `收起「${gm.label}」`}${grouped.length >= 2 ? ' · 拖拽可调整分组顺序' : ''}`
                   }
                 >
                   <span className={`group-icon ${gm.tone}`}>
@@ -514,7 +980,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
               {!isGroupCollapsed &&
-                items.map((dev) => {
+                items.map((dev, devIndex) => {
                   const hasDeviceKey = Boolean(savedSecretIds[dev.id] || dev.access_secret);
                   const isConnected = connectedDeviceIds.includes(dev.id);
                   const isActive = Boolean(activeDeviceId && activeDeviceId === dev.id);
@@ -607,12 +1073,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     .filter(Boolean)
                     .join(' · ');
 
+                  const isRowDragging =
+                    activeDrag?.kind === 'device' &&
+                    activeDrag.deviceId === dev.id &&
+                    activeDrag.groupName === groupName;
+
                   return (
                     <div
                       key={dev.id}
-                      className={`device-row ${isConnected ? 'connected' : ''} ${isActive ? 'is-active' : ''}`}
-                      title={`${hoverDetails}（右键更多操作）`}
-                      onClick={() => onConnect(dev, 'auto')}
+                      data-drag-device-id={dev.id}
+                      data-drag-group={groupName}
+                      className={`device-row ${isConnected ? 'connected' : ''} ${isActive ? 'is-active' : ''} ${isRowDragging ? 'is-dragging' : ''}`}
+                      title={`${hoverDetails}（${items.length >= 2 ? '可拖拽排序 · ' : ''}右键更多操作）`}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || items.length < 2) return;
+                        const target = e.target as HTMLElement | null;
+                        if (target?.closest?.('button, [data-route-menu-trigger], [data-card-menu-trigger]')) {
+                          return;
+                        }
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        beginDragCandidate({
+                          kind: 'device',
+                          groupName,
+                          deviceId: dev.id,
+                          label: dev.name,
+                          os: dev.os,
+                          online: Boolean(dev.online),
+                          routePillLabel,
+                          routePillToneClass,
+                          fromIndex: devIndex,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          startLeft: rect.left,
+                          offsetY: e.clientY - rect.top,
+                          ghostWidth: rect.width,
+                          ghostHeight: rect.height,
+                        });
+                      }}
+                      onClick={() => {
+                        if (suppressClickRef.current) {
+                          suppressClickRef.current = false;
+                          return;
+                        }
+                        onConnect(dev, 'auto');
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -728,6 +1232,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             );
           })}
+        {activeDrag && activeDrag.lineTop !== null && (
+          <div
+            className="sidebar-drop-line"
+            style={{ top: activeDrag.lineTop }}
+            aria-hidden="true"
+          />
+        )}
       </div>
 
       {connectedDeviceIds.length >= 2 && onDisconnectAll && (
@@ -1071,6 +1582,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
             document.body
           );
         })()}
+      {activeDrag &&
+        createPortal(
+          <div
+            className={`sidebar-drag-ghost ${activeDrag.kind === 'group' ? 'group' : 'device'}`}
+            style={{
+              width: activeDrag.ghostWidth,
+              height: activeDrag.ghostHeight,
+              transform: `translate3d(${Math.round(
+                activeDrag.startLeft + Math.max(-10, Math.min(10, (activeDrag.clientX - activeDrag.startX) * 0.25))
+              )}px, ${Math.round(activeDrag.clientY - activeDrag.offsetY)}px, 0)`,
+            }}
+            aria-hidden="true"
+          >
+            {activeDrag.kind === 'device' ? (
+              <>
+                <div className="device-row-main">
+                  <span
+                    className={`dot ${activeDrag.online ? 'online' : 'offline'}`}
+                    style={{ flexShrink: 0 }}
+                  />
+                  {renderOsIcon(activeDrag.os)}
+                  <span className="device-row-name">{activeDrag.label}</span>
+                </div>
+                {activeDrag.routePillLabel && (
+                  <span className={`badge ${activeDrag.routePillToneClass} device-route-pill`}>
+                    <span className="device-relay-badge-name">{activeDrag.routePillLabel}</span>
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className={`group-icon ${activeDrag.tone}`}>
+                  {activeDrag.tone === 'lan' ? (
+                    <Home size={11} />
+                  ) : activeDrag.tone === 'relay' ? (
+                    <Globe size={11} />
+                  ) : activeDrag.tone === 'vps' ? (
+                    <Cloud size={11} />
+                  ) : activeDrag.tone === 'vm' ? (
+                    <Server size={11} />
+                  ) : (
+                    <Layers size={11} />
+                  )}
+                </span>
+                <span className="group-label">{activeDrag.label}</span>
+                <span className="sidebar-drag-ghost-count">{activeDrag.countLabel}</span>
+              </>
+            )}
+          </div>,
+          document.body
+        )}
     </aside>
   );
 };
