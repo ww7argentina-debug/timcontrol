@@ -232,11 +232,21 @@ function daysUntilExpiry(isoDate?: string): number | null {
   return diff;
 }
 
-function probeBarTone(ms: number): 'empty' | 'ok' | 'warn' | 'crit' {
+function probeBarTone(ms: number): 'empty' | 'fast' | 'good' | 'fair' | 'warn' | 'crit' {
   if (ms === -2) return 'empty';
   if (ms < 0 || ms >= 240) return 'crit';
-  if (ms >= 150) return 'warn';
-  return 'ok';
+  if (ms >= 160) return 'warn';
+  if (ms >= 110) return 'fair';
+  if (ms >= 60) return 'good';
+  return 'fast';
+}
+
+function probeBarHeightPx(ms: number): number {
+  if (ms === -2) return 2;
+  if (ms < 0) return 11;
+  const clamped = Math.max(15, Math.min(240, ms));
+  const ratio = (clamped - 15) / (240 - 15);
+  return Math.round((3 + ratio * 8) * 10) / 10;
 }
 
 function classifyGroup(dev: DeviceInfo): 'lan' | 'relay' | 'vps' {
@@ -1457,6 +1467,16 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                                     <span
                                       key={bIdx}
                                       className={`fleet-pbar ${probeBarTone(ms)}`}
+                                      style={{ height: `${probeBarHeightPx(ms)}px` }}
+                                      title={
+                                        ms === -2
+                                          ? `${line.key} ${line.label || ''} · 待采样`
+                                          : ms < 0
+                                          ? `${line.key} ${line.label || ''} · 超时`
+                                          : `${line.key} ${line.label || ''} · ${ms} ms（均值 ${
+                                              line.avg_ms >= 0 ? `${line.avg_ms}ms` : '超时'
+                                            } · 丢包 ${line.loss_pct}%）`
+                                      }
                                     />
                                   ))}
                                 </div>
@@ -1464,9 +1484,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                                   className={`fleet-probe-ms ${
                                     line.last_ms < 0 || line.loss_pct >= 20 || line.last_ms >= 240
                                       ? 'crit'
-                                      : line.last_ms >= 150
-                                      ? 'warn'
-                                      : ''
+                                      : probeBarTone(line.last_ms)
                                   }`}
                                 >
                                   {line.last_ms >= 0 ? `${line.last_ms} ms` : '超时'}
