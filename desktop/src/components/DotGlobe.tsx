@@ -171,8 +171,9 @@ export const DotGlobe: React.FC<DotGlobeProps> = ({
   const projectedPinsRef = useRef<Array<{ code: string; sx: number; sy: number; r: number }>>([]);
 
   // Default camera faces East/Southeast Asia (Taiwan/Singapore/Japan/China front & center!)
+  // Because x1 = sin(lon - yaw), facing longitude L requires yaw = +L.
   const rotRef = useRef({
-    yaw: (-112 * Math.PI) / 180,
+    yaw: (112 * Math.PI) / 180,
     pitch: (22 * Math.PI) / 180,
     targetYaw: null as number | null,
     targetPitch: null as number | null,
@@ -185,7 +186,7 @@ export const DotGlobe: React.FC<DotGlobeProps> = ({
 
   useEffect(() => {
     if (!focusTarget) return;
-    const tYaw = (-focusTarget.lon * Math.PI) / 180;
+    const tYaw = (focusTarget.lon * Math.PI) / 180;
     const tPitch = Math.max(-0.85, Math.min(0.85, (focusTarget.lat * Math.PI) / 180));
     rotRef.current.targetYaw = tYaw;
     rotRef.current.targetPitch = tPitch;
@@ -401,7 +402,7 @@ export const DotGlobe: React.FC<DotGlobeProps> = ({
         rotRef.current.lastX = e.clientX;
         rotRef.current.lastY = e.clientY;
         rotRef.current.movedDist += Math.hypot(dx, dy);
-        rotRef.current.yaw += dx * 0.0085;
+        rotRef.current.yaw -= dx * 0.0085;
         rotRef.current.pitch = Math.max(-1.05, Math.min(1.05, rotRef.current.pitch + dy * 0.0085));
       }}
       onMouseUp={(e) => {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -19,15 +20,65 @@ const (
 	probeTickInterval = 30 * time.Second
 )
 
-// DefaultCarrierProbeTargets provides standard mainland China CT / CU / CM TCPing targets.
-// Raw carrier backbone IPs are used so overseas VPSes measure real return-to-China routing
-// instead of hitting local CDN PoPs.
+// DefaultCarrierProbeTargets provides reliable mainland China CT / CU / CM TCPing targets
+// that accept overseas TCP handshakes without port-53 foreign-IP blocking.
 func DefaultCarrierProbeTargets() []protocol.ProbeTargetSpec {
 	return []protocol.ProbeTargetSpec{
-		{Key: "CT", Label: "电信", Target: "202.96.209.133:53"},
-		{Key: "CU", Label: "联通", Target: "210.21.4.130:53"},
-		{Key: "CM", Label: "移动", Target: "211.136.112.50:53"},
+		{Key: "CT", Label: "电信", Target: "sh.189.cn:443"},
+		{Key: "CU", Label: "联通", Target: "sh-cu-v4.ip.zstaticcdn.com:80"},
+		{Key: "CM", Label: "移动", Target: "sh-cm-v4.ip.zstaticcdn.com:80"},
 	}
+}
+
+type probeDNSCacheEntry struct {
+	ip        string
+	expiresAt time.Time
+}
+
+var (
+	probeDNSMu    sync.RWMutex
+	probeDNSCache = make(map[string]probeDNSCacheEntry)
+)
+
+func resolveProbeIPv4(host string) (string, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String(), nil
+		}
+		return host, nil
+	}
+	key := strings.ToLower(host)
+	now := time.Now()
+	probeDNSMu.RLock()
+	if ent, ok := probeDNSCache[key]; ok && now.Before(ent.expiresAt) && ent.ip != "" {
+		probeDNSMu.RUnlock()
+		return ent.ip, nil
+	}
+	probeDNSMu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil || len(ips) == 0 {
+		return "", err
+	}
+	resolved := ips[0].String()
+	probeDNSMu.Lock()
+	probeDNSCache[key] = probeDNSCacheEntry{
+		ip:        resolved,
+		expiresAt: time.Now().Add(10 * time.Minute),
+	}
+	probeDNSMu.Unlock()
+	return resolved, nil
+}
+
+func invalidateProbeDNS(host string) {
+	if net.ParseIP(host) != nil {
+		return
+	}
+	probeDNSMu.Lock()
+	delete(probeDNSCache, strings.ToLower(host))
+	probeDNSMu.Unlock()
 }
 
 type probeSeries struct {
@@ -50,14 +101,27 @@ func newProbeManager() *ProbeManager {
 	return pm
 }
 
+// defaultTCPing resolves IPv4 BEFORE starting the stopwatch and dials pure tcp4 so DNS lookup
+// and IPv6 fallback latency are NEVER mixed into the measured TCP handshake RTT.
 func defaultTCPing(target string, timeout time.Duration) (int, bool) {
-	start := time.Now()
-	conn, err := net.DialTimeout("tcp", target, timeout)
+	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		return -1, false
 	}
-	ms := int(time.Since(start).Milliseconds())
+	ip, err := resolveProbeIPv4(host)
+	if err != nil || ip == "" {
+		return -1, false
+	}
+	addr := net.JoinHostPort(ip, port)
+	start := time.Now()
+	conn, err := net.DialTimeout("tcp4", addr, timeout)
+	if err != nil {
+		invalidateProbeDNS(host)
+		return -1, false
+	}
+	elapsed := time.Since(start)
 	_ = conn.Close()
+	ms := int(math.Round(float64(elapsed.Microseconds()) / 1000.0))
 	if ms < 1 {
 		ms = 1
 	}
@@ -117,7 +181,7 @@ func (p *ProbeManager) SetTargets(specs []protocol.ProbeTargetSpec) {
 	enabled := p.enabled
 	p.mu.Unlock()
 	if enabled {
-		go p.ProbeOnce()
+		p.ProbeOnce()
 	}
 }
 
@@ -209,7 +273,16 @@ func (p *ProbeManager) Start(ctx context.Context, customTargets []protocol.Probe
 	p.mu.Lock()
 	p.enabled = true
 	if len(customTargets) > 0 {
-		p.setTargetsLocked(customTargets)
+		hasLegacyBlocked := false
+		for _, t := range customTargets {
+			if t.Target == "202.96.209.133:53" || t.Target == "211.136.112.50:53" {
+				hasLegacyBlocked = true
+				break
+			}
+		}
+		if !hasLegacyBlocked {
+			p.setTargetsLocked(customTargets)
+		}
 	}
 	p.mu.Unlock()
 

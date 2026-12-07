@@ -23,9 +23,17 @@ var (
 	latestTelemetry *protocol.DeviceTelemetry
 )
 
-// SetProbeTargets updates the active TCPing targets (e.g. CT / CU / CM) at runtime.
+// SetProbeTargets updates the active TCPing targets (e.g. CT / CU / CM) at runtime, runs one
+// immediate probe pass, and updates the cached telemetry snapshot so heartbeats broadcast right away.
 func SetProbeTargets(targets []protocol.ProbeTargetSpec) {
 	sharedProbeManager.SetTargets(targets)
+	telemetryMu.Lock()
+	if latestTelemetry != nil {
+		cp := *latestTelemetry
+		cp.Probes = sharedProbeManager.Snapshot()
+		latestTelemetry = &cp
+	}
+	telemetryMu.Unlock()
 }
 
 // StartTelemetryLoop begins lightweight background sampling (every 4s) so Agent.deviceInfo()

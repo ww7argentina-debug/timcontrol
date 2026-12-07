@@ -1,6 +1,7 @@
 package sysinfo
 
 import (
+	"net"
 	"testing"
 	"time"
 
@@ -47,6 +48,28 @@ func TestProbeManagerRingAndStats(t *testing.T) {
 	}
 	if snap[2].Key != "CM" || snap[2].AvgMS != 85 || len(snap[2].History) != probeRingMax {
 		t.Fatalf("unexpected CM probe stats: %+v", snap[2])
+	}
+}
+
+func TestDefaultTCPingPureIPv4Localhost(t *testing.T) {
+	// Verify defaultTCPing measures pure tcp4 handshake accurately on a local listener
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	ms, ok := defaultTCPing(ln.Addr().String(), time.Second)
+	if !ok || ms < 1 || ms > 200 {
+		t.Fatalf("expected fast local tcp4 ping, got ms=%d ok=%v", ms, ok)
 	}
 }
 

@@ -55,11 +55,37 @@ const FLEET_THEME_KEY = 'timcontrol_fleet_theme_v1';
 const NODE_META_KEY = 'timcontrol_node_meta_v1';
 const PROBE_TARGETS_KEY = 'timcontrol_probe_targets_v1';
 
-const DEFAULT_PROBE_TARGETS: ProbeTargetSpec[] = [
-  { key: 'CT', label: '电信', target: '202.96.209.133:53' },
-  { key: 'CU', label: '联通', target: '210.21.4.130:53' },
-  { key: 'CM', label: '移动', target: '211.136.112.50:53' },
+const PROBE_PRESETS: Array<{ id: string; name: string; targets: ProbeTargetSpec[] }> = [
+  {
+    id: 'sh',
+    name: '上海三网',
+    targets: [
+      { key: 'CT', label: '电信', target: 'sh.189.cn:443' },
+      { key: 'CU', label: '联通', target: 'sh-cu-v4.ip.zstaticcdn.com:80' },
+      { key: 'CM', label: '移动', target: 'sh-cm-v4.ip.zstaticcdn.com:80' },
+    ],
+  },
+  {
+    id: 'gd',
+    name: '广州三网',
+    targets: [
+      { key: 'CT', label: '电信', target: 'gd-ct-v4.ip.zstaticcdn.com:80' },
+      { key: 'CU', label: '联通', target: 'gd-cu-v4.ip.zstaticcdn.com:80' },
+      { key: 'CM', label: '移动', target: 'gd-cm-v4.ip.zstaticcdn.com:80' },
+    ],
+  },
+  {
+    id: 'bj',
+    name: '北京三网',
+    targets: [
+      { key: 'CT', label: '电信', target: 'bj-ct-v4.ip.zstaticcdn.com:80' },
+      { key: 'CU', label: '联通', target: 'bj-cu-v4.ip.zstaticcdn.com:80' },
+      { key: 'CM', label: '移动', target: 'bj-cm-v4.ip.zstaticcdn.com:80' },
+    ],
+  },
 ];
+
+const DEFAULT_PROBE_TARGETS: ProbeTargetSpec[] = PROBE_PRESETS[0].targets;
 
 type GroupFilter = 'all' | 'lan' | 'relay' | 'vps';
 type SortMode = 'default' | 'cpu' | 'mem' | 'speed' | 'traffic' | 'expiry';
@@ -88,8 +114,14 @@ function loadSavedProbeTargets(): ProbeTargetSpec[] {
   try {
     const raw = localStorage.getItem(PROBE_TARGETS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      const parsed = JSON.parse(raw) as ProbeTargetSpec[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        // Auto-migrate legacy v0.6.43 port-53 DNS targets that blocked overseas IPs
+        const hasLegacyBlocked = parsed.some(
+          (p) => p.target === '202.96.209.133:53' || p.target === '211.136.112.50:53'
+        );
+        if (!hasLegacyBlocked) return parsed;
+      }
     }
   } catch {
     // ignore
@@ -129,8 +161,8 @@ function daysUntilExpiry(isoDate?: string): number | null {
 
 function probeBarTone(ms: number): 'empty' | 'ok' | 'warn' | 'crit' {
   if (ms === -2) return 'empty';
-  if (ms < 0 || ms >= 180) return 'crit';
-  if (ms >= 85) return 'warn';
+  if (ms < 0 || ms >= 240) return 'crit';
+  if (ms >= 150) return 'warn';
   return 'ok';
 }
 
@@ -955,7 +987,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                                 </div>
                                 <span
                                   className={`fleet-probe-ms ${
-                                    line.last_ms < 0 || line.loss_pct >= 20
+                                    line.last_ms < 0 || line.loss_pct >= 20 || line.last_ms >= 240
                                       ? 'crit'
                                       : line.last_ms >= 150
                                       ? 'warn'
@@ -1330,18 +1362,22 @@ const ProbeTargetsModal: React.FC<{
           ))}
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={pushing}
-            onClick={() => {
-              setRows(DEFAULT_PROBE_TARGETS);
-              setFeedback(null);
-            }}
-          >
-            恢复国内三网默认目标
-          </button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>一键预设：</span>
+          {PROBE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="btn btn-sm"
+              disabled={pushing}
+              onClick={() => {
+                setRows(preset.targets.map((t) => ({ ...t })));
+                setFeedback(null);
+              }}
+            >
+              {preset.name}
+            </button>
+          ))}
         </div>
 
         {feedback && (
