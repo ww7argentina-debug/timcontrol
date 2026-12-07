@@ -273,8 +273,37 @@ export const RegionFlag: React.FC<{ code: string; width?: number; height?: numbe
     return (
       <svg {...baseProps}>
         <rect width="24" height="16" fill="#f8fafc" />
-        <circle cx="12" cy="8" r="3.8" fill="#dc2626" />
-        <path d="M8.2 8a3.8 3.8 0 0 0 7.6 0 1.9 1.9 0 0 1-3.8 0 1.9 1.9 0 0 0-3.8 0z" fill="#1d4ed8" />
+        {/* Four iconic Taegeukgi corner trigrams so KR is instantly distinct from JP */}
+        <g stroke="#0f172a" strokeWidth="1.05" strokeLinecap="butt">
+          <g transform="translate(4.8 4.1) rotate(-34)">
+            <line x1="-2.3" y1="-1.4" x2="2.3" y2="-1.4" />
+            <line x1="-2.3" y1="0" x2="2.3" y2="0" />
+            <line x1="-2.3" y1="1.4" x2="2.3" y2="1.4" />
+          </g>
+          <g transform="translate(19.2 4.1) rotate(34)">
+            <line x1="-2.3" y1="-1.4" x2="-0.3" y2="-1.4" />
+            <line x1="0.3" y1="-1.4" x2="2.3" y2="-1.4" />
+            <line x1="-2.3" y1="0" x2="2.3" y2="0" />
+            <line x1="-2.3" y1="1.4" x2="-0.3" y2="1.4" />
+            <line x1="0.3" y1="1.4" x2="2.3" y2="1.4" />
+          </g>
+          <g transform="translate(4.8 11.9) rotate(34)">
+            <line x1="-2.3" y1="-1.4" x2="2.3" y2="-1.4" />
+            <line x1="-2.3" y1="0" x2="-0.3" y2="0" />
+            <line x1="0.3" y1="0" x2="2.3" y2="0" />
+            <line x1="-2.3" y1="1.4" x2="2.3" y2="1.4" />
+          </g>
+          <g transform="translate(19.2 11.9) rotate(-34)">
+            <line x1="-2.3" y1="-1.4" x2="-0.3" y2="-1.4" />
+            <line x1="0.3" y1="-1.4" x2="2.3" y2="-1.4" />
+            <line x1="-2.3" y1="0" x2="-0.3" y2="0" />
+            <line x1="0.3" y1="0" x2="2.3" y2="0" />
+            <line x1="-2.3" y1="1.4" x2="-0.3" y2="1.4" />
+            <line x1="0.3" y1="1.4" x2="2.3" y2="1.4" />
+          </g>
+        </g>
+        <circle cx="12" cy="8" r="3.6" fill="#dc2626" />
+        <path d="M8.4 8a3.6 3.6 0 0 0 7.2 0 1.8 1.8 0 0 1-3.6 0 1.8 1.8 0 0 0-3.6 0z" fill="#1d4ed8" />
       </svg>
     );
   }

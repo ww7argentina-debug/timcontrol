@@ -6413,7 +6413,8 @@ select.select-sm {
   flex-direction: column;
   gap: 10px;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+  user-select: none;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
   min-width: 0;
 }
 
@@ -6773,7 +6774,8 @@ select.select-sm {
 
 .fleet-list-table tbody tr {
   cursor: pointer;
-  transition: background 0.12s ease;
+  user-select: none;
+  transition: background 0.12s ease, opacity 0.12s ease;
 }
 
 .fleet-list-table tbody tr:last-child td {
@@ -6840,4 +6842,165 @@ select.select-sm {
   background: var(--fl-card-bg);
   border: 1px solid var(--fl-border);
   border-radius: 12px;
+}
+
+/* Fleet Dashboard v1.0.5 Enhancements: Drag-to-Reorder, Role Micro-Badge & Quick Actions */
+body.fleet-reordering,
+body.fleet-reordering * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+
+.fleet-reset-order-btn {
+  width: 28px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-card-bg);
+  color: var(--fl-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.fleet-reset-order-btn:hover {
+  background: var(--fl-surface-soft);
+  border-color: var(--fl-border-strong);
+  color: var(--fl-text);
+}
+
+.fleet-role-badge {
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fleet-role-badge.relay {
+  background: rgba(139, 92, 246, 0.18);
+  border: 1px solid rgba(167, 139, 250, 0.36);
+  color: #c4b5fd;
+}
+
+.fleet-root.fleet-theme-light .fleet-role-badge.relay,
+.fleet-drag-ghost.fleet-theme-light .fleet-role-badge.relay {
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.28);
+  color: #6d28d9;
+}
+
+.fleet-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.58;
+  transition: opacity 0.12s ease;
+}
+
+.fleet-card:hover .fleet-card-actions,
+.fleet-card-actions:focus-within {
+  opacity: 1;
+}
+
+.fleet-list-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  opacity: 0.58;
+  transition: opacity 0.12s ease;
+}
+
+.fleet-list-table tbody tr:hover .fleet-list-actions,
+.fleet-list-actions:focus-within {
+  opacity: 1;
+}
+
+.fleet-card.is-dragging {
+  opacity: 0.32;
+}
+
+.fleet-card.is-drop-target {
+  border-color: var(--fl-accent);
+  background: var(--fl-card-hover);
+  box-shadow:
+    0 0 0 2px var(--fl-accent-bg),
+    0 8px 24px rgba(37, 99, 235, 0.18);
+}
+
+.fleet-list-table tbody tr.is-dragging {
+  opacity: 0.32;
+}
+
+.fleet-list-table tbody tr.is-drop-before td {
+  box-shadow: inset 0 2px 0 var(--fl-accent);
+}
+
+.fleet-list-table tbody tr.is-drop-after td {
+  box-shadow: inset 0 -2px 0 var(--fl-accent);
+}
+
+.fleet-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 228px;
+  height: 42px;
+  padding: 0 11px;
+  border-radius: 10px;
+  z-index: 9999;
+  pointer-events: none;
+  will-change: transform;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+}
+
+.fleet-drag-ghost.fleet-theme-dark {
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(96, 165, 250, 0.58);
+  color: #f8fafc;
+  box-shadow:
+    0 12px 28px rgba(2, 6, 23, 0.65),
+    0 0 0 1px rgba(59, 130, 246, 0.24);
+}
+
+.fleet-drag-ghost.fleet-theme-light {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(194, 89, 58, 0.5);
+  color: #292524;
+  box-shadow:
+    0 12px 28px rgba(41, 37, 36, 0.18),
+    0 0 0 1px rgba(194, 89, 58, 0.14);
+}
+
+.fleet-drag-ghost-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fleet-drag-ghost-hint {
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0.72;
+  white-space: nowrap;
+  flex-shrink: 0;
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   ArrowDown,
@@ -6,8 +7,11 @@ import {
   ArrowUpCircle,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
+  FolderOpen,
   Home,
   LayoutGrid,
   List,
@@ -15,10 +19,12 @@ import {
   PanelLeftOpen,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   SlidersHorizontal,
   Sun,
+  Terminal,
   X,
 } from 'lucide-react';
 import { DeviceInfo, ProbeTargetSpec } from '../lib/protocol';
@@ -44,7 +50,7 @@ export interface FleetDashboardProps {
   isMac: boolean;
   isWindowFullscreen: boolean;
   onExpandSidebar: () => void;
-  onSelectDevice: (device: DeviceInfo) => void;
+  onSelectDevice: (device: DeviceInfo, initialView?: 'desktop' | 'traffic' | 'terminal' | 'files') => void;
   onOpenUpdateSettings: () => void;
   onPushProbeTargets?: (
     targets: ProbeTargetSpec[]
@@ -57,6 +63,9 @@ const NODE_META_KEY = 'wangcontrol_node_meta_v1';
 const LEGACY_NODE_META_KEY = 'timcontrol_node_meta_v1';
 const PROBE_TARGETS_KEY = 'wangcontrol_probe_targets_v1';
 const LEGACY_PROBE_TARGETS_KEY = 'timcontrol_probe_targets_v1';
+const FLEET_ORDER_KEY = 'wangcontrol_fleet_order_v1';
+const FLEET_HERO_COLLAPSED_KEY = 'wangcontrol_fleet_hero_collapsed_v1';
+const FLEET_DRAG_THRESHOLD_PX = 6;
 
 function readFleetStorage(newKey: string, legacyKey: string): string | null {
   try {
@@ -106,7 +115,53 @@ const PROBE_PRESETS: Array<{ id: string; name: string; targets: ProbeTargetSpec[
 const DEFAULT_PROBE_TARGETS: ProbeTargetSpec[] = PROBE_PRESETS[0].targets;
 
 type GroupFilter = 'all' | 'lan' | 'relay' | 'vps';
-type SortMode = 'default' | 'cpu' | 'mem' | 'speed' | 'traffic' | 'expiry';
+type SortMode = 'default' | 'latency' | 'cpu' | 'mem' | 'speed' | 'traffic' | 'expiry';
+
+interface FleetDragState {
+  mode: 'grid' | 'list';
+  sourceId: string;
+  label: string;
+  regionCode: string;
+  isRelay: boolean;
+  targetId: string | null;
+  targetPosition: 'before' | 'after' | null;
+  clientX: number;
+  clientY: number;
+}
+
+interface PendingFleetDrag {
+  mode: 'grid' | 'list';
+  sourceId: string;
+  label: string;
+  regionCode: string;
+  isRelay: boolean;
+  startX: number;
+  startY: number;
+}
+
+function loadFleetOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(FLEET_ORDER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((id): id is string => typeof id === 'string' && id.length > 0);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function loadHeroCollapsed(): boolean {
+  try {
+    return localStorage.getItem(FLEET_HERO_COLLAPSED_KEY) === '1';
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 function loadFleetTheme(): 'dark' | 'light' {
   try {
@@ -202,6 +257,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   onPushProbeTargets,
 }) => {
   const [theme, setTheme] = useState<'dark' | 'light'>(loadFleetTheme);
+  const [heroCollapsed, setHeroCollapsed] = useState<boolean>(loadHeroCollapsed);
+  const [customOrder, setCustomOrder] = useState<string[]>(loadFleetOrder);
+  const [fleetDrag, setFleetDrag] = useState<FleetDragState | null>(null);
   const [privacyMode, setPrivacyMode] = useState(false);
   const [groupFilter, setGroupFilter] = useState<GroupFilter>('all');
   const [regionFilter, setRegionFilter] = useState<string | null>(null);
@@ -217,6 +275,48 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   // Rolling 10-minute aggregate bandwidth history (sampled every 3s, up to 120 points)
   const [bwSeries, setBwSeries] = useState<Array<{ rx: number; tx: number }>>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fleetDragRef = useRef<FleetDragState | null>(null);
+  const pendingDragRef = useRef<PendingFleetDrag | null>(null);
+  const suppressClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const visibleIdsRef = useRef<string[]>([]);
+  const fullOrderIdsRef = useRef<string[]>([]);
+  const sortModeRef = useRef<SortMode>(sortMode);
+  sortModeRef.current = sortMode;
+
+  useEffect(() => {
+    return () => {
+      if (suppressClickTimerRef.current) window.clearTimeout(suppressClickTimerRef.current);
+      if (autoScrollRafRef.current !== null) window.cancelAnimationFrame(autoScrollRafRef.current);
+      if (dragCleanupRef.current) dragCleanupRef.current();
+      document.body.classList.remove('fleet-reordering');
+    };
+  }, []);
+
+  const toggleHeroCollapsed = () => {
+    setHeroCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(FLEET_HERO_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const resetCustomOrder = () => {
+    setCustomOrder([]);
+    try {
+      localStorage.removeItem(FLEET_ORDER_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   const toggleTheme = () => {
     setTheme((prev) => {
@@ -259,6 +359,16 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       const cycleBilled = tel?.cycle_billed ?? cycleRx + cycleTx;
       const yearRx = tel?.year_rx_bytes ?? cycleRx;
       const yearTx = tel?.year_tx_bytes ?? cycleTx;
+      let avgLatencyMs: number | null = null;
+      if (tel?.probes && tel.probes.length > 0) {
+        const valid = tel.probes
+          .slice(0, 3)
+          .map((p) => (p.last_ms >= 0 ? p.last_ms : p.avg_ms >= 0 ? p.avg_ms : -1))
+          .filter((ms) => ms >= 0);
+        if (valid.length > 0) {
+          avgLatencyMs = valid.reduce((a, b) => a + b, 0) / valid.length;
+        }
+      }
       return {
         dev,
         index: idx,
@@ -276,6 +386,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         cycleBilled,
         yearRx,
         yearTx,
+        avgLatencyMs,
       };
     });
   }, [devices, nodeMetaMap]);
@@ -412,10 +523,51 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     });
   };
 
+  // All nodes ordered by active sortMode (and customOrder in default mode)
+  const sortedAllNodes = useMemo(() => {
+    const orderIdx = new Map<string, number>();
+    customOrder.forEach((id, i) => orderIdx.set(id, i));
+
+    const sorted = [...enrichedNodes];
+    sorted.sort((a, b) => {
+      if (sortMode === 'latency') {
+        const la = a.avgLatencyMs !== null ? a.avgLatencyMs : a.grp === 'lan' ? 900000 : 999999;
+        const lb = b.avgLatencyMs !== null ? b.avgLatencyMs : b.grp === 'lan' ? 900000 : 999999;
+        if (la !== lb) return la - lb;
+      } else if (sortMode === 'cpu') {
+        if (b.cpuPct !== a.cpuPct) return b.cpuPct - a.cpuPct;
+      } else if (sortMode === 'mem') {
+        if (b.memPct !== a.memPct) return b.memPct - a.memPct;
+      } else if (sortMode === 'speed') {
+        const sa = a.rxRate + a.txRate;
+        const sb = b.rxRate + b.txRate;
+        if (sb !== sa) return sb - sa;
+      } else if (sortMode === 'traffic') {
+        if (b.cycleBilled !== a.cycleBilled) return b.cycleBilled - a.cycleBilled;
+      } else if (sortMode === 'expiry') {
+        const ea = a.expDays === null ? 999999 : a.expDays;
+        const eb = b.expDays === null ? 999999 : b.expDays;
+        if (ea !== eb) return ea - eb;
+      } else if (orderIdx.size > 0) {
+        const ia = orderIdx.get(a.dev.id);
+        const ib = orderIdx.get(b.dev.id);
+        if (ia !== undefined && ib !== undefined) return ia - ib;
+        if (ia !== undefined) return -1;
+        if (ib !== undefined) return 1;
+      }
+      // default tie-breaker: online first, then Relay VPS -> Public VPS -> Home LAN, then name
+      if (a.dev.online !== b.dev.online) return a.dev.online ? -1 : 1;
+      const ord = { relay: 0, vps: 1, lan: 2 };
+      if (ord[a.grp] !== ord[b.grp]) return ord[a.grp] - ord[b.grp];
+      return a.dev.name.localeCompare(b.dev.name);
+    });
+    return sorted;
+  }, [enrichedNodes, sortMode, customOrder]);
+
   // Filtered & sorted nodes
   const visibleNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = enrichedNodes.filter((n) => {
+    return sortedAllNodes.filter((n) => {
       if (groupFilter !== 'all' && n.grp !== groupFilter) return false;
       if (regionFilter && n.region.code !== regionFilter) return false;
       if (q) {
@@ -424,26 +576,249 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       }
       return true;
     });
+  }, [sortedAllNodes, groupFilter, regionFilter, searchQuery]);
 
-    const sorted = [...filtered];
-    sorted.sort((a, b) => {
-      if (sortMode === 'cpu') return b.cpuPct - a.cpuPct;
-      if (sortMode === 'mem') return b.memPct - a.memPct;
-      if (sortMode === 'speed') return b.rxRate + b.txRate - (a.rxRate + a.txRate);
-      if (sortMode === 'traffic') return b.cycleBilled - a.cycleBilled;
-      if (sortMode === 'expiry') {
-        const ea = a.expDays === null ? 999999 : a.expDays;
-        const eb = b.expDays === null ? 999999 : b.expDays;
-        return ea - eb;
+  visibleIdsRef.current = visibleNodes.map((n) => n.dev.id);
+  fullOrderIdsRef.current = sortedAllNodes.map((n) => n.dev.id);
+
+  const computeFleetDropTarget = (
+    drag: FleetDragState,
+    clientX: number,
+    clientY: number
+  ): { targetId: string | null; targetPosition: 'before' | 'after' | null } => {
+    const container = scrollRef.current;
+    if (!container) return { targetId: null, targetPosition: null };
+
+    if (drag.mode === 'grid') {
+      const cards = Array.from(container.querySelectorAll<HTMLElement>('[data-fleet-drag-id]'));
+      let hitId: string | null = null;
+      let nearestId: string | null = null;
+      let nearestDist = Infinity;
+      for (const el of cards) {
+        const id = el.dataset.fleetDragId || '';
+        if (!id) continue;
+        const r = el.getBoundingClientRect();
+        if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+          hitId = id;
+          break;
+        }
+        const pad = 16;
+        if (
+          clientX >= r.left - pad &&
+          clientX <= r.right + pad &&
+          clientY >= r.top - pad &&
+          clientY <= r.bottom + pad
+        ) {
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          const d = Math.hypot(clientX - cx, clientY - cy);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearestId = id;
+          }
+        }
       }
-      // default: online first, then Relay VPS -> Public VPS -> Home LAN, then name
-      if (a.dev.online !== b.dev.online) return a.dev.online ? -1 : 1;
-      const ord = { relay: 0, vps: 1, lan: 2 };
-      if (ord[a.grp] !== ord[b.grp]) return ord[a.grp] - ord[b.grp];
-      return a.dev.name.localeCompare(b.dev.name);
-    });
-    return sorted;
-  }, [enrichedNodes, groupFilter, regionFilter, searchQuery, sortMode]);
+      const chosen = hitId || nearestId;
+      if (!chosen || chosen === drag.sourceId) {
+        return { targetId: null, targetPosition: null };
+      }
+      return { targetId: chosen, targetPosition: null };
+    }
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-fleet-row-id]'));
+    if (rows.length < 2) return { targetId: null, targetPosition: null };
+    const vis = visibleIdsRef.current;
+    const fromIdx = vis.indexOf(drag.sourceId);
+    if (fromIdx === -1) return { targetId: null, targetPosition: null };
+
+    let chosenIdx = rows.length - 1;
+    let pos: 'before' | 'after' = 'after';
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i].getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) {
+        chosenIdx = i;
+        pos = 'before';
+        break;
+      }
+      if (clientY <= r.bottom) {
+        chosenIdx = i;
+        pos = 'after';
+        break;
+      }
+    }
+    const insertIdx = pos === 'before' ? chosenIdx : chosenIdx + 1;
+    if (insertIdx === fromIdx || insertIdx === fromIdx + 1) {
+      return { targetId: null, targetPosition: null };
+    }
+    const targetId = rows[chosenIdx]?.dataset.fleetRowId || null;
+    if (!targetId || targetId === drag.sourceId) {
+      return { targetId: null, targetPosition: null };
+    }
+    return { targetId, targetPosition: pos };
+  };
+
+  const beginFleetDragCandidate = (pending: PendingFleetDrag) => {
+    if (dragCleanupRef.current) {
+      dragCleanupRef.current();
+    }
+    pendingDragRef.current = pending;
+    lastPointerRef.current = { x: pending.startX, y: pending.startY };
+
+    const stopAutoScroll = () => {
+      if (autoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
+    };
+
+    const runAutoScrollTick = () => {
+      const cur = fleetDragRef.current;
+      const scroller = scrollRef.current;
+      if (!cur || !scroller) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const rect = scroller.getBoundingClientRect();
+      const edge = 44;
+      const py = lastPointerRef.current.y;
+      let delta = 0;
+      if (py < rect.top + edge) {
+        delta = -Math.ceil(((rect.top + edge - py) / edge) * 10);
+      } else if (py > rect.bottom - edge) {
+        delta = Math.ceil(((py - (rect.bottom - edge)) / edge) * 10);
+      }
+      if (delta !== 0) {
+        const before = scroller.scrollTop;
+        scroller.scrollTop += delta;
+        if (scroller.scrollTop !== before) {
+          const hit = computeFleetDropTarget(cur, lastPointerRef.current.x, py);
+          const next: FleetDragState = {
+            ...cur,
+            targetId: hit.targetId,
+            targetPosition: hit.targetPosition,
+          };
+          fleetDragRef.current = next;
+          setFleetDrag(next);
+        }
+        autoScrollRafRef.current = window.requestAnimationFrame(runAutoScrollTick);
+      } else {
+        autoScrollRafRef.current = null;
+      }
+    };
+
+    const scheduleAutoScroll = () => {
+      if (autoScrollRafRef.current === null) {
+        autoScrollRafRef.current = window.requestAnimationFrame(runAutoScrollTick);
+      }
+    };
+
+    const finishDrag = (commit: boolean) => {
+      const active = fleetDragRef.current;
+      cleanup();
+      if (active) {
+        suppressClickRef.current = true;
+        if (suppressClickTimerRef.current) window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = window.setTimeout(() => {
+          suppressClickRef.current = false;
+          suppressClickTimerRef.current = null;
+        }, 140);
+
+        if (commit && active.targetId && active.targetId !== active.sourceId) {
+          const ids = [...fullOrderIdsRef.current];
+          const fromIdx = ids.indexOf(active.sourceId);
+          const toIdx = ids.indexOf(active.targetId);
+          if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+            if (active.mode === 'grid') {
+              ids.splice(fromIdx, 1);
+              ids.splice(toIdx, 0, active.sourceId);
+            } else {
+              const rawInsert = active.targetPosition === 'before' ? toIdx : toIdx + 1;
+              const adjusted = rawInsert > fromIdx ? rawInsert - 1 : rawInsert;
+              ids.splice(fromIdx, 1);
+              ids.splice(Math.max(0, Math.min(adjusted, ids.length)), 0, active.sourceId);
+            }
+            setCustomOrder(ids);
+            try {
+              localStorage.setItem(FLEET_ORDER_KEY, JSON.stringify(ids));
+            } catch {
+              // ignore
+            }
+            if (sortModeRef.current !== 'default') {
+              setSortMode('default');
+            }
+          }
+        }
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      let cur = fleetDragRef.current;
+      if (!cur) {
+        const p = pendingDragRef.current;
+        if (!p) return;
+        if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) < FLEET_DRAG_THRESHOLD_PX) {
+          return;
+        }
+        document.body.classList.add('fleet-reordering');
+        cur = {
+          mode: p.mode,
+          sourceId: p.sourceId,
+          label: p.label,
+          regionCode: p.regionCode,
+          isRelay: p.isRelay,
+          targetId: null,
+          targetPosition: null,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        };
+      }
+      const hit = computeFleetDropTarget(cur, e.clientX, e.clientY);
+      const next: FleetDragState = {
+        ...cur,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        targetId: hit.targetId,
+        targetPosition: hit.targetPosition,
+      };
+      fleetDragRef.current = next;
+      setFleetDrag(next);
+      scheduleAutoScroll();
+    };
+
+    const onPointerUp = () => finishDrag(true);
+    const onPointerCancel = () => finishDrag(false);
+    const onBlur = () => finishDrag(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        finishDrag(false);
+      }
+    };
+
+    const cleanup = () => {
+      stopAutoScroll();
+      pendingDragRef.current = null;
+      fleetDragRef.current = null;
+      setFleetDrag(null);
+      document.body.classList.remove('fleet-reordering');
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKeyDown);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKeyDown);
+  };
 
   // Sparkline SVG geometry
   const sparkData = useMemo(() => {
@@ -512,6 +887,17 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         <div className="fleet-topbar-actions no-drag">
           <button
             type="button"
+            className={`fleet-tool-btn ${heroCollapsed ? 'active' : ''}`}
+            style={{ width: 88 }}
+            onClick={toggleHeroCollapsed}
+            title={heroCollapsed ? '展开顶部全网概览与 3D 地球' : '收起顶部概览，一屏展示更多节点卡片'}
+          >
+            {heroCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+            <span>{heroCollapsed ? '展开概览' : '收起概览'}</span>
+          </button>
+
+          <button
+            type="button"
             className={`fleet-tool-btn ${privacyMode ? 'active' : ''}`}
             style={{ width: 80 }}
             onClick={() => setPrivacyMode((v) => !v)}
@@ -545,9 +931,10 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         </div>
       </header>
 
-      <div className="fleet-scroll">
+      <div className="fleet-scroll" ref={scrollRef}>
         <div className="fleet-inner">
           {/* Hero Section: Left Live Bandwidth & Totals + Right 3D DotGlobe */}
+          {!heroCollapsed && (
           <section className="fleet-hero">
             <div className="fleet-hero-left">
               <div className="fleet-hero-badges fleet-num">
@@ -681,6 +1068,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               </div>
             </div>
           </section>
+          )}
 
           {/* Middle Filter & Sort Toolbar */}
           <div className="fleet-toolbar">
@@ -751,13 +1139,26 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 onChange={(e) => setSortMode(e.target.value as SortMode)}
                 title="排序方式"
               >
-                <option value="default">默认排序</option>
+                <option value="default">{customOrder.length > 0 ? '自定义排序' : '默认排序'}</option>
+                <option value="latency">延迟最低</option>
                 <option value="cpu">CPU 最高</option>
                 <option value="mem">内存最高</option>
                 <option value="speed">实时网速</option>
                 <option value="traffic">本月流量</option>
                 <option value="expiry">最近到期</option>
               </select>
+
+              {customOrder.length > 0 && sortMode === 'default' && (
+                <button
+                  type="button"
+                  className="fleet-reset-order-btn"
+                  onClick={resetCustomOrder}
+                  title="重置为默认排序"
+                  aria-label="重置为默认排序"
+                >
+                  <RotateCcw size={12} />
+                </button>
+              )}
 
               <div className="fleet-view-seg">
                 <button
@@ -802,35 +1203,91 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 const quota = tel?.cycle_quota || 0;
                 const quotaPct = quota > 0 ? Math.min(100, tel?.cycle_used_pct || 0) : 0;
 
+                const isDraggingCard = fleetDrag?.mode === 'grid' && fleetDrag.sourceId === dev.id;
+                const isDropTargetCard = fleetDrag?.mode === 'grid' && fleetDrag.targetId === dev.id;
+
                 return (
                   <article
                     key={dev.id}
-                    className={`fleet-card ${dev.online ? '' : 'offline'}`}
-                    onClick={() => onSelectDevice(dev)}
-                    title={`点击进入「${dev.name}」控制台`}
+                    data-fleet-drag-id={dev.id}
+                    className={`fleet-card ${dev.online ? '' : 'offline'} ${isDraggingCard ? 'is-dragging' : ''} ${isDropTargetCard ? 'is-drop-target' : ''}`}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || visibleNodes.length < 2) return;
+                      const target = e.target as HTMLElement | null;
+                      if (target?.closest?.('button, input, select, a')) return;
+                      beginFleetDragCandidate({
+                        mode: 'grid',
+                        sourceId: dev.id,
+                        label: displayName,
+                        regionCode: region.code,
+                        isRelay: n.grp === 'relay',
+                        startX: e.clientX,
+                        startY: e.clientY,
+                      });
+                    }}
+                    onClick={() => {
+                      if (suppressClickRef.current) {
+                        suppressClickRef.current = false;
+                        return;
+                      }
+                      onSelectDevice(dev);
+                    }}
+                    title={`点击进入「${dev.name}」控制台${visibleNodes.length >= 2 ? ' · 可拖拽调整顺序' : ''}`}
                   >
                     {/* Card Header */}
                     <div className="fleet-card-head">
                       <div className="fleet-card-name-wrap">
                         <RegionFlag code={region.code} width={18} height={13} />
                         <span className="fleet-card-name">{displayName}</span>
+                        {n.grp === 'relay' && (
+                          <span className="fleet-role-badge relay" title="中转 VPS 节点">
+                            中转
+                          </span>
+                        )}
                       </div>
                       <div className="fleet-card-head-right fleet-num">
                         <span className={`fleet-uptime-badge ${dev.online ? 'online' : 'offline'}`}>
                           <i className="u-dot" />
                           {dev.online ? formatUptimeDays(tel?.uptime_sec) : '离线'}
                         </span>
-                        <button
-                          type="button"
-                          className="fleet-card-edit-btn"
-                          title="编辑该主机的地区旗帜、到期日与备注"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingDevice(dev);
-                          }}
-                        >
-                          <Pencil size={11} />
-                        </button>
+                        <div className="fleet-card-actions">
+                          <button
+                            type="button"
+                            className="fleet-card-edit-btn"
+                            title={`直接打开「${dev.name}」终端`}
+                            aria-label={`打开${dev.name}终端`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectDevice(dev, 'terminal');
+                            }}
+                          >
+                            <Terminal size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className="fleet-card-edit-btn"
+                            title={`直接打开「${dev.name}」文件管理`}
+                            aria-label={`打开${dev.name}文件管理`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectDevice(dev, 'files');
+                            }}
+                          >
+                            <FolderOpen size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className="fleet-card-edit-btn"
+                            title="编辑该主机的地区旗帜、到期日与备注"
+                            aria-label={`编辑${dev.name}元信息`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingDevice(dev);
+                            }}
+                          >
+                            <Pencil size={11} />
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -1038,7 +1495,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                         </div>
                       ) : (
                         <div className="fleet-upgrade-foot">
-                          <span>升级至 v0.6.43 解锁实时遥测与三网延迟</span>
+                          <span>升级至最新版解锁实时遥测与三网延迟</span>
                           <button
                             type="button"
                             className="fleet-upgrade-mini-btn"
@@ -1072,19 +1529,60 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     <th style={{ width: 144, textAlign: 'right' }}>实时 ↓ / ↑</th>
                     <th style={{ width: 96, textAlign: 'right' }}>本月流量</th>
                     <th>三网延迟 (CT / CU / CM)</th>
-                    <th style={{ width: 76, textAlign: 'right' }}>到期</th>
+                    <th style={{ width: 72, textAlign: 'right' }}>到期</th>
+                    <th style={{ width: 82, textAlign: 'right' }}>快捷</th>
                   </tr>
                 </thead>
                 <tbody>
                   {visibleNodes.map((n) => {
                     const { dev, tel, region, expDays } = n;
+                    const displayName = maskName(dev.name, n.index);
+                    const isRowDragging = fleetDrag?.mode === 'list' && fleetDrag.sourceId === dev.id;
+                    const isRowDropBefore =
+                      fleetDrag?.mode === 'list' &&
+                      fleetDrag.targetId === dev.id &&
+                      fleetDrag.targetPosition === 'before';
+                    const isRowDropAfter =
+                      fleetDrag?.mode === 'list' &&
+                      fleetDrag.targetId === dev.id &&
+                      fleetDrag.targetPosition === 'after';
                     return (
-                      <tr key={dev.id} onClick={() => onSelectDevice(dev)}>
+                      <tr
+                        key={dev.id}
+                        data-fleet-row-id={dev.id}
+                        className={`${isRowDragging ? 'is-dragging' : ''} ${isRowDropBefore ? 'is-drop-before' : ''} ${isRowDropAfter ? 'is-drop-after' : ''}`}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || visibleNodes.length < 2) return;
+                          const target = e.target as HTMLElement | null;
+                          if (target?.closest?.('button, input, select, a')) return;
+                          beginFleetDragCandidate({
+                            mode: 'list',
+                            sourceId: dev.id,
+                            label: displayName,
+                            regionCode: region.code,
+                            isRelay: n.grp === 'relay',
+                            startX: e.clientX,
+                            startY: e.clientY,
+                          });
+                        }}
+                        onClick={() => {
+                          if (suppressClickRef.current) {
+                            suppressClickRef.current = false;
+                            return;
+                          }
+                          onSelectDevice(dev);
+                        }}
+                      >
                         <td>
                           <div className="fleet-list-host">
                             <span className={`fleet-list-dot ${dev.online ? 'on' : 'off'}`} />
                             <RegionFlag code={region.code} width={16} height={11} />
-                            <span className="name">{maskName(dev.name, n.index)}</span>
+                            <span className="name">{displayName}</span>
+                            {n.grp === 'relay' && (
+                              <span className="fleet-role-badge relay" title="中转 VPS 节点">
+                                中转
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="muted-cell">
@@ -1130,6 +1628,43 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                         <td style={{ textAlign: 'right' }}>
                           {expDays !== null ? (expDays >= 0 ? `剩 ${expDays}天` : '已过期') : '--'}
                         </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div className="fleet-list-actions">
+                            <button
+                              type="button"
+                              className="fleet-card-edit-btn"
+                              title={`直接打开「${dev.name}」终端`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectDevice(dev, 'terminal');
+                              }}
+                            >
+                              <Terminal size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="fleet-card-edit-btn"
+                              title={`直接打开「${dev.name}」文件管理`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectDevice(dev, 'files');
+                              }}
+                            >
+                              <FolderOpen size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              className="fleet-card-edit-btn"
+                              title="编辑该主机的地区旗帜、到期日与备注"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingDevice(dev);
+                              }}
+                            >
+                              <Pencil size={11} />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
@@ -1172,6 +1707,29 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
           onClose={() => setShowProbeModal(false)}
         />
       )}
+
+      {fleetDrag &&
+        createPortal(
+          <div
+            className={`fleet-drag-ghost fleet-theme-${theme}`}
+            style={{
+              transform: `translate3d(${Math.round(
+                Math.max(12, Math.min(window.innerWidth - 242, fleetDrag.clientX + 14))
+              )}px, ${Math.round(
+                Math.max(12, Math.min(window.innerHeight - 54, fleetDrag.clientY - 21))
+              )}px, 0)`,
+            }}
+            aria-hidden="true"
+          >
+            <RegionFlag code={fleetDrag.regionCode} width={18} height={13} />
+            <span className="fleet-drag-ghost-name">{fleetDrag.label}</span>
+            {fleetDrag.isRelay && <span className="fleet-role-badge relay">中转</span>}
+            <span className="fleet-drag-ghost-hint">
+              {fleetDrag.targetId ? '松手换位' : '拖动排序'}
+            </span>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

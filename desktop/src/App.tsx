@@ -182,6 +182,7 @@ export const App: React.FC = () => {
     routeMode: RouteMode;
     preferredRelayUrl?: string;
     preferredRelayName?: string;
+    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files';
     editOnly?: boolean;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceInfo | null>(null);
@@ -857,7 +858,8 @@ export const App: React.FC = () => {
     device: DeviceInfo,
     routeMode: RouteMode,
     secret: string,
-    preferredRelay?: { url: string; name?: string }
+    preferredRelay?: { url: string; name?: string },
+    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files'
   ) => {
     const relayUrlKey = preferredRelay?.url || '';
     const existing = tabs.find(
@@ -867,6 +869,9 @@ export const App: React.FC = () => {
         (t.preferredRelayUrl || '') === relayUrlKey
     );
     if (existing) {
+      if (initialView && existing.activeView !== initialView) {
+        changeTabView(existing.tabId, initialView);
+      }
       setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
       return;
@@ -879,7 +884,7 @@ export const App: React.FC = () => {
       routeMode,
       preferredRelayUrl: preferredRelay?.url,
       preferredRelayName: preferredRelay?.name,
-      activeView: 'desktop',
+      activeView: initialView || 'desktop',
     };
     setTabs((prev) => [...prev, newTab]);
     setShowFleetDashboard(false);
@@ -889,7 +894,8 @@ export const App: React.FC = () => {
   const handleConnect = (
     device: DeviceInfo,
     routeMode: RouteMode,
-    preferredRelay?: { url: string; name?: string }
+    preferredRelay?: { url: string; name?: string },
+    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files'
   ) => {
     const relayUrlKey = preferredRelay?.url || '';
     if (routeMode === 'auto' && !relayUrlKey) {
@@ -897,6 +903,9 @@ export const App: React.FC = () => {
         tabs.find((t) => t.tabId === activeTabId && t.device.id === device.id) ||
         tabs.find((t) => t.device.id === device.id);
       if (anyExisting) {
+        if (initialView && anyExisting.activeView !== initialView) {
+          changeTabView(anyExisting.tabId, initialView);
+        }
         setShowFleetDashboard(false);
         setActiveTabId(anyExisting.tabId);
         return;
@@ -909,6 +918,9 @@ export const App: React.FC = () => {
         (t.preferredRelayUrl || '') === relayUrlKey
     );
     if (existing) {
+      if (initialView && existing.activeView !== initialView) {
+        changeTabView(existing.tabId, initialView);
+      }
       setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
       return;
@@ -922,10 +934,11 @@ export const App: React.FC = () => {
         routeMode,
         preferredRelayUrl: preferredRelay?.url,
         preferredRelayName: preferredRelay?.name,
+        initialView,
       });
       return;
     }
-    openDeviceTab(device, routeMode, perDeviceSecret, preferredRelay);
+    openDeviceTab(device, routeMode, perDeviceSecret, preferredRelay, initialView);
   };
 
   const handleSwitchRoute = (
@@ -1404,7 +1417,7 @@ export const App: React.FC = () => {
             isMac={isMac}
             isWindowFullscreen={windowFullscreen}
             onExpandSidebar={() => setSidebarHidden(false)}
-            onSelectDevice={(dev) => handleConnect(dev, 'auto')}
+            onSelectDevice={(dev, initialView) => handleConnect(dev, 'auto', undefined, initialView)}
             onOpenUpdateSettings={() => setSettingsModalTab('update')}
             onPushProbeTargets={handlePushProbeTargets}
           />
@@ -1604,7 +1617,8 @@ export const App: React.FC = () => {
                   sec,
                   pendingConnect.preferredRelayUrl
                     ? { url: pendingConnect.preferredRelayUrl, name: pendingConnect.preferredRelayName }
-                    : undefined
+                    : undefined,
+                  pendingConnect.initialView
                 );
               }
               setPendingConnect(null);
