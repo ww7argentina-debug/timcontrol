@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 type netPrev struct {

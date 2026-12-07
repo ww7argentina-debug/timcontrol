@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# TimControl macOS 一键管理工具（一键安装 / 一键升级 / 一键卸载）
+# WANG Control macOS 一键管理工具（一键安装 / 一键升级 / 一键卸载）
 # 用法:
-#   ./timcontrol-mac.sh install   [--token ghp_xxx] [--repo ww7argentina-debug/timcontrol]
-#   timcontrol-ctl upgrade        [--force]
-#   timcontrol-ctl uninstall      [--purge]
-#   timcontrol-ctl status
+#   ./wangcontrol-mac.sh install   [--token ghp_xxx] [--repo wwintj/wangcontrol]
+#   wangcontrol-ctl upgrade        [--force]
+#   wangcontrol-ctl uninstall      [--purge]
+#   wangcontrol-ctl status
 
-DEFAULT_REPO="ww7argentina-debug/timcontrol"
-CONFIG_DIR="${HOME}/.config/timcontrol"
+DEFAULT_REPO="wwintj/wangcontrol"
+CONFIG_DIR="${HOME}/.config/wangcontrol"
 ENV_FILE="${CONFIG_DIR}/cli.env"
-APP_PATH="/Applications/TimControl.app"
-CTL_BIN="/usr/local/bin/timcontrol-ctl"
+APP_PATH="/Applications/WangControl.app"
+LEGACY_APP_PATH="/Applications/TimControl.app"
+CTL_BIN="/usr/local/bin/wangcontrol-ctl"
 
 # Fallback to ~/.local/bin if /usr/local/bin isn't writable without sudo
 if [[ ! -d /usr/local/bin ]] || [[ ! -w /usr/local/bin ]]; then
-  CTL_BIN="${HOME}/.local/bin/timcontrol-ctl"
+  CTL_BIN="${HOME}/.local/bin/wangcontrol-ctl"
 fi
 
-REPO="${TIMCONTROL_GITHUB_REPO:-$DEFAULT_REPO}"
+REPO="${WANGCONTROL_GITHUB_REPO:-${TIMCONTROL_GITHUB_REPO:-$DEFAULT_REPO}}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 FORCE="0"
 PURGE="0"
@@ -27,6 +28,11 @@ PURGE="0"
 if [[ -f "$ENV_FILE" ]]; then
   # shellcheck disable=SC1090
   source "$ENV_FILE"
+fi
+
+# Auto-migrate legacy repo identifier
+if [[ "$REPO" == "ww7argentina-debug/timcontrol" || "$REPO" == "wwintj/timcontrol" ]]; then
+  REPO="$DEFAULT_REPO"
 fi
 
 CMD="${1:-help}"
@@ -134,7 +140,7 @@ do_install_or_upgrade() {
   arch="$(detect_arch)"
   cur="$(installed_version)"
 
-  echo "[TimControl] 正在查询 GitHub 最新版本 (${REPO})..."
+  echo "[WANG Control] 正在查询 GitHub 最新版本 (${REPO})..."
   local json
   json="$(fetch_release_json)" || {
     echo "获取 Release 失败！若仓库为私有，请登录 gh CLI 或传入 --token ghp_xxx"
@@ -149,51 +155,65 @@ do_install_or_upgrade() {
 
   save_env
   local tmp_dir tmp_dmg mnt_dir
-  tmp_dir="$(mktemp -d /tmp/timcontrol-XXXXXX)"
-  tmp_dmg="${tmp_dir}/TimControl.dmg"
+  tmp_dir="$(mktemp -d /tmp/wangcontrol-XXXXXX)"
+  tmp_dmg="${tmp_dir}/WangControl.dmg"
   mnt_dir="${tmp_dir}/mnt"
   mkdir -p "$mnt_dir"
   trap 'hdiutil detach "$mnt_dir" -force >/dev/null 2>&1 || true; rm -rf "$tmp_dir"' EXIT
 
-  echo "[1/4] 正在下载 TimControl v${latest} (macOS ${arch})..."
+  echo "[1/4] 正在下载 WANG Control v${latest} (macOS ${arch})..."
   download_latest_dmg "$arch" "$tmp_dmg"
 
   echo "[2/4] 正在关闭旧实例并挂载镜像..."
+  osascript -e 'quit app "WangControl"' >/dev/null 2>&1 || true
   osascript -e 'quit app "TimControl"' >/dev/null 2>&1 || true
   sleep 1
   hdiutil attach -nobrowse -readonly -mountpoint "$mnt_dir" "$tmp_dmg" >/dev/null
 
   echo "[3/4] 正在安装到 ${APP_PATH} 并移除隔离属性..."
   rm -rf "$APP_PATH"
-  cp -R "${mnt_dir}/TimControl.app" "$APP_PATH"
+  cp -R "${mnt_dir}/WangControl.app" "$APP_PATH"
   xattr -cr "$APP_PATH" || true
-  if security find-identity -v -p codesigning 2>/dev/null | grep -q "TimControl Local Sign"; then
-    codesign --force --deep --preserve-metadata=entitlements --sign "TimControl Local Sign" "$APP_PATH" >/dev/null 2>&1 || true
+  local sign_id=""
+  if security find-identity -v -p codesigning 2>/dev/null | grep -q "WangControl Local Sign"; then
+    sign_id="WangControl Local Sign"
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q "TimControl Local Sign"; then
+    sign_id="TimControl Local Sign"
   fi
+  if [[ -n "$sign_id" ]]; then
+    codesign --force --deep --preserve-metadata=entitlements --sign "$sign_id" "$APP_PATH" >/dev/null 2>&1 || true
+  fi
+
+  # Clean up legacy TimControl.app bundle (user data in ~/Library/Application Support/TimControl is preserved & auto-migrated!)
+  if [[ -d "$LEGACY_APP_PATH" ]]; then
+    echo "  → 已移除旧版 ${LEGACY_APP_PATH}（您的中转列表、主机密钥与探针配置将在首次启动时自动无损迁移）"
+    rm -rf "$LEGACY_APP_PATH" || true
+  fi
+  rm -f /usr/local/bin/timcontrol-ctl "${HOME}/.local/bin/timcontrol-ctl" 2>/dev/null || true
 
   echo "[4/4] 安装快捷命令 ${CTL_BIN}..."
   install_self_ctl
 
   echo ""
-  echo "=== TimControl v${latest} 安装/升级完成！==="
+  echo "=== WANG Control v${latest} 安装/升级完成！==="
   echo "以后随时可在终端运行："
   echo "  一键升级: ${CTL_BIN} upgrade"
   echo "  一键卸载: ${CTL_BIN} uninstall"
-  echo "正在启动 TimControl..."
+  echo "正在启动 WANG Control..."
   open "$APP_PATH"
 }
 
 do_uninstall() {
-  echo "[TimControl] 正在退出并卸载..."
-  osascript -e 'quit app "TimControl"' >/dev/null 2>&1 || true
+  echo "[WANG Control] 正在退出并卸载..."
+  osascript -e 'quit app "WangControl"' >/dev/null 2>&1 || true
   sleep 1
   rm -rf "$APP_PATH"
   if [[ "$PURGE" == "1" ]]; then
-    rm -rf "${HOME}/Library/Application Support/timcontrol-desktop" "$CONFIG_DIR"
+    rm -rf "${HOME}/Library/Application Support/WangControl" "${HOME}/Library/Application Support/wangcontrol-desktop" "$CONFIG_DIR"
     echo "已彻底清理应用配置与缓存。"
   fi
   rm -f "$CTL_BIN"
-  echo "=== TimControl 已卸载完成！==="
+  echo "=== WANG Control 已卸载完成！==="
 }
 
 do_status() {
@@ -216,9 +236,9 @@ case "$CMD" in
   status)    do_status ;;
   *)
     cat <<EOF
-TimControl macOS 一键管理脚本
+WANG Control macOS 一键管理脚本
 用法:
-  $0 install   [--token ghp_xxx] [--repo owner/repo]   一键下载安装最新版 TimControl.app
+  $0 install   [--token ghp_xxx] [--repo owner/repo]   一键下载安装最新版 WangControl.app
   $0 upgrade   [--force]                               一键升级到 GitHub 最新版本
   $0 uninstall [--purge]                               一键卸载（加 --purge 连同配置清理）
   $0 status                                            查看当前版本与最新版本

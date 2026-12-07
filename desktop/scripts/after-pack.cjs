@@ -1,6 +1,6 @@
 // electron-builder afterPack hook:
 // Patches the Mach-O LC_UUID of Electron's main executable (and helpers) to a unique,
-// deterministic UUID derived from com.timcontrol.desktop so macOS 15 Sequoia never suffers
+// deterministic UUID derived from com.wangcontrol.desktop so macOS 15 Sequoia never suffers
 // from the Electron LC_UUID collision bug that silently hides apps from Privacy -> Local Network
 // and drops LAN TCP connections with EHOSTUNREACH!
 const crypto = require('node:crypto');
@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const BUNDLE_ID = 'com.timcontrol.desktop';
+const BUNDLE_ID = 'com.wangcontrol.desktop';
 const MH_MAGIC_64 = 0xfeedfacf;
 const FAT_MAGIC = 0xcafebabe;
 const FAT_CIGAM = 0xbebafeca;

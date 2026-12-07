@@ -9,14 +9,17 @@ import (
 	"os"
 	"time"
 
-	"github.com/timcontrol/timcontrol/internal/session"
-	"github.com/timcontrol/timcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/internal/session"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-const winServiceName = "TimControlAgent"
+const (
+	winServiceName       = "WangControlAgent"
+	legacyWinServiceName = "TimControlAgent"
+)
 
 type winService struct {
 	cfg *config.AgentConfig
@@ -99,19 +102,22 @@ func installWindowsService(cfgPath string) error {
 	}
 	defer m.Disconnect()
 
-	if existing, err := m.OpenService(winServiceName); err == nil {
-		_, _ = existing.Control(svc.Stop)
-		time.Sleep(1 * time.Second)
-		_ = existing.Delete()
-		_ = existing.Close()
-		time.Sleep(1 * time.Second)
+	// Stop & clean up both current and legacy service names cleanly before creating WangControlAgent
+	for _, oldName := range []string{winServiceName, legacyWinServiceName} {
+		if existing, err := m.OpenService(oldName); err == nil {
+			_, _ = existing.Control(svc.Stop)
+			time.Sleep(1 * time.Second)
+			_ = existing.Delete()
+			_ = existing.Close()
+			time.Sleep(1 * time.Second)
+		}
 	}
 
 	s, err := m.CreateService(
 		winServiceName,
 		exePath,
 		mgr.Config{
-			DisplayName:      "TimControl Remote Desktop Agent",
+			DisplayName:      "WANG Control Remote Desktop Agent",
 			Description:      "Full-privilege remote control service (LAN direct + VPS encrypted relay, UAC/Winlogon support)",
 			StartType:        mgr.StartAutomatic,
 			ServiceStartName: "LocalSystem",
@@ -133,7 +139,7 @@ func installWindowsService(cfgPath string) error {
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("service created but start failed: %w", err)
 	}
-	log.Printf("TimControl Windows Service (%s) installed as LocalSystem and started!", winServiceName)
+	log.Printf("WANG Control Windows Service (%s) installed as LocalSystem and started!", winServiceName)
 	return nil
 }
 
@@ -155,6 +161,6 @@ func uninstallWindowsService() error {
 	if err := s.Delete(); err != nil {
 		return err
 	}
-	log.Printf("TimControl Windows Service (%s) uninstalled.", winServiceName)
+	log.Printf("WANG Control Windows Service (%s) uninstalled.", winServiceName)
 	return nil
 }

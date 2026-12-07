@@ -16,7 +16,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
-	"github.com/timcontrol/timcontrol/internal/capture"
+	"github.com/wangcontrol/wangcontrol/internal/capture"
 	"golang.org/x/sys/windows"
 )
 

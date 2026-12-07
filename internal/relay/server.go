@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 var upgrader = websocket.Upgrader{
@@ -59,7 +59,7 @@ type pendingTunnel struct {
 	mu         sync.Mutex
 }
 
-// Server is the lightweight TimControl VPS Rendezvous & Encrypted Tunnel Relay.
+// Server is the lightweight WANG Control VPS Rendezvous & Encrypted Tunnel Relay.
 type Server struct {
 	secret string
 
@@ -135,7 +135,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":             true,
-		"service":        "timcontrol-relay",
+		"service":        "wangcontrol-relay",
 		"version":        config.Version,
 		"online_devices": online,
 		"total_devices":  total,

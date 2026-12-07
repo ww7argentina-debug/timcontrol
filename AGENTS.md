@@ -15,9 +15,9 @@
 
 ## 2. Branding & Internal Identifiers
 - Visible UI branding everywhere (Mac & Windows): **`WANG Control`** (icon shows `WANG control`).
-- Internal identifiers remain `TimControl.app`, `com.timcontrol.desktop`, `TimControlAgent`, and `timcontrol_*` storage keys so upgrades and macOS Local Network permissions never break.
+- Canonical identifiers (as of `v1.0.0`, repo `wwintj/wangcontrol`): `WangControl.app`, `com.wangcontrol.desktop`, `WangControlAgent`, `wangcontrol-agent` / `wangcontrol-relay` / `wangcontrol-ctl`, `/etc/wangcontrol/`, `C:\ProgramData\WangControl\`, and `wangcontrol_*` storage keys (with automatic zero-loss read/copy migration from legacy `TimControl` / `timcontrol_*` paths, and E2EE wire handshake magic preserved for seamless cross-version upgrades).
 - Never show `GitHub`, repository owner/name, or `Token` copy in user-facing UI (this is a private personal app; background auto-update config stays silent).
-- Preserve macOS 15 Sequoia `LC_UUID` patching + network entitlements re-signing in `desktop/scripts/afterPack.cjs`.
+- Preserve macOS 15 Sequoia `LC_UUID` patching + network entitlements re-signing in `desktop/scripts/after-pack.cjs`.
 
 ## 3. Modal & Dialog Dismissal Standard (MANDATORY)
 - **NEVER close modals or dialogs when clicking outside on the backdrop/overlay (or accidentally pressing `Escape`).**

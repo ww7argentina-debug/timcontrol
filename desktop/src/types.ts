@@ -65,7 +65,7 @@ export interface MainWSEvent {
 
 declare global {
   interface Window {
-    timcontrol?: {
+    wangcontrol?: {
       platform: string;
       getVersion: () => Promise<string>;
       discoverLAN: (

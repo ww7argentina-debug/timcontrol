@@ -5,10 +5,10 @@ import (
 	"image"
 	"sync"
 
-	"github.com/timcontrol/timcontrol/internal/capture"
-	"github.com/timcontrol/timcontrol/internal/clipboard"
-	"github.com/timcontrol/timcontrol/internal/input"
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/internal/capture"
+	"github.com/wangcontrol/wangcontrol/internal/clipboard"
+	"github.com/wangcontrol/wangcontrol/internal/input"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 // RawCapturer is an optional interface implemented by backends that can expose raw RGBA frames

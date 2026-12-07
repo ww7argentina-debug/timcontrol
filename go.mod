@@ -1,4 +1,4 @@
-module github.com/timcontrol/timcontrol
+module github.com/wangcontrol/wangcontrol
 
 go 1.27.4
 

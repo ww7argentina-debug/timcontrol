@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 // sharedCollector is a process-wide singleton so CPU/network/process deltas are tracked smoothly.

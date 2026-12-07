@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 const (
@@ -358,7 +358,7 @@ func fetchGeoInfo(ctx context.Context) GeoInfo {
 
 	// Primary: ipwho.is (HTTPS, free, returns country_code, country, city, latitude, longitude)
 	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ipwho.is/", nil); err == nil {
-		req.Header.Set("User-Agent", "TimControl/1.0")
+		req.Header.Set("User-Agent", "WangControl/1.0")
 		if resp, err := client.Do(req); err == nil {
 			body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
@@ -386,7 +386,7 @@ func fetchGeoInfo(ctx context.Context) GeoInfo {
 
 	// Fallback: get.geojs.io (HTTPS, free)
 	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://get.geojs.io/v1/ip/geo.json", nil); err == nil {
-		req.Header.Set("User-Agent", "TimControl/1.0")
+		req.Header.Set("User-Agent", "WangControl/1.0")
 		if resp, err := client.Do(req); err == nil {
 			body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()

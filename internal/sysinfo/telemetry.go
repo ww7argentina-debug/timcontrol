@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 // TelemetryOptions configures background live telemetry & WAN probing.

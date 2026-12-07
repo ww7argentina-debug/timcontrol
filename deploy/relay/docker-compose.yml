@@ -1,15 +1,15 @@
 services:
-  timcontrol-relay:
+  wangcontrol-relay:
     image: golang:1.24-alpine
-    container_name: timcontrol-relay
+    container_name: wangcontrol-relay
     restart: unless-stopped
     working_dir: /app
     volumes:
       - ../../:/app:ro
       - ./relay-data:/data
     environment:
-      - TIMCONTROL_LISTEN=:17880
-      - TIMCONTROL_RELAY_SECRET=${TIMCONTROL_RELAY_SECRET:-change-me-strong-secret}
-    command: ["sh", "-c", "go build -o /tmp/timcontrol-relay ./cmd/relay && exec /tmp/timcontrol-relay --config /data/relay.json"]
+      - WANGCONTROL_LISTEN=:17880
+      - WANGCONTROL_RELAY_SECRET=${WANGCONTROL_RELAY_SECRET:-change-me-strong-secret}
+    command: ["sh", "-c", "go build -o /tmp/wangcontrol-relay ./cmd/relay && exec /tmp/wangcontrol-relay --config /data/relay.json"]
     ports:
       - "17880:17880"

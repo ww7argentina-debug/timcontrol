@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"github.com/timcontrol/timcontrol/internal/session"
+	"github.com/wangcontrol/wangcontrol/internal/session"
 )
 
 var defaultSTUNServers = []string{
@@ -37,7 +37,7 @@ func (a *Agent) acceptWebRTCOffer(offerSDP string) (string, error) {
 	}()
 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		if dc.Label() != "timcontrol" {
+		if dc.Label() != "wangcontrol" && dc.Label() != "timcontrol" {
 			return
 		}
 		var transport *session.DataChannelTransport

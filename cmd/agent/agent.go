@@ -17,12 +17,12 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/timcontrol/timcontrol/internal/session"
-	hoststats "github.com/timcontrol/timcontrol/internal/sysinfo"
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/protocol"
-	"github.com/timcontrol/timcontrol/pkg/sysinfo"
-	"github.com/timcontrol/timcontrol/pkg/updater"
+	"github.com/wangcontrol/wangcontrol/internal/session"
+	hoststats "github.com/wangcontrol/wangcontrol/internal/sysinfo"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/sysinfo"
+	"github.com/wangcontrol/wangcontrol/pkg/updater"
 )
 
 var directUpgrader = websocket.Upgrader{
@@ -129,7 +129,7 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 
 func (a *Agent) Run(ctx context.Context) error {
 	priv, label := sysinfo.PrivilegeStatus()
-	log.Printf("TimControl Agent v%s starting", config.Version)
+	log.Printf("WANG Control Agent v%s starting", config.Version)
 	log.Printf("  Device:     %s (ID: %s, Group: %s)", a.cfg.DeviceName, a.cfg.DeviceID, a.cfg.Group)
 	log.Printf("  Privilege:  %s (privileged=%v)", label, priv)
 	log.Printf("  LAN IPs:    %v (port %d)", sysinfo.LocalIPv4s(), a.cfg.LANPort)
@@ -284,7 +284,8 @@ func (a *Agent) serveLANBeacon(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		if strings.TrimSpace(string(buf[:n])) == "TIMCONTROL_DISCOVER" {
+		msg := strings.TrimSpace(string(buf[:n]))
+		if msg == "WANGCONTROL_DISCOVER" || msg == "TIMCONTROL_DISCOVER" {
 			data, err := json.Marshal(a.deviceInfo())
 			if err == nil {
 				_, _ = pc.WriteTo(data, addr)
@@ -394,7 +395,7 @@ func (a *Agent) syncColocatedRelayOnce(ctx context.Context) {
 	case <-time.After(4 * time.Second):
 	}
 
-	const relayBin = "/usr/local/bin/timcontrol-relay"
+	const relayBin = "/usr/local/bin/wangcontrol-relay"
 	if _, err := os.Stat(relayBin); err != nil {
 		return
 	}
@@ -434,23 +435,23 @@ func (a *Agent) syncColocatedRelayOnce(ctx context.Context) {
 	}
 	decErr := json.NewDecoder(resp.Body).Decode(&health)
 	_ = resp.Body.Close()
-	if decErr != nil || health.Service != "timcontrol-relay" || health.Version == "" {
+	if decErr != nil || (health.Service != "wangcontrol-relay" && health.Service != "timcontrol-relay") || health.Version == "" {
 		return
 	}
 	if compareSemverLoose(health.Version, config.Version) >= 0 {
 		return
 	}
 
-	log.Printf("[agent] co-located timcontrol-relay is v%s (< v%s); auto-upgrading relay binary...", health.Version, config.Version)
+	log.Printf("[agent] co-located wangcontrol-relay is v%s (< v%s); auto-upgrading relay binary...", health.Version, config.Version)
 	res, err := updater.UpgradeExecutableAt("relay", relayBin, health.Version, a.cfg.GitHubRepo, a.cfg.GitHubToken, false)
 	if err != nil {
 		log.Printf("[agent] co-located relay auto-upgrade skipped: %v", err)
 		return
 	}
 	if res != nil && res.Updated {
-		log.Printf("[agent] co-located timcontrol-relay upgraded to v%s; restarting timcontrol-relay service...", res.LatestVersion)
+		log.Printf("[agent] co-located wangcontrol-relay upgraded to v%s; restarting wangcontrol-relay service...", res.LatestVersion)
 		if err := updater.RestartServiceNow("relay"); err != nil {
-			log.Printf("[agent] failed to restart timcontrol-relay: %v", err)
+			log.Printf("[agent] failed to restart wangcontrol-relay: %v", err)
 		}
 	}
 }

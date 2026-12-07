@@ -14,11 +14,11 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { TimControlSession } from '../lib/connection';
+import { WangControlSession } from '../lib/connection';
 import { base64ToBytes, bytesToBase64 } from '../lib/protocol';
 
 interface RemoteTerminalProps {
-  session: TimControlSession | null;
+  session: WangControlSession | null;
   connected: boolean;
   active: boolean;
   termId: string;
@@ -47,8 +47,8 @@ interface ContextMenuState {
 
 async function readClipboardText(): Promise<string> {
   try {
-    if (window.timcontrol?.readClipboard) {
-      return (await window.timcontrol.readClipboard()) || '';
+    if (window.wangcontrol?.readClipboard) {
+      return (await window.wangcontrol.readClipboard()) || '';
     }
   } catch {
     // fallback below
@@ -66,8 +66,8 @@ async function readClipboardText(): Promise<string> {
 async function writeClipboardText(text: string): Promise<void> {
   if (!text) return;
   try {
-    if (window.timcontrol?.writeClipboard) {
-      await window.timcontrol.writeClipboard(text);
+    if (window.wangcontrol?.writeClipboard) {
+      await window.wangcontrol.writeClipboard(text);
       return;
     }
   } catch {
@@ -86,7 +86,7 @@ interface TerminalInstanceProps {
   pane: TermPane;
   visible: boolean;
   connected: boolean;
-  session: TimControlSession | null;
+  session: WangControlSession | null;
   isMac: boolean;
   registerListener: (fn: (id: string, dataB64: string) => void) => () => void;
   onRequestRestart: (paneKey: string) => void;

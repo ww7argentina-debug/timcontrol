@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 func TestGetWindowsDisplayScale(t *testing.T) {

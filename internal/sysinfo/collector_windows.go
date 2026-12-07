@@ -14,7 +14,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 	"golang.org/x/sys/windows"
 )
 

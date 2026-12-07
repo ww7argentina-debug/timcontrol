@@ -4,5 +4,5 @@ package main
 
 import _ "embed"
 
-//go:embed timcontrol-agent.exe
+//go:embed wangcontrol-agent.exe
 var embeddedAgent []byte

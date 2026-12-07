@@ -10,8 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/updater"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/updater"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion || (flag.NArg() > 0 && flag.Arg(0) == "version") {
-		fmt.Printf("timcontrol-agent v%s\n", config.Version)
+		fmt.Printf("wangcontrol-agent v%s\n", config.Version)
 		return
 	}
 
@@ -58,26 +58,32 @@ func main() {
 		log.Fatalf("load config (%s): %v", *cfgPath, err)
 	}
 
-	// Environment variable overrides
-	if v := os.Getenv("TIMCONTROL_RELAY_URL"); v != "" {
+	// Environment variable overrides (WANGCONTROL_* with TIMCONTROL_* legacy fallback)
+	getEnv := func(primary, legacy string) string {
+		if v := os.Getenv(primary); v != "" {
+			return v
+		}
+		return os.Getenv(legacy)
+	}
+	if v := getEnv("WANGCONTROL_RELAY_URL", "TIMCONTROL_RELAY_URL"); v != "" {
 		cfg.RelayURL = v
 	}
-	if v := os.Getenv("TIMCONTROL_RELAY_SECRET"); v != "" {
+	if v := getEnv("WANGCONTROL_RELAY_SECRET", "TIMCONTROL_RELAY_SECRET"); v != "" {
 		cfg.RelaySecret = v
 	}
-	if v := os.Getenv("TIMCONTROL_ACCESS_SECRET"); v != "" {
+	if v := getEnv("WANGCONTROL_ACCESS_SECRET", "TIMCONTROL_ACCESS_SECRET"); v != "" {
 		cfg.AccessSecret = v
 	}
-	if v := os.Getenv("TIMCONTROL_NAME"); v != "" {
+	if v := getEnv("WANGCONTROL_NAME", "TIMCONTROL_NAME"); v != "" {
 		cfg.DeviceName = v
 	}
-	if v := os.Getenv("TIMCONTROL_GROUP"); v != "" {
+	if v := getEnv("WANGCONTROL_GROUP", "TIMCONTROL_GROUP"); v != "" {
 		cfg.Group = v
 	}
-	if v := os.Getenv("TIMCONTROL_GITHUB_REPO"); v != "" {
+	if v := getEnv("WANGCONTROL_GITHUB_REPO", "TIMCONTROL_GITHUB_REPO"); v != "" {
 		cfg.GitHubRepo = v
 	}
-	if v := os.Getenv("TIMCONTROL_GITHUB_TOKEN"); v != "" {
+	if v := getEnv("WANGCONTROL_GITHUB_TOKEN", "TIMCONTROL_GITHUB_TOKEN"); v != "" {
 		cfg.GitHubToken = v
 	}
 
@@ -136,7 +142,7 @@ func main() {
 			}
 			fmt.Println(res.Message)
 			if res.Updated {
-				fmt.Println("正在自动重启 TimControl Agent 服务...")
+				fmt.Println("正在自动重启 WANG Control Agent 服务...")
 				_ = updater.RestartServiceNow("agent")
 			}
 			return

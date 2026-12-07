@@ -120,11 +120,19 @@ function getOrderedMountedRelays(
 }
 
 const RELAY_VPS_GROUP_KEY = '__relay_vps__';
-const COLLAPSED_GROUPS_KEY = 'timcontrol_collapsed_groups_v1';
+const COLLAPSED_GROUPS_KEY = 'wangcontrol_collapsed_groups_v1';
+const LEGACY_COLLAPSED_GROUPS_KEY = 'timcontrol_collapsed_groups_v1';
 
 function loadCollapsedGroups(): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem(COLLAPSED_GROUPS_KEY);
+    let raw = localStorage.getItem(COLLAPSED_GROUPS_KEY);
+    if (raw === null) {
+      const legacy = localStorage.getItem(LEGACY_COLLAPSED_GROUPS_KEY);
+      if (legacy !== null) {
+        localStorage.setItem(COLLAPSED_GROUPS_KEY, legacy);
+        raw = legacy;
+      }
+    }
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>;

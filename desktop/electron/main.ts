@@ -8,7 +8,53 @@ import { promisify } from 'node:util';
 import WebSocket from 'ws';
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_GITHUB_REPO = 'ww7argentina-debug/timcontrol';
+const DEFAULT_GITHUB_REPO = 'wwintj/wangcontrol';
+
+function normalizeRepo(repo?: string): string {
+  const clean = (repo || '').trim();
+  if (!clean) return DEFAULT_GITHUB_REPO;
+  const lower = clean.toLowerCase();
+  if (lower === 'ww7argentina-debug/timcontrol' || lower === 'wwintj/timcontrol') {
+    return DEFAULT_GITHUB_REPO;
+  }
+  return clean;
+}
+
+// One-time zero-loss migration from legacy TimControl Electron userData directory
+// (macOS: ~/Library/Application Support/TimControl -> WangControl,
+//  Windows: %APPDATA%\TimControl -> WangControl) before Chromium opens LevelDB.
+function migrateLegacyUserData() {
+  try {
+    const appData = app.getPath('appData');
+    const currentUserData = app.getPath('userData');
+    const targetLS = path.join(currentUserData, 'Local Storage');
+    if (fs.existsSync(targetLS)) {
+      try {
+        if (fs.readdirSync(targetLS).length > 0) return;
+      } catch {
+        return;
+      }
+    }
+    const candidates = [
+      path.join(appData, 'TimControl'),
+      path.join(appData, 'timcontrol-desktop'),
+    ];
+    for (const legacyDir of candidates) {
+      if (path.resolve(legacyDir) === path.resolve(currentUserData)) continue;
+      const legacyLS = path.join(legacyDir, 'Local Storage');
+      if (fs.existsSync(legacyLS)) {
+        fs.mkdirSync(currentUserData, { recursive: true });
+        fs.cpSync(legacyLS, targetLS, { recursive: true });
+        console.log(`[wangcontrol] Migrated legacy Local Storage from ${legacyDir} -> ${currentUserData}`);
+        return;
+      }
+    }
+  } catch (err) {
+    console.warn('[wangcontrol] Legacy userData migration skipped:', err);
+  }
+}
+
+migrateLegacyUserData();
 
 let mainWindow: BrowserWindow | null = null;
 const mainSockets = new Map<number, { ws: WebSocket; sender: Electron.WebContents }>();
@@ -66,11 +112,11 @@ function createWindow() {
   });
 
   mainWindow.on('enter-full-screen', () => {
-    mainWindow?.webContents.send('timcontrol:fullscreen-changed', true);
+    mainWindow?.webContents.send('wangcontrol:fullscreen-changed', true);
   });
 
   mainWindow.on('leave-full-screen', () => {
-    mainWindow?.webContents.send('timcontrol:fullscreen-changed', false);
+    mainWindow?.webContents.send('wangcontrol:fullscreen-changed', false);
   });
 
   mainWindow.on('closed', () => {
@@ -196,7 +242,7 @@ async function probeAgentHTTP(ip: string, port = 17890, timeoutMs = 600): Promis
       return dev;
     }
   } catch {
-    // host not running TimControl Agent
+    // host not running WANG Control Agent
   } finally {
     clearTimeout(timer);
   }
@@ -298,23 +344,26 @@ function udpBroadcastDiscover(
     );
 
     const sendAll = () => {
-      const payload = Buffer.from('TIMCONTROL_DISCOVER');
+      // Send both new and legacy discovery beacons so v1.0.0 discovers both v1.x and v0.6.x agents on LAN
+      const payloads = [Buffer.from('WANGCONTROL_DISCOVER'), Buffer.from('TIMCONTROL_DISCOVER')];
       for (const target of targets) {
-        try {
-          sock.send(payload, 0, payload.length, 17891, target, () => {
-            // ignore individual target send errors (common on macOS multi-interface / VPN)
-          });
-        } catch {
-          // ignore
+        for (const payload of payloads) {
+          try {
+            sock.send(payload, 0, payload.length, 17891, target, () => {
+              // ignore individual target send errors (common on macOS multi-interface / VPN)
+            });
+          } catch {
+            // ignore
+          }
         }
       }
-      // On macOS 15 Sequoia, sending a standard mDNS PTR query for _timcontrol._tcp.local
+      // On macOS 15 Sequoia, sending a standard mDNS PTR query for _wangcontrol._tcp.local
       // to 224.0.0.251:5353 triggers the OS "Allow Local Network" prompt and registers
-      // TimControl cleanly in System Settings -> Privacy & Security -> Local Network!
+      // WANG Control cleanly in System Settings -> Privacy & Security -> Local Network!
       if (process.platform === 'darwin') {
         const mdnsQuery = Buffer.from([
           0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-          11, ...Buffer.from('_timcontrol'),
+          12, ...Buffer.from('_wangcontrol'),
           4, ...Buffer.from('_tcp'),
           5, ...Buffer.from('local'),
           0x00,
@@ -409,14 +458,14 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   }
 
-  ipcMain.handle('timcontrol:discover-lan', async (_ev, knownTargets?: KnownLanTarget[]) =>
+  ipcMain.handle('wangcontrol:discover-lan', async (_ev, knownTargets?: KnownLanTarget[]) =>
     discoverLANDevices(Array.isArray(knownTargets) ? knownTargets : [])
   );
 
   // Direct Node.js WebSocket bridge in Main Process:
   // Bypasses macOS System Proxy (Clash/Surge/Mihomo) and Chromium Helper Local-Network restrictions
   // so LAN IPv4 & Public IPv6 direct connections work with 100% reliability!
-  ipcMain.handle('timcontrol:ws-open', (ev, url: string, timeoutMs = 4000) => {
+  ipcMain.handle('wangcontrol:ws-open', (ev, url: string, timeoutMs = 4000) => {
     const sender = ev.sender;
     return new Promise<{ id: number }>((resolve, reject) => {
       let settled = false;
@@ -470,16 +519,16 @@ app.whenReady().then(() => {
                 : Buffer.from(data);
             const copy = new Uint8Array(buf.byteLength);
             copy.set(buf);
-            sender.send('timcontrol:ws-event', { id, type: 'binary', binary: copy });
+            sender.send('wangcontrol:ws-event', { id, type: 'binary', binary: copy });
           } else {
-            sender.send('timcontrol:ws-event', { id, type: 'text', text: data.toString() });
+            sender.send('wangcontrol:ws-event', { id, type: 'text', text: data.toString() });
           }
         });
 
         ws.on('close', (code, reasonBuf) => {
           mainSockets.delete(id);
           if (!sender.isDestroyed()) {
-            sender.send('timcontrol:ws-event', {
+            sender.send('wangcontrol:ws-event', {
               id,
               type: 'close',
               reason: reasonBuf?.toString() || String(code),
@@ -512,7 +561,7 @@ app.whenReady().then(() => {
     });
   });
 
-  ipcMain.on('timcontrol:ws-send-text', (_ev, id: number, text: string) => {
+  ipcMain.on('wangcontrol:ws-send-text', (_ev, id: number, text: string) => {
     const entry = mainSockets.get(id);
     if (entry && entry.ws.readyState === WebSocket.OPEN) {
       try {
@@ -523,7 +572,7 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.on('timcontrol:ws-send-bin', (_ev, id: number, data: Uint8Array) => {
+  ipcMain.on('wangcontrol:ws-send-bin', (_ev, id: number, data: Uint8Array) => {
     const entry = mainSockets.get(id);
     if (entry && entry.ws.readyState === WebSocket.OPEN && data) {
       try {
@@ -534,7 +583,7 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.on('timcontrol:ws-close', (_ev, id: number) => {
+  ipcMain.on('wangcontrol:ws-close', (_ev, id: number) => {
     const entry = mainSockets.get(id);
     if (entry) {
       mainSockets.delete(id);
@@ -545,10 +594,10 @@ app.whenReady().then(() => {
       }
     }
   });
-  ipcMain.handle('timcontrol:open-rdp', async (_ev, host: string) => {
+  ipcMain.handle('wangcontrol:open-rdp', async (_ev, host: string) => {
     const cleanHost = (host || '').trim();
     if (!cleanHost) return { ok: false, error: '无效主机地址' };
-    const rdpPath = path.join(os.tmpdir(), `timcontrol-${cleanHost.replace(/[^a-zA-Z0-9.-]/g, '_')}.rdp`);
+    const rdpPath = path.join(os.tmpdir(), `wangcontrol-${cleanHost.replace(/[^a-zA-Z0-9.-]/g, '_')}.rdp`);
     const content = [
       `full address:s:${cleanHost}:3389`,
       'prompt for credentials:i:1',
@@ -569,11 +618,11 @@ app.whenReady().then(() => {
     }
     return { ok: true };
   });
-  ipcMain.handle('timcontrol:clipboard-read', () => clipboard.readText());
-  ipcMain.handle('timcontrol:clipboard-write', (_ev, text: string) => {
+  ipcMain.handle('wangcontrol:clipboard-read', () => clipboard.readText());
+  ipcMain.handle('wangcontrol:clipboard-write', (_ev, text: string) => {
     clipboard.writeText(text || '');
   });
-  ipcMain.handle('timcontrol:clipboard-read-payload', () => {
+  ipcMain.handle('wangcontrol:clipboard-read-payload', () => {
     const formats = clipboard.availableFormats();
     const text = clipboard.readText() || '';
     const img = clipboard.readImage();
@@ -606,7 +655,7 @@ app.whenReady().then(() => {
     return {};
   });
   ipcMain.handle(
-    'timcontrol:clipboard-write-payload',
+    'wangcontrol:clipboard-write-payload',
     (_ev, payload: { text?: string; image_base64?: string; image_mime?: string }) => {
       if (payload?.image_base64) {
         try {
@@ -625,24 +674,24 @@ app.whenReady().then(() => {
       }
     }
   );
-  ipcMain.handle('timcontrol:platform', () => process.platform);
-  ipcMain.handle('timcontrol:version', () => app.getVersion());
-  ipcMain.handle('timcontrol:toggle-fullscreen', () => {
+  ipcMain.handle('wangcontrol:platform', () => process.platform);
+  ipcMain.handle('wangcontrol:version', () => app.getVersion());
+  ipcMain.handle('wangcontrol:toggle-fullscreen', () => {
     if (!mainWindow) return false;
     const next = !mainWindow.isFullScreen();
     mainWindow.setFullScreen(next);
     return next;
   });
-  ipcMain.handle('timcontrol:is-fullscreen', () => {
+  ipcMain.handle('wangcontrol:is-fullscreen', () => {
     return mainWindow ? mainWindow.isFullScreen() : false;
   });
 
-  ipcMain.handle('timcontrol:check-update', async (_ev, opts: { repo?: string; token?: string }) => {
-    const repo = (opts?.repo || DEFAULT_GITHUB_REPO).trim();
+  ipcMain.handle('wangcontrol:check-update', async (_ev, opts: { repo?: string; token?: string }) => {
+    const repo = normalizeRepo(opts?.repo);
     const token = (opts?.token || '').trim();
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': `TimControl/${app.getVersion()}`,
+      'User-Agent': `WangControl/${app.getVersion()}`,
     };
     if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -678,7 +727,7 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle(
-    'timcontrol:install-update',
+    'wangcontrol:install-update',
     async (_ev, opts: { assetUrl: string; browserUrl: string; assetName: string; token?: string }) => {
       if (!opts.assetUrl) {
         await shell.openExternal(opts.browserUrl);
@@ -686,7 +735,7 @@ app.whenReady().then(() => {
       }
 
       const headers: Record<string, string> = {
-        'User-Agent': `TimControl/${app.getVersion()}`,
+        'User-Agent': `WangControl/${app.getVersion()}`,
       };
       if (opts.token) {
         headers.Authorization = `Bearer ${opts.token.trim()}`;
@@ -700,30 +749,35 @@ app.whenReady().then(() => {
       const buf = Buffer.from(await resp.arrayBuffer());
 
       if (process.platform === 'darwin') {
-        const tmpDmg = path.join(os.tmpdir(), `timcontrol-update-${Date.now()}.dmg`);
-        const mntDir = path.join(os.tmpdir(), `timcontrol-mnt-${Date.now()}`);
+        const tmpDmg = path.join(os.tmpdir(), `wangcontrol-update-${Date.now()}.dmg`);
+        const mntDir = path.join(os.tmpdir(), `wangcontrol-mnt-${Date.now()}`);
         fs.writeFileSync(tmpDmg, buf);
         fs.mkdirSync(mntDir, { recursive: true });
         try {
           await execFileAsync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mntDir, tmpDmg]);
-          const srcApp = path.join(mntDir, 'TimControl.app');
-          const dstApp = '/Applications/TimControl.app';
+          const srcApp = path.join(mntDir, 'WangControl.app');
+          const dstApp = '/Applications/WangControl.app';
           await execFileAsync('rm', ['-rf', dstApp]);
           await execFileAsync('ditto', [srcApp, dstApp]);
           await execFileAsync('xattr', ['-cr', dstApp]).catch(() => {});
           await execFileAsync('touch', [dstApp]).catch(() => {});
           // Keep the CI unique-LC_UUID + entitlements signature intact; if user installed a persistent
-          // local signing cert ("TimControl Local Sign"), re-sign preserving entitlements so macOS 15
-          // keeps the Local Network grant permanently across upgrades!
+          // local signing cert ("WangControl Local Sign" or legacy "TimControl Local Sign"), re-sign
+          // preserving entitlements so macOS 15 keeps the Local Network grant permanently across upgrades!
           try {
             const { stdout } = await execFileAsync('security', ['find-identity', '-v', '-p', 'codesigning']);
-            if (stdout.includes('TimControl Local Sign')) {
+            const localCert = stdout.includes('WangControl Local Sign')
+              ? 'WangControl Local Sign'
+              : stdout.includes('TimControl Local Sign')
+                ? 'TimControl Local Sign'
+                : '';
+            if (localCert) {
               await execFileAsync('codesign', [
                 '--force',
                 '--deep',
                 '--preserve-metadata=entitlements',
                 '--sign',
-                'TimControl Local Sign',
+                localCert,
                 dstApp,
               ]);
             }
@@ -736,13 +790,13 @@ app.whenReady().then(() => {
           fs.rmSync(mntDir, { recursive: true, force: true });
         }
         // Wait for current process to exit completely, then launch via `open` (WITHOUT `-n`)
-        // so macOS Dock keeps the running indicator dot cleanly attached to the pinned TimControl icon!
+        // so macOS Dock keeps the running indicator dot cleanly attached to the pinned WangControl icon!
         const pid = process.pid;
         const relauncher = spawn(
           '/bin/sh',
           [
             '-c',
-            `for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 ${pid} 2>/dev/null || break; sleep 0.2; done; open "/Applications/TimControl.app"`,
+            `for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 ${pid} 2>/dev/null || break; sleep 0.2; done; open "/Applications/WangControl.app"`,
           ],
           { detached: true, stdio: 'ignore' }
         );
@@ -753,7 +807,7 @@ app.whenReady().then(() => {
 
       // Windows portable client: download to Downloads folder and reveal
       const dlDir = app.getPath('downloads');
-      const outPath = path.join(dlDir, opts.assetName || 'TimControl-latest.exe');
+      const outPath = path.join(dlDir, opts.assetName || 'WangControl-latest.exe');
       fs.writeFileSync(outPath, buf);
       shell.showItemInFolder(outPath);
       return { ok: true, message: `新版客户端已下载到: ${outPath}` };

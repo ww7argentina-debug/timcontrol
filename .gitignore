@@ -22,6 +22,8 @@ desktop/release/
 desktop/.vite/
 
 # Local runtime configs & secrets
+wangcontrol-agent.json
+wangcontrol-relay.json
 timcontrol-agent.json
 timcontrol-relay.json
 *.key

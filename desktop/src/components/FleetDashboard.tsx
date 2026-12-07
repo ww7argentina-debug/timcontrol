@@ -51,9 +51,27 @@ export interface FleetDashboardProps {
   ) => Promise<{ succeeded: number; failed: number; error?: string }>;
 }
 
-const FLEET_THEME_KEY = 'timcontrol_fleet_theme_v1';
-const NODE_META_KEY = 'timcontrol_node_meta_v1';
-const PROBE_TARGETS_KEY = 'timcontrol_probe_targets_v1';
+const FLEET_THEME_KEY = 'wangcontrol_fleet_theme_v1';
+const LEGACY_FLEET_THEME_KEY = 'timcontrol_fleet_theme_v1';
+const NODE_META_KEY = 'wangcontrol_node_meta_v1';
+const LEGACY_NODE_META_KEY = 'timcontrol_node_meta_v1';
+const PROBE_TARGETS_KEY = 'wangcontrol_probe_targets_v1';
+const LEGACY_PROBE_TARGETS_KEY = 'timcontrol_probe_targets_v1';
+
+function readFleetStorage(newKey: string, legacyKey: string): string | null {
+  try {
+    const cur = localStorage.getItem(newKey);
+    if (cur !== null) return cur;
+    const legacy = localStorage.getItem(legacyKey);
+    if (legacy !== null) {
+      localStorage.setItem(newKey, legacy);
+      return legacy;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 const PROBE_PRESETS: Array<{ id: string; name: string; targets: ProbeTargetSpec[] }> = [
   {
@@ -92,7 +110,7 @@ type SortMode = 'default' | 'cpu' | 'mem' | 'speed' | 'traffic' | 'expiry';
 
 function loadFleetTheme(): 'dark' | 'light' {
   try {
-    const v = localStorage.getItem(FLEET_THEME_KEY);
+    const v = readFleetStorage(FLEET_THEME_KEY, LEGACY_FLEET_THEME_KEY);
     if (v === 'light' || v === 'dark') return v;
   } catch {
     // ignore
@@ -102,7 +120,7 @@ function loadFleetTheme(): 'dark' | 'light' {
 
 function loadNodeMetaMap(): Record<string, NodeLocalMeta> {
   try {
-    const raw = localStorage.getItem(NODE_META_KEY);
+    const raw = readFleetStorage(NODE_META_KEY, LEGACY_NODE_META_KEY);
     if (raw) return JSON.parse(raw);
   } catch {
     // ignore
@@ -112,7 +130,7 @@ function loadNodeMetaMap(): Record<string, NodeLocalMeta> {
 
 function loadSavedProbeTargets(): ProbeTargetSpec[] {
   try {
-    const raw = localStorage.getItem(PROBE_TARGETS_KEY);
+    const raw = readFleetStorage(PROBE_TARGETS_KEY, LEGACY_PROBE_TARGETS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as ProbeTargetSpec[];
       if (Array.isArray(parsed) && parsed.length > 0) {

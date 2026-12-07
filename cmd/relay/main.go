@@ -14,9 +14,9 @@ import (
 
 	"golang.org/x/crypto/acme/autocert"
 
-	"github.com/timcontrol/timcontrol/internal/relay"
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/updater"
+	"github.com/wangcontrol/wangcontrol/internal/relay"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/updater"
 )
 
 func addrPort(addr string) string {
@@ -67,7 +67,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion || (flag.NArg() > 0 && flag.Arg(0) == "version") {
-		fmt.Printf("timcontrol-relay v%s\n", config.Version)
+		fmt.Printf("wangcontrol-relay v%s\n", config.Version)
 		return
 	}
 
@@ -75,22 +75,28 @@ func main() {
 	if err != nil {
 		log.Fatalf("load relay config failed: %v", err)
 	}
-	if v := os.Getenv("TIMCONTROL_LISTEN"); v != "" {
+	getEnv := func(primary, legacy string) string {
+		if v := os.Getenv(primary); v != "" {
+			return v
+		}
+		return os.Getenv(legacy)
+	}
+	if v := getEnv("WANGCONTROL_LISTEN", "TIMCONTROL_LISTEN"); v != "" {
 		cfg.ListenAddr = v
 	}
-	if v := os.Getenv("TIMCONTROL_LOCAL_LISTEN"); v != "" {
+	if v := getEnv("WANGCONTROL_LOCAL_LISTEN", "TIMCONTROL_LOCAL_LISTEN"); v != "" {
 		cfg.LocalAddr = v
 	}
-	if v := os.Getenv("TIMCONTROL_RELAY_SECRET"); v != "" {
+	if v := getEnv("WANGCONTROL_RELAY_SECRET", "TIMCONTROL_RELAY_SECRET"); v != "" {
 		cfg.RelaySecret = v
 	}
-	if v := os.Getenv("TIMCONTROL_TLS_CERT"); v != "" {
+	if v := getEnv("WANGCONTROL_TLS_CERT", "TIMCONTROL_TLS_CERT"); v != "" {
 		cfg.TLSCert = v
 	}
-	if v := os.Getenv("TIMCONTROL_TLS_KEY"); v != "" {
+	if v := getEnv("WANGCONTROL_TLS_KEY", "TIMCONTROL_TLS_KEY"); v != "" {
 		cfg.TLSKey = v
 	}
-	if v := os.Getenv("TIMCONTROL_AUTO_TLS_DOMAIN"); v != "" {
+	if v := getEnv("WANGCONTROL_AUTO_TLS_DOMAIN", "TIMCONTROL_AUTO_TLS_DOMAIN"); v != "" {
 		cfg.AutoTLSDomain = v
 	}
 	if *listen != "" {
@@ -153,7 +159,7 @@ func main() {
 		}
 		fmt.Println(res.Message)
 		if res.Updated {
-			fmt.Println("正在自动重启 TimControl Relay 服务...")
+			fmt.Println("正在自动重启 WANG Control Relay 服务...")
 			_ = updater.RestartServiceNow("relay")
 		}
 		return
@@ -161,7 +167,7 @@ func main() {
 
 	srv := relay.NewServer(cfg.RelaySecret)
 	handler := srv.Handler()
-	log.Printf("TimControl Relay v%s starting on %s", config.Version, cfg.ListenAddr)
+	log.Printf("WANG Control Relay v%s starting on %s", config.Version, cfg.ListenAddr)
 	log.Printf("Config file: %s", *cfgPath)
 	if cfg.RelaySecret != "" {
 		log.Printf("Relay secret configured (length=%d). Set the same secret on Agents and Mac Client.", len(cfg.RelaySecret))

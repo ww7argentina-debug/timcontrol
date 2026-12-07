@@ -5,7 +5,7 @@ package capture
 import (
 	"image"
 
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 type stubCapturer struct{}

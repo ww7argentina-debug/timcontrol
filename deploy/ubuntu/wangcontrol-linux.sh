@@ -4,37 +4,41 @@ set -euo pipefail
 # WANG Control Ubuntu / Linux 一键安装与全生命周期管理工具
 #
 # 1) 家庭/局域网 Ubuntu/Debian 桌面一键安装（免手动 sudo，自动配置 X11 + 防火墙 + root 服务）：
-#   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh
+#   curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh
 #
 # 2) 公网 1C1G Ubuntu/Debian VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书/DNS）：
-#   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-vps --domain 你的域名
+#   curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh install-vps --domain 你的域名
 #
-# 3) 常用管理命令：
-#   sudo timcontrol-ctl status                                   # 查看状态、密钥与中转配置
-#   sudo timcontrol-ctl enable-tls --domain 你的域名              # 一键启用原生 443 TLS（自动匹配 acme.sh/Let's Encrypt 证书，零反代）
-#   sudo timcontrol-ctl detect-proxy [--domain 你的域名]          # 检测 80/443 反代、面板与 SSL 证书
-#   sudo timcontrol-ctl add-relay --relay URL --relay-secret S   # 为本机追加/更新备用中转（多中转容灾）
-#   sudo timcontrol-ctl upgrade [--force]                        # 一键在线升级
-#   sudo timcontrol-ctl install-desktop                          # 为无显示器服务器配置 1080p 虚拟桌面
-#   sudo timcontrol-ctl uninstall [--purge]                      # 一键卸载
+# 3) 从旧版 TimControl 一键无损迁移到 WANG Control（保留全部密钥、中转、证书、流量记录，支持远程终端内执行）：
+#   curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh migrate
+#
+# 4) 常用管理命令：
+#   sudo wangcontrol-ctl status                                   # 查看状态、密钥与中转配置
+#   sudo wangcontrol-ctl enable-tls --domain 你的域名              # 一键启用原生 443 TLS（自动匹配 acme.sh/Let's Encrypt 证书，零反代）
+#   sudo wangcontrol-ctl detect-proxy [--domain 你的域名]          # 检测 80/443 反代、面板与 SSL 证书
+#   sudo wangcontrol-ctl add-relay --relay URL --relay-secret S   # 为本机追加/更新备用中转（多中转容灾）
+#   sudo wangcontrol-ctl upgrade [--force]                        # 一键在线升级
+#   sudo wangcontrol-ctl install-desktop                          # 为无显示器服务器配置 1080p 虚拟桌面
+#   sudo wangcontrol-ctl uninstall [--purge]                      # 一键卸载
 
-DEFAULT_REPO="ww7argentina-debug/timcontrol"
-CONFIG_DIR="/etc/timcontrol"
+DEFAULT_REPO="wwintj/wangcontrol"
+CONFIG_DIR="/etc/wangcontrol"
+LEGACY_CONFIG_DIR="/etc/timcontrol"
 ENV_FILE="${CONFIG_DIR}/cli.env"
-CTL_BIN="/usr/local/bin/timcontrol-ctl"
-AGENT_BIN="/usr/local/bin/timcontrol-agent"
-RELAY_BIN="/usr/local/bin/timcontrol-relay"
+CTL_BIN="/usr/local/bin/wangcontrol-ctl"
+AGENT_BIN="/usr/local/bin/wangcontrol-agent"
+RELAY_BIN="/usr/local/bin/wangcontrol-relay"
 
 if [[ $EUID -ne 0 ]]; then
   _self_base="$(basename "$0" 2>/dev/null || echo bash)"
   if command -v sudo >/dev/null 2>&1 && [[ -f "$0" && "$_self_base" != "bash" && "$_self_base" != "sh" && "$_self_base" != "-bash" ]]; then
     exec sudo -E bash "$0" "$@"
   fi
-  echo "请使用 root 权限运行本脚本（非 root 用户请使用 curl ... -o /tmp/tc.sh && bash /tmp/tc.sh ... 或先切换 root）。" >&2
+  echo "请使用 root 权限运行本脚本（非 root 用户请使用 curl ... -o /tmp/wc.sh && bash /tmp/wc.sh ... 或先切换 root）。" >&2
   exit 1
 fi
 
-REPO="${TIMCONTROL_GITHUB_REPO:-$DEFAULT_REPO}"
+REPO="${WANGCONTROL_GITHUB_REPO:-${TIMCONTROL_GITHUB_REPO:-$DEFAULT_REPO}}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 RELAY_URL=""
 ADD_RELAY_URL=""
@@ -58,6 +62,9 @@ PURGE="0"
 if [[ -f "$ENV_FILE" ]]; then
   # shellcheck disable=SC1090
   source "$ENV_FILE"
+fi
+if [[ "$REPO" == "ww7argentina-debug/timcontrol" || "$REPO" == "wwintj/timcontrol" ]]; then
+  REPO="$DEFAULT_REPO"
 fi
 
 # Zero-arg or direct flag invocation defaults to install-agent (seamless curl | sudo bash!)
@@ -302,8 +309,8 @@ install_self_ctl() {
       install -m 0755 "$self_path" "$CTL_BIN"
     fi
   else
-    # Piped via `curl ... | sudo bash`: download script directly into timcontrol-ctl
-    download_asset "timcontrol-linux.sh" "$CTL_BIN" 2>/dev/null || true
+    # Piped via `curl ... | sudo bash`: download script directly into wangcontrol-ctl
+    download_asset "wangcontrol-linux.sh" "$CTL_BIN" 2>/dev/null || true
   fi
 }
 
@@ -553,7 +560,7 @@ detect_vps_proxy_and_tls() {
     if [[ -n "$dom" ]] && find_cert_pair_for_domain "$dom"; then
       echo "  [检测结论] 443 端口空闲且已发现现成域名证书！"
       echo "  ▶ 方式 A（最省内存 · 零反代原生 TLS，0 额外进程，自动热更新证书）："
-      echo "      sudo timcontrol-ctl enable-tls --domain ${dom}"
+      echo "      sudo wangcontrol-ctl enable-tls --domain ${dom}"
       echo "    （检测到证书：${FOUND_CERT}；执行后自动监听 443 并放行 iptables，Mac 填 wss://${dom}）"
       echo ""
       echo "  ▶ 方式 B（零 TLS 最快直用 · 端到端流量本就 AES-256-GCM 加密）："
@@ -570,7 +577,7 @@ detect_vps_proxy_and_tls() {
       echo "      }"
       echo "      CADDY"
       echo "      systemctl enable --now caddy && systemctl reload caddy"
-      echo "    （若已有证书也可用：sudo timcontrol-ctl enable-tls --domain ${display_dom} --cert 证书路径 --key 私钥路径）"
+      echo "    （若已有证书也可用：sudo wangcontrol-ctl enable-tls --domain ${display_dom} --cert 证书路径 --key 私钥路径）"
       echo ""
       echo "  ▶ 方式 B（零反代最快直用 · 端到端流量本就 AES-256-GCM 加密）："
       echo "    在云厂商安全组放行 TCP ${RELAY_PORT}，Mac 直接填写："
@@ -580,8 +587,8 @@ detect_vps_proxy_and_tls() {
         echo "      ws://${pub_ip}:${RELAY_PORT}"
       fi
     fi
-  elif [[ "$p443_lc" == *timcontrol-rela* ]]; then
-    echo "  [检测结论] 443 端口已由 WANG Control 原生 TLS 中转 (timcontrol-relay) 接管！"
+  elif [[ "$p443_lc" == *wangcontrol-rel* || "$p443_lc" == *timcontrol-rela* ]]; then
+    echo "  [检测结论] 443 端口已由 WANG Control 原生 TLS 中转 (wangcontrol-relay) 接管！"
     echo "  ▶ Mac 端直接填写：wss://${display_dom}（已启用证书自动热更新，零额外反代进程）"
   elif [[ "$p443_lc" == *nginx* || "$p443_lc" == *openresty* ]]; then
     echo "  [检测结论] 443 端口正由 Nginx / OpenResty 占用！"
@@ -637,7 +644,7 @@ setup_headless_desktop() {
     xserver-xorg-core xserver-xorg-video-dummy xserver-xorg-input-void \
     x11-xserver-utils dbus-x11 xfce4 xfce4-terminal xclip fonts-noto-cjk
 
-  cat >/etc/X11/xorg-timcontrol-dummy.conf <<'EOF'
+  cat >/etc/X11/xorg-wangcontrol-dummy.conf <<'EOF'
 Section "Device"
     Identifier "DummyDevice"
     Driver "dummy"
@@ -662,25 +669,25 @@ Section "Screen"
 EndSection
 EOF
 
-  cat >/usr/local/bin/timcontrol-start-desktop.sh <<'EOF'
+  cat >/usr/local/bin/wangcontrol-start-desktop.sh <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 export DISPLAY=:0
-Xorg :0 -config /etc/X11/xorg-timcontrol-dummy.conf -noreset +extension GLX +extension RANDR +extension RENDER +extension XTEST &
+Xorg :0 -config /etc/X11/xorg-wangcontrol-dummy.conf -noreset +extension GLX +extension RANDR +extension RENDER +extension XTEST &
 XPID=$!
 sleep 2
 exec dbus-launch --exit-with-session startxfce4
 wait $XPID
 EOF
-  chmod +x /usr/local/bin/timcontrol-start-desktop.sh
+  chmod +x /usr/local/bin/wangcontrol-start-desktop.sh
 
-  cat >/etc/systemd/system/timcontrol-desktop.service <<'EOF'
+  cat >/etc/systemd/system/wangcontrol-desktop.service <<'EOF'
 [Unit]
-Description=TimControl Headless Virtual Desktop (Xorg Dummy + XFCE4)
+Description=WANG Control Headless Virtual Desktop (Xorg Dummy + XFCE4)
 After=network.target
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/timcontrol-start-desktop.sh
+ExecStart=/usr/local/bin/wangcontrol-start-desktop.sh
 Restart=always
 RestartSec=3
 [Install]
@@ -688,8 +695,8 @@ WantedBy=multi-user.target
 EOF
 
   systemctl daemon-reload
-  systemctl enable --now timcontrol-desktop
-  systemctl restart timcontrol-agent 2>/dev/null || true
+  systemctl enable --now wangcontrol-desktop
+  systemctl restart wangcontrol-agent 2>/dev/null || true
   echo "无头虚拟桌面 (1920x1080) 已启动！"
 }
 
@@ -700,9 +707,9 @@ do_install_relay() {
   save_env
   install_self_ctl
 
-  echo "[Relay 1/4] 正在下载最新中转服务 timcontrol-relay-linux-${arch}..."
-  systemctl stop timcontrol-relay 2>/dev/null || true
-  download_asset "timcontrol-relay-linux-${arch}" "$RELAY_BIN"
+  echo "[Relay 1/4] 正在下载最新中转服务 wangcontrol-relay-linux-${arch}..."
+  systemctl stop wangcontrol-relay 2>/dev/null || true
+  download_asset "wangcontrol-relay-linux-${arch}" "$RELAY_BIN"
 
   echo "[Relay 2/4] 生成配置文件 ${CONFIG_DIR}/relay.json..."
   mkdir -p "$CONFIG_DIR"
@@ -724,9 +731,9 @@ EOF
   chmod 600 "${CONFIG_DIR}/relay.json"
 
   echo "[Relay 3/4] 注册并启动 systemd 服务..."
-  cat >/etc/systemd/system/timcontrol-relay.service <<EOF
+  cat >/etc/systemd/system/wangcontrol-relay.service <<EOF
 [Unit]
-Description=TimControl VPS Rendezvous & Encrypted Relay Server
+Description=WANG Control VPS Rendezvous & Encrypted Relay Server
 After=network-online.target
 Wants=network-online.target
 [Service]
@@ -739,7 +746,7 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now timcontrol-relay
+  systemctl enable --now wangcontrol-relay
 
   echo "[Relay 4/4] 放行系统防火墙端口 ${RELAY_PORT}/tcp..."
   open_firewall_tcp_port "$RELAY_PORT"
@@ -758,7 +765,7 @@ EOF
       echo "  Relay URL     : ws://${pub_ip}:${RELAY_PORT}"
     fi
     echo "  Relay Secret  : ${RELAY_SECRET}"
-    echo "  常用管理命令  : sudo timcontrol-ctl status | detect-proxy | upgrade"
+    echo "  常用管理命令  : sudo wangcontrol-ctl status | detect-proxy | upgrade"
     echo "================================================================"
     detect_vps_proxy_and_tls
   fi
@@ -771,9 +778,9 @@ do_install_agent() {
   save_env
   install_self_ctl
 
-  echo "[Agent 1/6] 正在下载最新被控端 timcontrol-agent-linux-${arch}..."
-  systemctl stop timcontrol-agent 2>/dev/null || true
-  download_asset "timcontrol-agent-linux-${arch}" "$AGENT_BIN"
+  echo "[Agent 1/6] 正在下载最新被控端 wangcontrol-agent-linux-${arch}..."
+  systemctl stop wangcontrol-agent 2>/dev/null || true
+  download_asset "wangcontrol-agent-linux-${arch}" "$AGENT_BIN"
 
   local is_headless="0"
   if [[ "$WITH_DESKTOP" != "1" ]] && ! has_graphical_desktop; then
@@ -786,7 +793,7 @@ do_install_agent() {
   else
     echo "[Agent 2/6] 启用内核 uinput 模块、剪贴板/中文输入与 H.264 编码组件..."
     modprobe uinput 2>/dev/null || true
-    echo "uinput" >/etc/modules-load.d/timcontrol-uinput.conf
+    echo "uinput" >/etc/modules-load.d/wangcontrol-uinput.conf
     if command -v apt-get >/dev/null 2>&1; then
       apt-get update -qq || true
       apt-get install -y -qq xclip xdotool ffmpeg >/dev/null 2>&1 || true
@@ -822,9 +829,9 @@ do_install_agent() {
   fi
 
   echo "[Agent 5/6] 注册并启动开机自启 root systemd 服务..."
-  cat >/etc/systemd/system/timcontrol-agent.service <<EOF
+  cat >/etc/systemd/system/wangcontrol-agent.service <<EOF
 [Unit]
-Description=TimControl Full-Privilege Remote Desktop Agent
+Description=WANG Control Full-Privilege Remote Desktop Agent
 After=network-online.target
 Wants=network-online.target
 [Service]
@@ -838,7 +845,7 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now timcontrol-agent
+  systemctl enable --now wangcontrol-agent
 
   if [[ "$NO_LAN" == "1" ]]; then
     echo "[Agent 6/6] 已禁用公网直连端口 17890（仅走加密中转，零额外端口暴露）..."
@@ -880,7 +887,7 @@ EOF
     echo "  桌面状态 (Display)  : ${desk_hint}"
     echo "----------------------------------------------------------------"
     echo "  Mac 端连接：打开 WANG Control -> 发现此设备 -> 粘贴上方密钥即可！"
-    echo "  常用管理  ：sudo timcontrol-ctl status | add-relay | upgrade | uninstall"
+    echo "  常用管理  ：sudo wangcontrol-ctl status | add-relay | upgrade | uninstall"
     echo "================================================================"
   fi
 }
@@ -931,7 +938,7 @@ do_install_vps() {
     sock_tls="$(detect_port_listener "$TLS_PORT")"
     proc_tls="$(extract_proc_name "$sock_tls")"
     proc_tls_lc="$(echo "${proc_tls:-}" | tr '[:upper:]' '[:lower:]')"
-    if [[ -z "$sock_tls" || "$proc_tls_lc" == *timcontrol-rela* ]]; then
+    if [[ -z "$sock_tls" || "$proc_tls_lc" == *wangcontrol-rel* || "$proc_tls_lc" == *timcontrol-rela* ]]; then
       if find_cert_pair_for_domain "$DOMAIN"; then
         echo ""
         echo "[Auto-TLS] 检测到 ${TLS_PORT} 端口可用且已有 ${DOMAIN} 现成证书，自动启用原生 TLS（热重载）..."
@@ -953,7 +960,7 @@ do_install_vps() {
       alt_sock="$(detect_port_listener "$alt_port")"
       alt_proc="$(extract_proc_name "$alt_sock")"
       alt_proc_lc="$(echo "${alt_proc:-}" | tr '[:upper:]' '[:lower:]')"
-      if [[ -z "$alt_sock" || "$alt_proc_lc" == *timcontrol-rela* ]]; then
+      if [[ -z "$alt_sock" || "$alt_proc_lc" == *wangcontrol-rel* || "$alt_proc_lc" == *timcontrol-rela* ]]; then
         echo ""
         echo "[Auto-TLS] 检测到 ${TLS_PORT} 端口正被 ${port443_owner} 占用，为不影响现有服务，自动改用 ${alt_port} 端口加载已有证书启用原生 WSS..."
         TLS_PORT="$alt_port"
@@ -1006,7 +1013,7 @@ do_install_vps() {
     join_relay_url="ws://${DOMAIN}:${RELAY_PORT}"
   fi
   echo "  其他海外 VPS 接入本中转（一行命令，免开端口/免 sudo，直接复制运行）："
-  echo "    curl -fsSL https://github.com/${REPO}/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-agent --relay \"${join_relay_url}\" --relay-secret \"${RELAY_SECRET}\" --group \"Overseas VPS\" --no-lan"
+  echo "    curl -fsSL https://github.com/${REPO}/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh install-agent --relay \"${join_relay_url}\" --relay-secret \"${RELAY_SECRET}\" --group \"Overseas VPS\" --no-lan"
   echo "----------------------------------------------------------------"
   echo "  下一步："
   echo "    1. 回到 Mac 端「偏好设置 → 中转 VPS」填写上方中转地址与密钥并保存，侧边栏自动出现「${final_name}」。"
@@ -1017,7 +1024,7 @@ do_install_vps() {
 
 do_enable_tls() {
   if [[ ! -x "$RELAY_BIN" ]]; then
-    echo "本机尚未安装 timcontrol-relay，请先运行 install-vps 或 install-relay。" >&2
+    echo "本机尚未安装 wangcontrol-relay，请先运行 install-vps 或 install-relay。" >&2
     exit 1
   fi
 
@@ -1043,8 +1050,8 @@ do_enable_tls() {
 
     if [[ -z "$DOMAIN" ]]; then
       echo "请指定域名或证书路径，例如：" >&2
-      echo "  sudo timcontrol-ctl enable-tls --domain us1.example.com" >&2
-      echo "  或 sudo timcontrol-ctl enable-tls --cert /path/fullchain.cer --key /path/domain.key" >&2
+      echo "  sudo wangcontrol-ctl enable-tls --domain us1.example.com" >&2
+      echo "  或 sudo wangcontrol-ctl enable-tls --cert /path/fullchain.cer --key /path/domain.key" >&2
       exit 1
     fi
 
@@ -1065,7 +1072,7 @@ do_enable_tls() {
   sock="$(detect_port_listener "$TLS_PORT")"
   proc="$(extract_proc_name "$sock")"
   proc_lc="$(echo "${proc:-}" | tr '[:upper:]' '[:lower:]')"
-  if [[ -n "$sock" && "$proc_lc" != *timcontrol-rela* ]]; then
+  if [[ -n "$sock" && "$proc_lc" != *wangcontrol-rel* && "$proc_lc" != *timcontrol-rela* ]]; then
     echo "错误：端口 ${TLS_PORT} 正被其他进程占用（${proc:-未知进程}），已安全中止，避免影响原有服务。" >&2
     echo "如需改用其他端口可加 --tls-port 8443，或通过现有反代转发到 127.0.0.1:${RELAY_PORT}。" >&2
     exit 1
@@ -1107,12 +1114,12 @@ do_enable_tls() {
   echo "[TLS 3/4] 放行系统防火墙 TCP ${TLS_PORT}..."
   open_firewall_tcp_port "$TLS_PORT"
 
-  echo "[TLS 4/4] 重启 timcontrol-relay 并校验 HTTPS 连通性..."
-  systemctl restart timcontrol-relay
+  echo "[TLS 4/4] 重启 wangcontrol-relay 并校验 HTTPS 连通性..."
+  systemctl restart wangcontrol-relay
   sleep 1
-  if ! systemctl is-active --quiet timcontrol-relay; then
-    echo "错误：timcontrol-relay 启动失败，最近日志如下：" >&2
-    journalctl -u timcontrol-relay -n 20 --no-pager >&2 || true
+  if ! systemctl is-active --quiet wangcontrol-relay; then
+    echo "错误：wangcontrol-relay 启动失败，最近日志如下：" >&2
+    journalctl -u wangcontrol-relay -n 20 --no-pager >&2 || true
     exit 1
   fi
 
@@ -1189,9 +1196,9 @@ do_enable_tls() {
   elif [[ "$tls_mode" == "autocert" ]]; then
     echo "  连通性校验   : ⚠️ 自动签发尚未完成 — DNS 已指向 ${dns_ip}，请确认云厂商安全组/上游防火墙已放行 TCP 443（无需 80 端口），放行后首次连接即自动签发！"
   elif [[ "$local_ok" == "1" ]]; then
-    echo "  连通性校验   : ✅ 本机 ${TLS_PORT} TLS 正常；⚠️ 公网 ${pub_ip}:${TLS_PORT} 未通（可能是云厂商安全组未放行 TCP ${TLS_PORT}，或 NAT 机仅开放商家指定高位端口，可用 timcontrol-ctl enable-tls --domain ${DOMAIN} --tls-port <端口> 切换，或直接作为纯被控机挂到已有中转免开端口）。"
+    echo "  连通性校验   : ✅ 本机 ${TLS_PORT} TLS 正常；⚠️ 公网 ${pub_ip}:${TLS_PORT} 未通（可能是云厂商安全组未放行 TCP ${TLS_PORT}，或 NAT 机仅开放商家指定高位端口，可用 wangcontrol-ctl enable-tls --domain ${DOMAIN} --tls-port <端口> 切换，或直接作为纯被控机挂到已有中转免开端口）。"
   else
-    echo "  连通性校验   : ⚠️ 请执行 journalctl -u timcontrol-relay -n 20 查看日志"
+    echo "  连通性校验   : ⚠️ 请执行 journalctl -u wangcontrol-relay -n 20 查看日志"
   fi
   echo "================================================================"
 }
@@ -1199,30 +1206,272 @@ do_enable_tls() {
 do_add_relay() {
   local target_url="${ADD_RELAY_URL:-$RELAY_URL}"
   if [[ ! -x "$AGENT_BIN" ]]; then
-    echo "本机尚未安装 timcontrol-agent，请先运行安装命令。" >&2
+    echo "本机尚未安装 wangcontrol-agent，请先运行安装命令。" >&2
     exit 1
   fi
   if [[ -z "$target_url" ]]; then
-    echo "请指定中转地址，例如：sudo timcontrol-ctl add-relay --relay wss://relay.example.com --relay-secret 你的密钥" >&2
+    echo "请指定中转地址，例如：sudo wangcontrol-ctl add-relay --relay wss://relay.example.com --relay-secret 你的密钥" >&2
     exit 1
   fi
   local args=(--config "${CONFIG_DIR}/agent.json" --add-relay "$target_url" --save --print-config)
   [[ -n "$RELAY_SECRET" ]] && args+=(--relay-secret "$RELAY_SECRET")
   "$AGENT_BIN" "${args[@]}" >/dev/null
-  systemctl restart timcontrol-agent 2>/dev/null || true
+  systemctl restart wangcontrol-agent 2>/dev/null || true
   echo "已追加/更新中转节点：${target_url}"
   echo "当前已配置的全部中转：$(read_agent_relays "${CONFIG_DIR}/agent.json")"
 }
 
+patch_migrated_json_file() {
+  local json_path="$1"
+  [[ -f "$json_path" ]] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import json, sys
+p, repo = sys.argv[1], sys.argv[2]
+with open(p, "r", encoding="utf-8") as f:
+    data = json.load(f)
+changed = False
+old_repo = (data.get("github_repo") or "").strip().lower()
+if old_repo in ("", "ww7argentina-debug/timcontrol", "wwintj/timcontrol"):
+    data["github_repo"] = repo
+    changed = True
+cache_dir = data.get("auto_tls_cache") or ""
+if "/etc/timcontrol/certs" in cache_dir:
+    data["auto_tls_cache"] = cache_dir.replace("/etc/timcontrol/certs", "/etc/wangcontrol/certs")
+    changed = True
+if changed:
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+' "$json_path" "$REPO" 2>/dev/null || {
+      sed -i -e "s|ww7argentina-debug/timcontrol|${REPO}|g" \
+             -e "s|wwintj/timcontrol|${REPO}|g" \
+             -e "s|/etc/timcontrol/certs|/etc/wangcontrol/certs|g" "$json_path"
+    }
+  else
+    sed -i -e "s|ww7argentina-debug/timcontrol|${REPO}|g" \
+           -e "s|wwintj/timcontrol|${REPO}|g" \
+           -e "s|/etc/timcontrol/certs|/etc/wangcontrol/certs|g" "$json_path"
+  fi
+  chmod 600 "$json_path" 2>/dev/null || true
+}
+
+do_migrate() {
+  # If invoked inside WANG Control / TimControl Remote Terminal, our process lives inside
+  # timcontrol-agent.service's cgroup and stopping that service would terminate us mid-flight!
+  # Escape cleanly into an independent transient systemd unit so zero-touch remote migration succeeds.
+  if [[ "${WANGCONTROL_MIGRATE_DETACHED:-0}" != "1" ]] && [[ -r /proc/self/cgroup ]] && grep -Eq '(timcontrol|wangcontrol)-agent\.service' /proc/self/cgroup 2>/dev/null; then
+    if command -v systemd-run >/dev/null 2>&1; then
+      local self_copy="/tmp/wangcontrol-migrate-runner.sh"
+      if [[ -f "$0" ]]; then
+        cp "$0" "$self_copy"
+        chmod +x "$self_copy"
+      else
+        download_asset "wangcontrol-linux.sh" "$self_copy"
+      fi
+      echo "[WANG Control] 检测到正在远程终端内运行，已自动转入独立后台 systemd 任务执行无损迁移..."
+      echo "  → 约 3~8 秒后新服务 wangcontrol-agent/relay 将自动上线，客户端会自动重连到 v1.0.0！"
+      echo "  → 迁移日志：/var/log/wangcontrol-migrate.log"
+      local unit_name="wangcontrol-migrate-$(date +%s)"
+      local pass_args=(migrate --repo "$REPO")
+      [[ -n "$TOKEN" ]] && pass_args+=(--token "$TOKEN")
+      [[ "$FORCE" == "1" ]] && pass_args+=(--force)
+      systemd-run --unit="$unit_name" --collect \
+        --setenv=WANGCONTROL_MIGRATE_DETACHED=1 \
+        --property=StandardOutput=append:/var/log/wangcontrol-migrate.log \
+        --property=StandardError=append:/var/log/wangcontrol-migrate.log \
+        /usr/bin/env bash "$self_copy" "${pass_args[@]}" >/dev/null 2>&1
+      exit 0
+    fi
+  fi
+  trap '' HUP PIPE
+
+  local arch has_relay="0" has_agent="0" has_desktop="0"
+  arch="$(detect_arch)"
+
+  if [[ -x /usr/local/bin/timcontrol-relay || -f "${LEGACY_CONFIG_DIR}/relay.json" || -f /etc/systemd/system/timcontrol-relay.service || -x "$RELAY_BIN" || -f "${CONFIG_DIR}/relay.json" ]]; then
+    has_relay="1"
+  fi
+  if [[ -x /usr/local/bin/timcontrol-agent || -f "${LEGACY_CONFIG_DIR}/agent.json" || -f /etc/systemd/system/timcontrol-agent.service || -x "$AGENT_BIN" || -f "${CONFIG_DIR}/agent.json" ]]; then
+    has_agent="1"
+  fi
+  if [[ -f /etc/systemd/system/timcontrol-desktop.service || -f /etc/systemd/system/wangcontrol-desktop.service ]]; then
+    has_desktop="1"
+  fi
+
+  if [[ "$has_relay" == "0" && "$has_agent" == "0" ]]; then
+    echo "未在本机检测到旧版 TimControl 或 WANG Control 安装，请直接运行 install-agent 或 install-vps。" >&2
+    exit 1
+  fi
+
+  echo "================================================================"
+  echo "  WANG Control 无损迁移开始 ($(date '+%F %T'))"
+  echo "  目标仓库: ${REPO} | 架构: ${arch} | Relay=${has_relay} Agent=${has_agent}"
+  echo "================================================================"
+
+  # Step 1: Download all required new binaries BEFORE stopping legacy services!
+  save_env
+  install_self_ctl
+  if [[ "$has_relay" == "1" ]]; then
+    echo "[迁移 1/5] 正在下载新版中转 wangcontrol-relay-linux-${arch}..."
+    download_asset "wangcontrol-relay-linux-${arch}" "${RELAY_BIN}.new"
+  fi
+  if [[ "$has_agent" == "1" ]]; then
+    echo "[迁移 1/5] 正在下载新版被控端 wangcontrol-agent-linux-${arch}..."
+    download_asset "wangcontrol-agent-linux-${arch}" "${AGENT_BIN}.new"
+  fi
+
+  # Step 2: Gracefully stop legacy services so final traffic.json flushes & ports release cleanly
+  echo "[迁移 2/5] 优雅停止旧版 timcontrol 服务..."
+  for svc in timcontrol-agent timcontrol-relay timcontrol-desktop wangcontrol-agent wangcontrol-relay; do
+    systemctl stop "$svc" 2>/dev/null || true
+  done
+  sleep 1
+
+  # Move downloaded binaries into place
+  if [[ "$has_relay" == "1" && -f "${RELAY_BIN}.new" ]]; then
+    mv -f "${RELAY_BIN}.new" "$RELAY_BIN"
+    chmod 0755 "$RELAY_BIN"
+  fi
+  if [[ "$has_agent" == "1" && -f "${AGENT_BIN}.new" ]]; then
+    mv -f "${AGENT_BIN}.new" "$AGENT_BIN"
+    chmod 0755 "$AGENT_BIN"
+  fi
+
+  # Step 3: Copy all legacy configs, traffic ledger, and TLS autocert cache to /etc/wangcontrol
+  echo "[迁移 3/5] 无损复制配置文件、流量账本与 TLS 证书缓存到 ${CONFIG_DIR}..."
+  mkdir -p "$CONFIG_DIR"
+  if [[ -d "$LEGACY_CONFIG_DIR" ]]; then
+    for fname in agent.json relay.json; do
+      if [[ -f "${LEGACY_CONFIG_DIR}/${fname}" && ! -f "${CONFIG_DIR}/${fname}" ]]; then
+        cp -a "${LEGACY_CONFIG_DIR}/${fname}" "${CONFIG_DIR}/${fname}"
+      fi
+    done
+    # Always bring over traffic.json if missing or legacy is newer (flushed on stop)
+    if [[ -f "${LEGACY_CONFIG_DIR}/traffic.json" ]]; then
+      if [[ ! -f "${CONFIG_DIR}/traffic.json" || "${LEGACY_CONFIG_DIR}/traffic.json" -nt "${CONFIG_DIR}/traffic.json" ]]; then
+        cp -a "${LEGACY_CONFIG_DIR}/traffic.json" "${CONFIG_DIR}/traffic.json"
+      fi
+    fi
+    if [[ -d "${LEGACY_CONFIG_DIR}/certs" && ! -d "${CONFIG_DIR}/certs" ]]; then
+      cp -a "${LEGACY_CONFIG_DIR}/certs" "${CONFIG_DIR}/certs"
+      chmod 700 "${CONFIG_DIR}/certs" 2>/dev/null || true
+    fi
+  fi
+  patch_migrated_json_file "${CONFIG_DIR}/agent.json"
+  patch_migrated_json_file "${CONFIG_DIR}/relay.json"
+  if [[ -f /etc/modules-load.d/timcontrol-uinput.conf ]]; then
+    mv -f /etc/modules-load.d/timcontrol-uinput.conf /etc/modules-load.d/wangcontrol-uinput.conf 2>/dev/null || true
+  fi
+
+  # Step 4: Register new systemd units and remove legacy units/binaries
+  echo "[迁移 4/5] 注册 wangcontrol systemd 服务并清理旧版单元..."
+  if [[ "$has_relay" == "1" ]]; then
+    cat >/etc/systemd/system/wangcontrol-relay.service <<EOF
+[Unit]
+Description=WANG Control VPS Rendezvous & Encrypted Relay Server
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+ExecStart=${RELAY_BIN} --config ${CONFIG_DIR}/relay.json
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+[Install]
+WantedBy=multi-user.target
+EOF
+  fi
+  if [[ "$has_agent" == "1" ]]; then
+    cat >/etc/systemd/system/wangcontrol-agent.service <<EOF
+[Unit]
+Description=WANG Control Full-Privilege Remote Desktop Agent
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=root
+ExecStart=${AGENT_BIN} --config ${CONFIG_DIR}/agent.json
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+[Install]
+WantedBy=multi-user.target
+EOF
+  fi
+  if [[ "$has_desktop" == "1" && -f /etc/X11/xorg-timcontrol-dummy.conf ]]; then
+    mv -f /etc/X11/xorg-timcontrol-dummy.conf /etc/X11/xorg-wangcontrol-dummy.conf 2>/dev/null || true
+    cat >/usr/local/bin/wangcontrol-start-desktop.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export DISPLAY=:0
+Xorg :0 -config /etc/X11/xorg-wangcontrol-dummy.conf -noreset +extension GLX +extension RANDR +extension RENDER +extension XTEST &
+XPID=$!
+sleep 2
+exec dbus-launch --exit-with-session startxfce4
+wait $XPID
+EOF
+    chmod +x /usr/local/bin/wangcontrol-start-desktop.sh
+    cat >/etc/systemd/system/wangcontrol-desktop.service <<'EOF'
+[Unit]
+Description=WANG Control Headless Virtual Desktop (Xorg Dummy + XFCE4)
+After=network.target
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/wangcontrol-start-desktop.sh
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+  fi
+
+  for old_svc in timcontrol-agent timcontrol-relay timcontrol-desktop; do
+    systemctl disable "$old_svc" 2>/dev/null || true
+    rm -f "/etc/systemd/system/${old_svc}.service"
+  done
+  rm -f /usr/local/bin/timcontrol-agent /usr/local/bin/timcontrol-relay /usr/local/bin/timcontrol-ctl /usr/local/bin/timcontrol-start-desktop.sh
+  systemctl daemon-reload
+
+  # Step 5: Start wangcontrol-relay first (so local loopback is up), then wangcontrol-agent
+  echo "[迁移 5/5] 启动新版 wangcontrol 服务..."
+  if [[ "$has_desktop" == "1" && -f /etc/systemd/system/wangcontrol-desktop.service ]]; then
+    systemctl enable --now wangcontrol-desktop 2>/dev/null || true
+  fi
+  if [[ "$has_relay" == "1" ]]; then
+    systemctl enable --now wangcontrol-relay
+    sleep 1
+  fi
+  if [[ "$has_agent" == "1" ]]; then
+    systemctl enable --now wangcontrol-agent
+    sleep 1
+  fi
+
+  echo ""
+  echo "================================================================"
+  echo "  ✅ WANG Control 无损迁移完成！"
+  echo "----------------------------------------------------------------"
+  do_status
+  echo "----------------------------------------------------------------"
+  echo "  旧配置已安全备份在 ${LEGACY_CONFIG_DIR}（确认运行正常后可手动 rm -rf ${LEGACY_CONFIG_DIR}）"
+  echo "  以后管理请使用: sudo wangcontrol-ctl status | upgrade | enable-tls"
+  echo "================================================================"
+}
+
 do_upgrade() {
+  # Auto-migrate if legacy TimControl is installed but WANG Control isn't yet
+  if [[ ! -x "$AGENT_BIN" && ! -x "$RELAY_BIN" ]] && [[ -x /usr/local/bin/timcontrol-agent || -x /usr/local/bin/timcontrol-relay ]]; then
+    do_migrate
+    return
+  fi
+
   local arch upgraded=0
   arch="$(detect_arch)"
   save_env
 
   if [[ -x "$AGENT_BIN" ]]; then
-    echo "[升级] 正在升级 timcontrol-agent..."
-    if [[ -f /etc/systemd/system/timcontrol-agent.service ]] && grep -q 'graphical.target' /etc/systemd/system/timcontrol-agent.service; then
-      sed -i 's/After=network-online.target graphical.target/After=network-online.target/' /etc/systemd/system/timcontrol-agent.service
+    echo "[升级] 正在升级 wangcontrol-agent..."
+    if [[ -f /etc/systemd/system/wangcontrol-agent.service ]] && grep -q 'graphical.target' /etc/systemd/system/wangcontrol-agent.service; then
+      sed -i 's/After=network-online.target graphical.target/After=network-online.target/' /etc/systemd/system/wangcontrol-agent.service
       systemctl daemon-reload 2>/dev/null || true
     fi
     local extra=()
@@ -1231,28 +1480,28 @@ do_upgrade() {
     if "$AGENT_BIN" --config "${CONFIG_DIR}/agent.json" --github-repo "$REPO" "${extra[@]}" upgrade; then
       upgraded=1
     else
-      download_asset "timcontrol-agent-linux-${arch}" "$AGENT_BIN"
-      systemctl restart timcontrol-agent 2>/dev/null || true
+      download_asset "wangcontrol-agent-linux-${arch}" "$AGENT_BIN"
+      systemctl restart wangcontrol-agent 2>/dev/null || true
       upgraded=1
     fi
   fi
 
   if [[ -x "$RELAY_BIN" ]]; then
-    echo "[升级] 正在升级 timcontrol-relay..."
+    echo "[升级] 正在升级 wangcontrol-relay..."
     local extra=()
     [[ "$FORCE" == "1" ]] && extra+=(--force)
     [[ -n "$TOKEN" ]] && extra+=(--github-token "$TOKEN")
     if "$RELAY_BIN" --config "${CONFIG_DIR}/relay.json" --github-repo "$REPO" "${extra[@]}" upgrade; then
       upgraded=1
     else
-      download_asset "timcontrol-relay-linux-${arch}" "$RELAY_BIN"
-      systemctl restart timcontrol-relay 2>/dev/null || true
+      download_asset "wangcontrol-relay-linux-${arch}" "$RELAY_BIN"
+      systemctl restart wangcontrol-relay 2>/dev/null || true
       upgraded=1
     fi
   fi
 
-  # Also refresh timcontrol-ctl itself so new subcommands (detect-proxy / add-relay) stay up to date
-  download_asset "timcontrol-linux.sh" "$CTL_BIN" 2>/dev/null || true
+  # Also refresh wangcontrol-ctl itself so new subcommands stay up to date
+  download_asset "wangcontrol-linux.sh" "$CTL_BIN" 2>/dev/null || true
 
   if [[ "$upgraded" == "0" ]]; then
     echo "本机尚未安装被控端或中转服务，请先运行安装命令。"
@@ -1263,16 +1512,17 @@ do_upgrade() {
 
 do_uninstall() {
   echo "[WANG Control] 正在停止并卸载服务..."
-  for svc in timcontrol-agent timcontrol-relay; do
+  for svc in wangcontrol-agent wangcontrol-relay timcontrol-agent timcontrol-relay; do
     if systemctl list-unit-files | grep -q "^${svc}.service"; then
       systemctl disable --now "$svc" 2>/dev/null || true
       rm -f "/etc/systemd/system/${svc}.service"
     fi
   done
-  rm -f "$AGENT_BIN" "$RELAY_BIN"
+  rm -f "$AGENT_BIN" "$RELAY_BIN" /usr/local/bin/timcontrol-agent /usr/local/bin/timcontrol-relay /usr/local/bin/timcontrol-ctl
 
   if [[ "$PURGE" == "1" ]]; then
-    systemctl disable --now timcontrol-desktop 2>/dev/null || true
+    systemctl disable --now wangcontrol-desktop timcontrol-desktop 2>/dev/null || true
+    rm -f /etc/systemd/system/wangcontrol-desktop.service /usr/local/bin/wangcontrol-start-desktop.sh /etc/X11/xorg-wangcontrol-dummy.conf
     rm -f /etc/systemd/system/timcontrol-desktop.service /usr/local/bin/timcontrol-start-desktop.sh /etc/X11/xorg-timcontrol-dummy.conf
     rm -rf "$CONFIG_DIR"
     echo "已彻底清理配置文件与虚拟桌面服务。"
@@ -1288,7 +1538,7 @@ do_status() {
   echo "=== WANG Control (Ubuntu) 状态 ==="
   if [[ -x "$AGENT_BIN" ]]; then
     echo -n "Agent 版本 : "; "$AGENT_BIN" --version 2>/dev/null || echo "unknown"
-    echo -n "Agent 服务 : "; systemctl is-active timcontrol-agent 2>/dev/null || echo "inactive"
+    echo -n "Agent 服务 : "; systemctl is-active wangcontrol-agent 2>/dev/null || echo "inactive"
     local ip sec name relays
     ip="$(detect_lan_ip)"
     sec="$(read_json_field "${CONFIG_DIR}/agent.json" "access_secret")"
@@ -1302,7 +1552,7 @@ do_status() {
   fi
   if [[ -x "$RELAY_BIN" ]]; then
     echo -n "Relay 版本 : "; "$RELAY_BIN" --version 2>/dev/null || echo "unknown"
-    echo -n "Relay 服务 : "; systemctl is-active timcontrol-relay 2>/dev/null || echo "inactive"
+    echo -n "Relay 服务 : "; systemctl is-active wangcontrol-relay 2>/dev/null || echo "inactive"
     local raddr rladdr rsec rcert rauto
     raddr="$(read_json_field "${CONFIG_DIR}/relay.json" "listen_addr")"
     rladdr="$(read_json_field "${CONFIG_DIR}/relay.json" "local_addr")"
@@ -1315,8 +1565,8 @@ do_status() {
     [[ -n "$rauto" ]] && echo "内置 TLS   : Let's Encrypt 自动签发/续期 (${rauto})"
     [[ -n "$rsec" ]] && echo "中转密钥   : ${rsec}"
   fi
-  if systemctl list-unit-files | grep -q "^timcontrol-desktop.service"; then
-    echo -n "虚拟桌面   : "; systemctl is-active timcontrol-desktop 2>/dev/null || echo "inactive"
+  if systemctl list-unit-files | grep -q "^wangcontrol-desktop.service"; then
+    echo -n "虚拟桌面   : "; systemctl is-active wangcontrol-desktop 2>/dev/null || echo "inactive"
   fi
 }
 
@@ -1324,6 +1574,7 @@ case "$CMD" in
   install-vps)     do_install_vps ;;
   install-relay)   do_install_relay ;;
   install-agent)   do_install_agent ;;
+  migrate)         do_migrate ;;
   enable-tls)      do_enable_tls ;;
   add-relay)       do_add_relay ;;
   detect-proxy)    detect_vps_proxy_and_tls ;;
@@ -1336,22 +1587,26 @@ case "$CMD" in
 WANG Control Ubuntu / Linux 一键管理工具
 
 1) 局域网 Ubuntu/Debian 桌面一键安装（免手动 sudo，自动配置 X11 + 防火墙 + root 服务）:
-   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh
+   curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh
 
 2) 公网 1C1G VPS 一键安装（中转 + 零冗余无桌面被控端 + 自动检测 443/反代/证书/DNS）:
-   curl -fsSL https://github.com/ww7argentina-debug/timcontrol/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh install-vps --domain 你的域名
+   curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh install-vps --domain 你的域名
+
+3) 从旧版 TimControl 一键无损迁移到 WANG Control（保留全部密钥/中转/证书/流量记录）:
+   curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh migrate
 
 子命令用法:
-  sudo timcontrol-ctl install-vps     [--domain D] [--port 17880] [--name N] [--access-secret K] [--relay-secret S]
-  sudo timcontrol-ctl install-agent   [--name N] [--access-secret K] [--group G] [--relay URL --relay-secret S] [--no-lan] [--with-desktop]
-  sudo timcontrol-ctl install-relay   [--domain D] [--port 17880] [--secret S]
-  sudo timcontrol-ctl enable-tls      --domain D [--cert C --key K] [--tls-port 443]  一键启用原生 443 TLS（免 Caddy/Nginx）
-  sudo timcontrol-ctl add-relay       --relay URL [--relay-secret S]   为本机追加/更新备用中转
-  sudo timcontrol-ctl detect-proxy    [--domain D] [--port 17880]      自动检测 80/443 反代、面板与 SSL 证书
-  sudo timcontrol-ctl install-desktop                                  为无显示器服务器配置 1080p 虚拟桌面
-  sudo timcontrol-ctl upgrade         [--force]                        一键升级本机组件（保留配置）
-  sudo timcontrol-ctl uninstall       [--purge]                        一键卸载（加 --purge 连同配置清理）
-  sudo timcontrol-ctl status                                           查看服务状态、中转与访问密钥
+  sudo wangcontrol-ctl install-vps     [--domain D] [--port 17880] [--name N] [--access-secret K] [--relay-secret S]
+  sudo wangcontrol-ctl install-agent   [--name N] [--access-secret K] [--group G] [--relay URL --relay-secret S] [--no-lan] [--with-desktop]
+  sudo wangcontrol-ctl install-relay   [--domain D] [--port 17880] [--secret S]
+  sudo wangcontrol-ctl migrate                                           从旧版 TimControl 无损迁移到 WANG Control
+  sudo wangcontrol-ctl enable-tls      --domain D [--cert C --key K] [--tls-port 443]  一键启用原生 443 TLS（免 Caddy/Nginx）
+  sudo wangcontrol-ctl add-relay       --relay URL [--relay-secret S]    为本机追加/更新备用中转
+  sudo wangcontrol-ctl detect-proxy    [--domain D] [--port 17880]       自动检测 80/443 反代、面板与 SSL 证书
+  sudo wangcontrol-ctl install-desktop                                   为无显示器服务器配置 1080p 虚拟桌面
+  sudo wangcontrol-ctl upgrade         [--force]                         一键升级本机组件（保留配置）
+  sudo wangcontrol-ctl uninstall       [--purge]                         一键卸载（加 --purge 连同配置清理）
+  sudo wangcontrol-ctl status                                            查看服务状态、中转与访问密钥
 EOF
     ;;
 esac

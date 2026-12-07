@@ -31,7 +31,7 @@ import {
 import {
   AgentRenameOutcome,
   AgentUpgradeOutcome,
-  TimControlSession,
+  WangControlSession,
   SessionStatus,
   TransportKind,
 } from '../lib/connection';
@@ -249,10 +249,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const sess = sessionRef.current;
     if (!sess) return 'none';
     let payload: ClipboardPayload = {};
-    if (window.timcontrol?.readClipboardPayload) {
-      payload = await window.timcontrol.readClipboardPayload();
-    } else if (window.timcontrol) {
-      const txt = await window.timcontrol.readClipboard();
+    if (window.wangcontrol?.readClipboardPayload) {
+      payload = await window.wangcontrol.readClipboardPayload();
+    } else if (window.wangcontrol) {
+      const txt = await window.wangcontrol.readClipboard();
       if (txt) payload = { text: txt };
     } else if (navigator.clipboard) {
       const txt = await navigator.clipboard.readText().catch(() => '');
@@ -275,7 +275,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const paintChainRef = useRef<Promise<void>>(Promise.resolve());
   const h264DecoderRef = useRef<WebCodecsH264Decoder | null>(null);
-  const sessionRef = useRef<TimControlSession | null>(null);
+  const sessionRef = useRef<WangControlSession | null>(null);
   const frameCounterRef = useRef(0);
   const lastMoveTsRef = useRef(0);
 
@@ -412,7 +412,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     setLatency(null);
     setRawLatency(null);
     setLatencyHistory([]);
-    const sess = new TimControlSession(
+    const sess = new WangControlSession(
       {
         device: deviceRef.current,
         accessSecret: accessSecretRef.current,
@@ -485,10 +485,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         onClipboard: (payload) => {
           const key = clipPayloadKey(payload);
           if (key) lastClipKeyRef.current = key;
-          if (window.timcontrol?.writeClipboardPayload) {
-            void window.timcontrol.writeClipboardPayload(payload);
-          } else if (window.timcontrol && payload.text) {
-            void window.timcontrol.writeClipboard(payload.text);
+          if (window.wangcontrol?.writeClipboardPayload) {
+            void window.wangcontrol.writeClipboardPayload(payload);
+          } else if (window.wangcontrol && payload.text) {
+            void window.wangcontrol.writeClipboard(payload.text);
           } else if (navigator.clipboard && payload.text) {
             void navigator.clipboard.writeText(payload.text).catch(() => {});
           }
@@ -1248,12 +1248,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   useEffect(() => {
-    if (!showUpgradeConfirm || !window.timcontrol?.checkUpdate) return;
+    if (!showUpgradeConfirm || !window.wangcontrol?.checkUpdate) return;
     let cancelled = false;
     setCheckingLatestRelease(true);
-    void window.timcontrol
+    void window.wangcontrol
       .checkUpdate({
-        repo: settings.githubRepo || 'ww7argentina-debug/timcontrol',
+        repo: settings.githubRepo || 'wwintj/wangcontrol',
         token: settings.githubToken || '',
       })
       .then((res) => {
@@ -1286,7 +1286,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       0
     );
     sessionRef.current.requestAgentUpgrade(
-      settings.githubRepo || 'ww7argentina-debug/timcontrol',
+      settings.githubRepo || 'wwintj/wangcontrol',
       settings.githubToken || '',
       force
     );
@@ -1295,8 +1295,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const toggleFullscreen = () => {
     // Prefer native Electron BrowserWindow fullscreen on macOS/Windows:
     // avoids HTML5 element.requestFullscreen() bugs where macOS hiddenInset overlays block top-right buttons & <select> menus!
-    if (window.timcontrol?.toggleFullscreen) {
-      void window.timcontrol.toggleFullscreen();
+    if (window.wangcontrol?.toggleFullscreen) {
+      void window.wangcontrol.toggleFullscreen();
       return;
     }
     if (!document.fullscreenElement) {

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # One-click Headless Virtual Desktop (Xorg Dummy + XFCE4) for Ubuntu VPS / Unraid Ubuntu VM
-# Gives your headless Ubuntu server a crisp 1920x1080 virtual desktop controllable by TimControl!
+# Gives your headless Ubuntu server a crisp 1920x1080 virtual desktop controllable by WANG Control!
 
 if [[ $EUID -ne 0 ]]; then
   echo "请使用 sudo 或 root 运行此脚本。"
@@ -26,8 +26,8 @@ apt-get install -y \
   xclip \
   fonts-noto-cjk
 
-echo "[2/4] 生成虚拟显示器配置 /etc/X11/xorg-timcontrol-dummy.conf ($RESOLUTION)..."
-cat >/etc/X11/xorg-timcontrol-dummy.conf <<'EOF'
+echo "[2/4] 生成虚拟显示器配置 /etc/X11/xorg-wangcontrol-dummy.conf ($RESOLUTION)..."
+cat >/etc/X11/xorg-wangcontrol-dummy.conf <<'EOF'
 Section "Device"
     Identifier "DummyDevice"
     Driver "dummy"
@@ -54,27 +54,27 @@ Section "Screen"
 EndSection
 EOF
 
-echo "[3/4] 创建虚拟桌面 systemd 服务 (timcontrol-desktop.service)..."
-cat >/usr/local/bin/timcontrol-start-desktop.sh <<EOF
+echo "[3/4] 创建虚拟桌面 systemd 服务 (wangcontrol-desktop.service)..."
+cat >/usr/local/bin/wangcontrol-start-desktop.sh <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 export DISPLAY=:0
-Xorg :0 -config /etc/X11/xorg-timcontrol-dummy.conf -noreset +extension GLX +extension RANDR +extension RENDER +extension XTEST &
+Xorg :0 -config /etc/X11/xorg-wangcontrol-dummy.conf -noreset +extension GLX +extension RANDR +extension RENDER +extension XTEST &
 XPID=\$!
 sleep 2
 exec su - "${DESKTOP_USER}" -c "DISPLAY=:0 dbus-launch --exit-with-session startxfce4"
 wait \$XPID
 EOF
-chmod +x /usr/local/bin/timcontrol-start-desktop.sh
+chmod +x /usr/local/bin/wangcontrol-start-desktop.sh
 
-cat >/etc/systemd/system/timcontrol-desktop.service <<EOF
+cat >/etc/systemd/system/wangcontrol-desktop.service <<EOF
 [Unit]
-Description=TimControl Headless Virtual Desktop (Xorg Dummy + XFCE4)
+Description=WANG Control Headless Virtual Desktop (Xorg Dummy + XFCE4)
 After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/timcontrol-start-desktop.sh
+ExecStart=/usr/local/bin/wangcontrol-start-desktop.sh
 Restart=always
 RestartSec=3
 
@@ -82,11 +82,11 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-echo "[4/4] 启动虚拟桌面并重启 TimControl Agent..."
+echo "[4/4] 启动虚拟桌面并重启 WANG Control Agent..."
 systemctl daemon-reload
-systemctl enable --now timcontrol-desktop
-systemctl restart timcontrol-agent 2>/dev/null || true
+systemctl enable --now wangcontrol-desktop
+systemctl restart wangcontrol-agent 2>/dev/null || true
 
 echo ""
 echo "=== 无头虚拟桌面配置完成！(1920x1080, DISPLAY=:0) ==="
-echo "现在直接用 Mac 上的 TimControl 连接这台 Ubuntu VPS，即可看到完整图形桌面！"
+echo "现在直接用 Mac 上的 WANG Control 连接这台 Ubuntu VPS，即可看到完整图形桌面！"

@@ -5,5 +5,5 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("TimControl-Agent-Setup is Windows-only.")
+	fmt.Println("WangControl-Agent-Setup is Windows-only.")
 }

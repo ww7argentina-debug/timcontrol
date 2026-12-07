@@ -2,7 +2,7 @@
 
 package input
 
-import "github.com/timcontrol/timcontrol/pkg/protocol"
+import "github.com/wangcontrol/wangcontrol/pkg/protocol"
 
 type stubInjector struct{}
 

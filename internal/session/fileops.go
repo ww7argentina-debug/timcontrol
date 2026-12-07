@@ -12,7 +12,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 const fileChunkSize = 512 * 1024 // 512 KB per download chunk

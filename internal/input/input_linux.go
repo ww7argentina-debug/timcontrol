@@ -21,7 +21,7 @@ import (
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 	"golang.org/x/sys/unix"
 )
 
@@ -114,7 +114,7 @@ func (l *linuxInjector) ensureUInputLocked() {
 		_ = unix.IoctlSetInt(fd, uiSetKeyBit, btnMiddle)
 
 		var dev uinputUserDev
-		copy(dev.Name[:], "TimControl Virtual Pointer")
+		copy(dev.Name[:], "WangControl Virtual Pointer")
 		dev.ID.BusType = busUSB
 		dev.ID.Vendor = 0x1234
 		dev.ID.Product = 0x5678
@@ -150,7 +150,7 @@ func (l *linuxInjector) ensureUInputLocked() {
 		}
 
 		var dev uinputUserDev
-		copy(dev.Name[:], "TimControl Virtual Keyboard")
+		copy(dev.Name[:], "WangControl Virtual Keyboard")
 		dev.ID.BusType = busUSB
 		dev.ID.Vendor = 0x1234
 		dev.ID.Product = 0x5679

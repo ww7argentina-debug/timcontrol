@@ -18,10 +18,10 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/timcontrol/timcontrol/internal/input"
-	"github.com/timcontrol/timcontrol/internal/session"
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/internal/input"
+	"github.com/wangcontrol/wangcontrol/internal/session"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 	"golang.org/x/sys/windows"
 )
 

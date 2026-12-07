@@ -15,14 +15,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/timcontrol/timcontrol/internal/encoder"
-	hoststats "github.com/timcontrol/timcontrol/internal/sysinfo"
-	"github.com/timcontrol/timcontrol/internal/terminal"
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/crypto"
-	"github.com/timcontrol/timcontrol/pkg/protocol"
-	"github.com/timcontrol/timcontrol/pkg/sysinfo"
-	"github.com/timcontrol/timcontrol/pkg/updater"
+	"github.com/wangcontrol/wangcontrol/internal/encoder"
+	hoststats "github.com/wangcontrol/wangcontrol/internal/sysinfo"
+	"github.com/wangcontrol/wangcontrol/internal/terminal"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/crypto"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
+	"github.com/wangcontrol/wangcontrol/pkg/sysinfo"
+	"github.com/wangcontrol/wangcontrol/pkg/updater"
 )
 
 // Handler manages a single authenticated, end-to-end encrypted control session

@@ -6,9 +6,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/timcontrol/timcontrol/internal/session"
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/updater"
+	"github.com/wangcontrol/wangcontrol/internal/session"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/updater"
 )
 
 func runPlatformAgent(ctx context.Context, cfg *config.AgentConfig) error {

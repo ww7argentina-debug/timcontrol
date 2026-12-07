@@ -6,7 +6,7 @@ import (
 )
 
 func TestE2EEHandshakeAndCipher(t *testing.T) {
-	secret := "timcontrol-super-secret-key-2026"
+	secret := "wangcontrol-super-secret-key-2026"
 
 	initMsg, clientState, err := ClientHandshakeInit(secret)
 	if err != nil {

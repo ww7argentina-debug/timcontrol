@@ -1,4 +1,4 @@
-import { TimControlSession } from './connection';
+import { WangControlSession } from './connection';
 import { bytesToBase64, FileChunkAck, FileResp } from './protocol';
 
 export function supportsBinaryUpload(agentVersion?: string): boolean {
@@ -23,7 +23,7 @@ export function sanitizeRemoteFileName(name: string, isWindows: boolean): string
 }
 
 export interface PipelinedUploadOptions {
-  session: TimControlSession;
+  session: WangControlSession;
   file: File;
   remotePath: string;
   transferId: string;

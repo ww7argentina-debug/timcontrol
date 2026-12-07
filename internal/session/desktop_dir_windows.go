@@ -21,7 +21,7 @@ var (
 )
 
 // activeDesktopDir returns the logged-in interactive user's real Desktop directory
-// (e.g. C:\Users\t\Desktop) even when TimControlAgent runs as LocalSystem in Session 0.
+// (e.g. C:\Users\t\Desktop) even when WangControlAgent runs as LocalSystem in Session 0.
 func activeDesktopDir() string {
 	// 1. Query the active console session user's profile directory (works from LocalSystem!)
 	if sessRaw, _, _ := procWTSGetActiveConsoleSessionId.Call(); sessRaw != 0xFFFFFFFF {

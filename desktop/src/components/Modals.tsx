@@ -80,7 +80,7 @@ function describeRelayDeployTarget(rawUrl: string): { kind: 'empty' | 'domain' |
 }
 
 function buildVpsDeployCommand(rawUrl: string, secret: string, repo: string): string {
-  const cleanRepo = (repo || 'ww7argentina-debug/timcontrol').trim();
+  const cleanRepo = (repo || 'wwintj/wangcontrol').trim();
   const args: string[] = ['install-vps'];
   const trimmed = (rawUrl || '').trim();
   if (trimmed) {
@@ -109,7 +109,7 @@ function buildVpsDeployCommand(rawUrl: string, secret: string, repo: string): st
   if (sec) {
     args.push('--relay-secret', shellSafeArg(sec));
   }
-  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh ${args.join(' ')}`;
+  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh ${args.join(' ')}`;
 }
 
 function buildNewAgentDeployCommand(
@@ -117,7 +117,7 @@ function buildNewAgentDeployCommand(
   repo: string,
   opts?: { name?: string; accessSecret?: string; group?: string }
 ): string {
-  const cleanRepo = (repo || 'ww7argentina-debug/timcontrol').trim();
+  const cleanRepo = (repo || 'wwintj/wangcontrol').trim();
   const active = relays.filter((r) => r.enabled && r.url.trim());
   const groupName = (opts?.group || 'Overseas VPS').trim() || 'Overseas VPS';
   const args: string[] = ['install-agent', '--no-lan', '--group', shellSafeArg(groupName)];
@@ -138,7 +138,7 @@ function buildNewAgentDeployCommand(
       args.push('--extra-relay', shellSafeArg(pair));
     }
   }
-  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/timcontrol-linux.sh -o /tmp/tc.sh && bash /tmp/tc.sh ${args.join(' ')}`;
+  return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh ${args.join(' ')}`;
 }
 
 export interface HostRelayStatusSummary {
@@ -210,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('0.6.44');
+  const [appVersion, setAppVersion] = useState('1.0.0');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -240,7 +240,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    void window.timcontrol?.getVersion?.().then((v) => {
+    void window.wangcontrol?.getVersion?.().then((v) => {
       if (v) setAppVersion(v.replace(/^v/, ''));
     });
     return () => {
@@ -358,8 +358,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const cleaned = buildCleanedForm();
     const cmd = buildNewAgentDeployCommand(cleaned.relays || [], cleaned.githubRepo);
     try {
-      if (window.timcontrol?.writeClipboard) {
-        await window.timcontrol.writeClipboard(cmd);
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(cmd);
       } else {
         await navigator.clipboard.writeText(cmd);
       }
@@ -389,8 +389,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     const cmd = buildVpsDeployCommand(entry.url, sec, form.githubRepo);
     try {
-      if (window.timcontrol?.writeClipboard) {
-        await window.timcontrol.writeClipboard(cmd);
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(cmd);
       } else {
         await navigator.clipboard.writeText(cmd);
       }
@@ -418,8 +418,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const val = form.defaultAccessSecret.trim();
     if (!val) return;
     try {
-      if (window.timcontrol?.writeClipboard) {
-        await window.timcontrol.writeClipboard(val);
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(val);
       } else {
         await navigator.clipboard.writeText(val);
       }
@@ -436,7 +436,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleCheckUpdate = async () => {
-    if (!window.timcontrol) {
+    if (!window.wangcontrol) {
       setUpdateMsgKind('err');
       setUpdateMsg('仅桌面客户端支持自动升级检查');
       return;
@@ -445,7 +445,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setUpdateMsgKind('info');
     setUpdateMsg('正在检查最新版本...');
     try {
-      const res = await window.timcontrol.checkUpdate({
+      const res = await window.wangcontrol.checkUpdate({
         repo: form.githubRepo,
         token: form.githubToken,
       });
@@ -469,12 +469,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleInstallUpdate = async () => {
-    if (!window.timcontrol || !updateInfo) return;
+    if (!window.wangcontrol || !updateInfo) return;
     setInstalling(true);
     setUpdateMsgKind('info');
     setUpdateMsg(`正在下载并安装 ${updateInfo.assetName || '最新版本'}，请稍候...`);
     try {
-      const res = await window.timcontrol.installUpdate({
+      const res = await window.wangcontrol.installUpdate({
         assetUrl: updateInfo.assetUrl,
         browserUrl: updateInfo.browserUrl,
         assetName: updateInfo.assetName,
@@ -940,7 +940,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                         : undefined,
                                     }}
                                     type={showSec ? 'text' : 'password'}
-                                    placeholder="与该 VPS timcontrol-relay.json 中的 relay_secret 一致"
+                                    placeholder="与该 VPS /etc/wangcontrol/relay.json 中的 relay_secret 一致"
                                     value={entry.secret}
                                     onChange={(e) => updateRelayEntry(entry.id, { secret: e.target.value })}
                                   />
@@ -1405,7 +1405,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
   existingGroups,
   enabledRelays = [],
   defaultAccessSecret = '',
-  githubRepo = 'ww7argentina-debug/timcontrol',
+  githubRepo = 'wwintj/wangcontrol',
   onOpenRelaySettings,
   onAdd,
   onClose,
@@ -1458,8 +1458,8 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
   const handleCopyVpsCmd = async () => {
     if (activeRelays.length === 0) return;
     try {
-      if (window.timcontrol?.writeClipboard) {
-        await window.timcontrol.writeClipboard(vpsJoinCommand);
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(vpsJoinCommand);
       } else {
         await navigator.clipboard.writeText(vpsJoinCommand);
       }
@@ -1871,8 +1871,8 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
     const val = secret.trim();
     if (!val) return;
     try {
-      if (window.timcontrol?.writeClipboard) {
-        await window.timcontrol.writeClipboard(val);
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(val);
       } else {
         await navigator.clipboard.writeText(val);
       }

@@ -85,7 +85,7 @@ export class WebCodecsH264Decoder {
           }
         },
         error: (err) => {
-          console.warn('[timcontrol] WebCodecs H.264 error:', err);
+          console.warn('[wangcontrol] WebCodecs H.264 error:', err);
           this.handleDecoderError(err instanceof Error ? err.message : String(err));
         },
       });
@@ -102,7 +102,7 @@ export class WebCodecsH264Decoder {
       this.awaitingKeyframe = true;
       return true;
     } catch (err) {
-      console.warn('[timcontrol] WebCodecs configure failed:', err);
+      console.warn('[wangcontrol] WebCodecs configure failed:', err);
       this.handleDecoderError(`${codec}: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
@@ -126,7 +126,7 @@ export class WebCodecsH264Decoder {
       this.timestampUs += 33333;
       this.decoder.decode(chunk);
     } catch (err) {
-      console.warn('[timcontrol] decode chunk failed:', err);
+      console.warn('[wangcontrol] decode chunk failed:', err);
       this.handleDecoderError(err instanceof Error ? err.message : String(err));
     }
   }

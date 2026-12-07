@@ -24,9 +24,13 @@ import {
   SettingsTab,
 } from './components/Modals';
 
-const SETTINGS_KEY = 'timcontrol_settings_v1';
-const MANUAL_KEY = 'timcontrol_manual_devices_v1';
-const DEVICE_SECRETS_KEY = 'timcontrol_device_secrets_v1';
+const SETTINGS_KEY = 'wangcontrol_settings_v1';
+const LEGACY_SETTINGS_KEY = 'timcontrol_settings_v1';
+const MANUAL_KEY = 'wangcontrol_manual_devices_v1';
+const LEGACY_MANUAL_KEY = 'timcontrol_manual_devices_v1';
+const DEVICE_SECRETS_KEY = 'wangcontrol_device_secrets_v1';
+const LEGACY_DEVICE_SECRETS_KEY = 'timcontrol_device_secrets_v1';
+const DEFAULT_GITHUB_REPO = 'wwintj/wangcontrol';
 
 const DEFAULT_SETTINGS: AppSettings = {
   relayUrl: '',
@@ -38,12 +42,41 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultMaxFps: 24,
   defaultScale: 1.0,
   preferLan: true,
-  githubRepo: 'ww7argentina-debug/timcontrol',
+  githubRepo: DEFAULT_GITHUB_REPO,
   githubToken: '',
 };
 
+function normalizeGithubRepo(repo?: string): string {
+  const clean = (repo || '').trim();
+  if (!clean) return DEFAULT_GITHUB_REPO;
+  const lower = clean.toLowerCase();
+  if (lower === 'ww7argentina-debug/timcontrol' || lower === 'wwintj/timcontrol') {
+    return DEFAULT_GITHUB_REPO;
+  }
+  return clean;
+}
+
+function readStorageWithLegacyMigration(newKey: string, legacyKey: string): string | null {
+  try {
+    const existing = localStorage.getItem(newKey);
+    if (existing !== null) return existing;
+    const legacy = localStorage.getItem(legacyKey);
+    if (legacy !== null) {
+      localStorage.setItem(newKey, legacy);
+      return legacy;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
-  const merged: AppSettings = { ...DEFAULT_SETTINGS, ...raw };
+  const merged: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...raw,
+    githubRepo: normalizeGithubRepo(raw.githubRepo),
+  };
   const relays = resolveRelayList(raw.relays, merged.relayUrl, merged.relaySecret);
   const firstEnabled = relays.find((r) => r.enabled && r.url.trim());
   return {
@@ -56,8 +89,15 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
 
 function loadSettings(): AppSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return normalizeSettings(JSON.parse(raw));
+    const raw = readStorageWithLegacyMigration(SETTINGS_KEY, LEGACY_SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      const normalized = normalizeSettings(parsed);
+      if (parsed.githubRepo !== normalized.githubRepo) {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
+      }
+      return normalized;
+    }
   } catch {
     // ignore
   }
@@ -66,7 +106,7 @@ function loadSettings(): AppSettings {
 
 function loadManualDevices(): ManualDevice[] {
   try {
-    const raw = localStorage.getItem(MANUAL_KEY);
+    const raw = readStorageWithLegacyMigration(MANUAL_KEY, LEGACY_MANUAL_KEY);
     if (raw) return JSON.parse(raw);
   } catch {
     // ignore
@@ -76,7 +116,7 @@ function loadManualDevices(): ManualDevice[] {
 
 function loadDeviceSecrets(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(DEVICE_SECRETS_KEY);
+    const raw = readStorageWithLegacyMigration(DEVICE_SECRETS_KEY, LEGACY_DEVICE_SECRETS_KEY);
     if (raw) return JSON.parse(raw);
   } catch {
     // ignore
@@ -85,7 +125,7 @@ function loadDeviceSecrets(): Record<string, string> {
 }
 
 export const App: React.FC = () => {
-  const plat = (window.timcontrol?.platform || navigator.platform || '').toLowerCase();
+  const plat = (window.wangcontrol?.platform || navigator.platform || '').toLowerCase();
   const isMac = plat === 'darwin' || plat.includes('mac');
 
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
@@ -185,17 +225,17 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    void window.timcontrol?.getVersion?.().then((v) => {
+    void window.wangcontrol?.getVersion?.().then((v) => {
       if (v) setAppVersion(v);
     });
   }, []);
 
   useEffect(() => {
-    if (!window.timcontrol?.checkUpdate) return;
+    if (!window.wangcontrol?.checkUpdate) return;
     let cancelled = false;
-    void window.timcontrol
+    void window.wangcontrol
       .checkUpdate({
-        repo: settings.githubRepo || 'ww7argentina-debug/timcontrol',
+        repo: settings.githubRepo || DEFAULT_GITHUB_REPO,
         token: settings.githubToken || '',
       })
       .then((res) => {
@@ -296,10 +336,10 @@ export const App: React.FC = () => {
   }, [activeTabId, sessionRouteVersion, tabs]);
 
   useEffect(() => {
-    void window.timcontrol?.isFullscreen?.().then((fs) => {
+    void window.wangcontrol?.isFullscreen?.().then((fs) => {
       setWindowFullscreen(Boolean(fs));
     });
-    const unsub = window.timcontrol?.onFullscreenChanged?.((isFs) => {
+    const unsub = window.wangcontrol?.onFullscreenChanged?.((isFs) => {
       setWindowFullscreen(isFs);
       setSidebarHidden(isFs);
       if (!isFs) {
@@ -408,7 +448,7 @@ export const App: React.FC = () => {
   // Scan home LAN via Electron UDP broadcast + direct known-IP probe + parallel /24 HTTP health sweep
   const scanLan = useCallback(
     async (silent = false) => {
-      if (!window.timcontrol) {
+      if (!window.wangcontrol) {
         if (!silent) showScanHint('仅桌面客户端支持局域网扫描', 3500);
         return;
       }
@@ -424,7 +464,7 @@ export const App: React.FC = () => {
       }
       let foundIds = new Set<string>();
       try {
-        const res = await window.timcontrol.discoverLAN(knownLanTargetsRef.current);
+        const res = await window.wangcontrol.discoverLAN(knownLanTargetsRef.current);
         const found = Array.isArray(res) ? res : res.devices || [];
         const subnets = Array.isArray(res) ? [] : res.subnets || [];
         foundIds = new Set(found.map((d) => d.id));
@@ -886,7 +926,7 @@ export const App: React.FC = () => {
       deviceId: string,
       onStage?: (stage: 'connecting' | 'upgrading') => void
     ): Promise<AgentUpgradeOutcome> => {
-      const repo = settings.githubRepo || 'ww7argentina-debug/timcontrol';
+      const repo = settings.githubRepo || DEFAULT_GITHUB_REPO;
       const token = settings.githubToken || '';
 
       const existingUpgradeFn = remoteUpgradeMapRef.current.get(deviceId);
@@ -997,11 +1037,11 @@ export const App: React.FC = () => {
   const handleOpenRDP = async (device: DeviceInfo) => {
     const ip = device.lan_ips?.[0];
     if (!ip) return;
-    if (!window.timcontrol?.openRDP) {
+    if (!window.wangcontrol?.openRDP) {
       showScanHint(`请用系统 RDP 客户端连接 ${ip}:3389`, 4500);
       return;
     }
-    const res = await window.timcontrol.openRDP(ip);
+    const res = await window.wangcontrol.openRDP(ip);
     if (!res.ok && res.error) {
       showScanHint(res.error, 5000);
     } else {

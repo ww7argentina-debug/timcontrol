@@ -13,12 +13,12 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { TimControlSession } from '../lib/connection';
+import { WangControlSession } from '../lib/connection';
 import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
 import { base64ToBytes, FileChunkAck, FileEntry, FileResp } from '../lib/protocol';
 
 interface FileManagerProps {
-  session: TimControlSession | null;
+  session: WangControlSession | null;
   connected: boolean;
   active: boolean;
   remoteOS: string;

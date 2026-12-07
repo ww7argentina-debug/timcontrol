@@ -10,14 +10,14 @@ import (
 	"strings"
 )
 
-// RepairLinuxSystemdUnit automatically fixes legacy timcontrol-agent.service units that had
+// RepairLinuxSystemdUnit automatically fixes legacy wangcontrol-agent.service units that had
 // an ordering cycle (`After=network-online.target graphical.target` with `WantedBy=multi-user.target`),
-// which caused systemd to drop timcontrol-agent on boot after reboot.
+// which caused systemd to drop wangcontrol-agent on boot after reboot.
 func RepairLinuxSystemdUnit() {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	const unitPath = "/etc/systemd/system/timcontrol-agent.service"
+	const unitPath = "/etc/systemd/system/wangcontrol-agent.service"
 	raw, err := os.ReadFile(unitPath)
 	if err != nil {
 		return
@@ -31,15 +31,15 @@ func RepairLinuxSystemdUnit() {
 		return
 	}
 	_ = exec.Command("systemctl", "daemon-reload").Run()
-	_ = exec.Command("systemctl", "enable", "timcontrol-agent").Run()
+	_ = exec.Command("systemctl", "enable", "wangcontrol-agent").Run()
 	log.Printf("[updater] auto-repaired legacy systemd ordering cycle in %s", unitPath)
 }
 
 // RestartServiceNow triggers systemd restart on Linux/Unix.
 func RestartServiceNow(component string) error {
-	unit := "timcontrol-agent"
+	unit := "wangcontrol-agent"
 	if component == "relay" {
-		unit = "timcontrol-relay"
+		unit = "wangcontrol-relay"
 	} else {
 		RepairLinuxSystemdUnit()
 	}

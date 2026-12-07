@@ -18,9 +18,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/timcontrol/timcontrol/pkg/config"
-	"github.com/timcontrol/timcontrol/pkg/sysinfo"
-	"github.com/timcontrol/timcontrol/pkg/updater"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/sysinfo"
+	"github.com/wangcontrol/wangcontrol/pkg/updater"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -594,7 +594,7 @@ func queryServiceState() (bool, string) {
 	hSCM, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err == nil {
 		defer windows.CloseServiceHandle(hSCM)
-		hSvc, err := windows.OpenService(hSCM, utf16Ptr("TimControlAgent"), windows.SERVICE_QUERY_STATUS)
+		hSvc, err := windows.OpenService(hSCM, utf16Ptr("WangControlAgent"), windows.SERVICE_QUERY_STATUS)
 		if err != nil {
 			return false, "尚未安装被控端服务"
 		}
@@ -614,7 +614,7 @@ func queryServiceState() (bool, string) {
 		return false, "状态未知"
 	}
 	defer m.Disconnect()
-	s, err := m.OpenService("TimControlAgent")
+	s, err := m.OpenService("WangControlAgent")
 	if err != nil {
 		return false, "尚未安装被控端服务"
 	}
@@ -678,9 +678,9 @@ func doInstall() {
 			refreshStatusState()
 		}()
 
-		installDir := `C:\Program Files\TimControl`
+		installDir := `C:\Program Files\WangControl`
 		cfgPath := config.DefaultAgentConfigPath()
-		targetExe := filepath.Join(installDir, "timcontrol-agent.exe")
+		targetExe := filepath.Join(installDir, "wangcontrol-agent.exe")
 
 		if err := os.MkdirAll(installDir, 0755); err != nil {
 			showMsg("安装失败", err.Error(), mbOK|mbIconError)
@@ -691,7 +691,11 @@ func doInstall() {
 			return
 		}
 
+		// Cleanly stop & remove current and legacy Windows services/tasks during upgrade/migration
+		_ = runHidden("net", "stop", "WangControlAgent")
 		_ = runHidden("net", "stop", "TimControlAgent")
+		_ = runHidden("sc", "delete", "TimControlAgent")
+		_ = runHidden("schtasks", "/Delete", "/TN", "TimControlTray", "/F")
 		time.Sleep(1500 * time.Millisecond)
 		updater.CleanOldBackups(targetExe)
 
@@ -702,11 +706,11 @@ func doInstall() {
 			}
 		} else {
 			exeDir := filepath.Dir(os.Args[0])
-			sib := filepath.Join(exeDir, "timcontrol-agent-windows-amd64.exe")
+			sib := filepath.Join(exeDir, "wangcontrol-agent-windows-amd64.exe")
 			if raw, err := os.ReadFile(sib); err == nil && len(raw) > 0 {
 				_ = os.WriteFile(targetExe, raw, 0755)
 			} else {
-				showMsg("缺少核心程序", "请下载完整版 TimControl-Agent-Setup-windows-amd64.exe。", mbOK|mbIconError)
+				showMsg("缺少核心程序", "请下载完整版 WangControl-Agent-Setup-windows-amd64.exe。", mbOK|mbIconError)
 				return
 			}
 		}
@@ -732,16 +736,18 @@ func doInstall() {
 
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent LAN")
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent Discovery")
-		_ = runHidden("netsh", "advfirewall", "firewall", "add", "rule", "name=TimControl Agent LAN", "dir=in", "action=allow", "protocol=TCP", "localport=17890")
-		_ = runHidden("netsh", "advfirewall", "firewall", "add", "rule", "name=TimControl Agent Discovery", "dir=in", "action=allow", "protocol=UDP", "localport=17891")
+		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=WangControl Agent LAN")
+		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=WangControl Agent Discovery")
+		_ = runHidden("netsh", "advfirewall", "firewall", "add", "rule", "name=WangControl Agent LAN", "dir=in", "action=allow", "protocol=TCP", "localport=17890")
+		_ = runHidden("netsh", "advfirewall", "firewall", "add", "rule", "name=WangControl Agent Discovery", "dir=in", "action=allow", "protocol=UDP", "localport=17891")
 
 		if err := runHidden(targetExe, "--config", cfgPath, "install"); err != nil {
 			showMsg("服务注册失败", err.Error(), mbOK|mbIconError)
 			return
 		}
 
-		// Copy this macOS-style management wizard into Program Files & register Start Menu shortcut
-		installedSetup := filepath.Join(installDir, "TimControl-Setup.exe")
+		// Copy management wizard into Program Files & register Start Menu shortcut
+		installedSetup := filepath.Join(installDir, "WangControl-Setup.exe")
 		if selfExe, err := os.Executable(); err == nil {
 			if !strings.EqualFold(filepath.Clean(selfExe), filepath.Clean(installedSetup)) {
 				if raw, err := os.ReadFile(selfExe); err == nil && len(raw) > 0 {
@@ -785,7 +791,7 @@ func createStartMenuShortcut(targetExe string) {
 	_ = runHidden("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps)
 }
 
-const trayTaskName = "TimControlTray"
+const trayTaskName = "WangControlTray"
 
 func isAutoStartEnabled() bool {
 	return runHidden("schtasks", "/Query", "/TN", trayTaskName) == nil
@@ -796,8 +802,8 @@ func setAutoStart(enable bool) error {
 		_ = runHidden("schtasks", "/Delete", "/TN", trayTaskName, "/F")
 		return nil
 	}
-	installDir := `C:\Program Files\TimControl`
-	installedSetup := filepath.Join(installDir, "TimControl-Setup.exe")
+	installDir := `C:\Program Files\WangControl`
+	installedSetup := filepath.Join(installDir, "WangControl-Setup.exe")
 	_ = os.MkdirAll(installDir, 0755)
 	if selfExe, err := os.Executable(); err == nil {
 		if !strings.EqualFold(filepath.Clean(selfExe), filepath.Clean(installedSetup)) {
@@ -817,7 +823,7 @@ func upgradeSetupSelf(repo, token string) (bool, string, error) {
 	if err != nil {
 		return false, "", err
 	}
-	const wantAsset = "TimControl-Agent-Setup-windows-amd64.exe"
+	const wantAsset = "WangControl-Agent-Setup-windows-amd64.exe"
 	var dlURL string
 	var remoteSize int64
 	for _, a := range rel.Assets {
@@ -854,7 +860,7 @@ func upgradeSetupSelf(repo, token string) (bool, string, error) {
 	if err != nil {
 		return false, "", err
 	}
-	req.Header.Set("User-Agent", "TimControl-Setup/"+config.Version)
+	req.Header.Set("User-Agent", "WangControl-Setup/"+config.Version)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/octet-stream")
@@ -901,7 +907,7 @@ func upgradeSetupSelf(repo, token string) (bool, string, error) {
 	}
 
 	// Also refresh installed copy in Program Files if different & ensure Start Menu shortcut exists
-	installedSetup := `C:\Program Files\TimControl\TimControl-Setup.exe`
+	installedSetup := `C:\Program Files\WangControl\WangControl-Setup.exe`
 	if !strings.EqualFold(filepath.Clean(exePath), filepath.Clean(installedSetup)) {
 		if raw, err := os.ReadFile(exePath); err == nil && len(raw) > 0 {
 			_ = os.WriteFile(installedSetup, raw, 0755)
@@ -937,7 +943,7 @@ func doUpgrade() {
 		// Check latest version first so we don't interrupt a running session if already up to date;
 		// when updating, stop the service first so all locks/workers release, replace cleanly, then start!
 		svcMsg := "后台服务尚未安装（跳过）"
-		targetExe := `C:\Program Files\TimControl\timcontrol-agent.exe`
+		targetExe := `C:\Program Files\WangControl\wangcontrol-agent.exe`
 		if _, err := os.Stat(targetExe); err == nil {
 			installedVer := ""
 			verCmd := exec.Command(targetExe, "--version")
@@ -958,17 +964,17 @@ func doUpgrade() {
 					// Still ensure service is running and clean any unlocked stale .old* files
 					updater.CleanOldBackups(targetExe)
 					if !svcRunning {
-						_ = runHidden("net", "start", "TimControlAgent")
+						_ = runHidden("net", "start", "WangControlAgent")
 					}
 					svcMsg = fmt.Sprintf("当前已是最新版本 v%s", installedVer)
 				} else {
 					setBusy(true, fmt.Sprintf("正在停止后台服务并升级到 v%s...", latestVer))
-					_ = runHidden("net", "stop", "TimControlAgent")
+					_ = runHidden("net", "stop", "WangControlAgent")
 					time.Sleep(1500 * time.Millisecond)
 					updater.CleanOldBackups(targetExe)
 
 					res, upErr := updater.UpgradeExecutableAt("agent", targetExe, installedVer, repo, token, true)
-					_ = runHidden("net", "start", "TimControlAgent")
+					_ = runHidden("net", "start", "WangControlAgent")
 					if upErr != nil {
 						svcMsg = fmt.Sprintf("后台服务升级失败: %v", upErr)
 					} else if res != nil {
@@ -1011,13 +1017,15 @@ func doUninstall() {
 			setBusy(false, "")
 			refreshStatusState()
 		}()
-		targetExe := `C:\Program Files\TimControl\timcontrol-agent.exe`
+		targetExe := `C:\Program Files\WangControl\wangcontrol-agent.exe`
 		if _, err := os.Stat(targetExe); err == nil {
 			_ = runHidden(targetExe, "uninstall")
 		} else {
-			_ = runHidden("net", "stop", "TimControlAgent")
-			_ = runHidden("sc", "delete", "TimControlAgent")
+			_ = runHidden("net", "stop", "WangControlAgent")
+			_ = runHidden("sc", "delete", "WangControlAgent")
 		}
+		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=WangControl Agent LAN")
+		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=WangControl Agent Discovery")
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent LAN")
 		_ = runHidden("netsh", "advfirewall", "firewall", "delete", "rule", "name=TimControl Agent Discovery")
 		time.Sleep(1 * time.Second)
@@ -1025,8 +1033,8 @@ func doUninstall() {
 		autoStartOn = false
 		_ = os.Remove(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\TIM control.lnk`)
 		_ = os.Remove(`C:\ProgramData\Microsoft\Windows\Start Menu\Programs\WANG Control.lnk`)
-		_ = os.RemoveAll(`C:\Program Files\TimControl`)
-		showMsg("卸载完成", "WANG Control 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\TimControl\\agent.json。", mbOK|mbIconInformation)
+		_ = os.RemoveAll(`C:\Program Files\WangControl`)
+		showMsg("卸载完成", "WANG Control 服务与防火墙规则已卸载。\n配置文件保留在 C:\\ProgramData\\WangControl\\agent.json。", mbOK|mbIconInformation)
 	}()
 }
 
@@ -1866,7 +1874,7 @@ func main() {
 
 	// Single-instance check: if already running (e.g. hidden in tray), restore existing window instead of opening a duplicate!
 	if !previewMode && !relaunchMode {
-		if existing, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(utf16Ptr("TimControlMacSetupWnd"))), 0); existing != 0 {
+		if existing, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(utf16Ptr("WangControlMacSetupWnd"))), 0); existing != 0 {
 			if !startMinimized {
 				procPostMessageW.Call(existing, wmUserRestore, 0, 0)
 			}
@@ -1912,7 +1920,7 @@ func main() {
 	hFontBtnBold = makeFont(14, 700, uiFace)
 	hFontBtn = makeFont(13, 600, uiFace)
 
-	className := utf16Ptr("TimControlMacSetupWnd")
+	className := utf16Ptr("WangControlMacSetupWnd")
 	wc := wndClassExW{
 		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		LpfnWndProc:   syscall.NewCallback(wndProc),

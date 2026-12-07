@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	Version           = "0.6.44"
-	DefaultGitHubRepo = "ww7argentina-debug/timcontrol"
+	Version           = "1.0.0"
+	DefaultGitHubRepo = "wwintj/wangcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
 	DefaultBeaconPort = 17891
@@ -362,21 +362,88 @@ func RandomHex(n int) string {
 func DefaultAgentConfigPath() string {
 	if runtime.GOOS == "windows" {
 		if pd := os.Getenv("ProgramData"); pd != "" {
-			return filepath.Join(pd, "TimControl", "agent.json")
+			return filepath.Join(pd, "WangControl", "agent.json")
 		}
-		return "timcontrol-agent.json"
+		return "wangcontrol-agent.json"
 	}
-	return "/etc/timcontrol/agent.json"
+	return "/etc/wangcontrol/agent.json"
 }
 
 func DefaultRelayConfigPath() string {
 	if runtime.GOOS == "windows" {
-		return "timcontrol-relay.json"
+		return "wangcontrol-relay.json"
 	}
-	return "/etc/timcontrol/relay.json"
+	return "/etc/wangcontrol/relay.json"
+}
+
+func legacyConfigDir() string {
+	if runtime.GOOS == "windows" {
+		if pd := os.Getenv("ProgramData"); pd != "" {
+			return filepath.Join(pd, "TimControl")
+		}
+		return ""
+	}
+	return "/etc/timcontrol"
+}
+
+func copyFileIfMissing(src, dst string, perm os.FileMode) {
+	if _, err := os.Stat(dst); err == nil {
+		return
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return
+	}
+	if dir := filepath.Dir(dst); dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0700)
+	}
+	_ = os.WriteFile(dst, data, perm)
+}
+
+func copyDirIfMissing(srcDir, dstDir string) {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(dstDir, 0700)
+	for _, ent := range entries {
+		srcPath := filepath.Join(srcDir, ent.Name())
+		dstPath := filepath.Join(dstDir, ent.Name())
+		if ent.IsDir() {
+			copyDirIfMissing(srcPath, dstPath)
+		} else {
+			copyFileIfMissing(srcPath, dstPath, 0600)
+		}
+	}
+}
+
+// migrateLegacyConfigIfNeeded transparently copies legacy TimControl config, traffic ledger,
+// and TLS certificates into the new WangControl config directory when upgrading to v1.0.0+.
+func migrateLegacyConfigIfNeeded(targetCfgPath string) {
+	if _, err := os.Stat(targetCfgPath); err == nil {
+		return
+	}
+	oldDir := legacyConfigDir()
+	if oldDir == "" {
+		return
+	}
+	newDir := filepath.Dir(targetCfgPath)
+	if strings.EqualFold(filepath.Clean(oldDir), filepath.Clean(newDir)) {
+		return
+	}
+	base := filepath.Base(targetCfgPath)
+	if _, err := os.Stat(filepath.Join(oldDir, base)); err != nil {
+		return
+	}
+	_ = os.MkdirAll(newDir, 0700)
+	for _, fname := range []string{"agent.json", "relay.json", "traffic.json"} {
+		copyFileIfMissing(filepath.Join(oldDir, fname), filepath.Join(newDir, fname), 0600)
+	}
+	copyDirIfMissing(filepath.Join(oldDir, "certs"), filepath.Join(newDir, "certs"))
 }
 
 func LoadOrCreateAgentConfig(path string) (*AgentConfig, error) {
+	migrateLegacyConfigIfNeeded(path)
 	hostname, _ := os.Hostname()
 	if hostname == "" {
 		hostname = runtime.GOOS + "-host"
@@ -387,7 +454,7 @@ func LoadOrCreateAgentConfig(path string) (*AgentConfig, error) {
 	}
 	cfg := &AgentConfig{
 		ConfigPath:   path,
-		DeviceID:     "tc-" + RandomHex(4),
+		DeviceID:     "wc-" + RandomHex(4),
 		DeviceName:   hostname,
 		Group:        defaultGroup,
 		LANPort:      DefaultAgentPort,
@@ -408,7 +475,7 @@ func LoadOrCreateAgentConfig(path string) (*AgentConfig, error) {
 		return nil, err
 	}
 	if cfg.DeviceID == "" {
-		cfg.DeviceID = "tc-" + RandomHex(4)
+		cfg.DeviceID = "wc-" + RandomHex(4)
 	}
 	if cfg.DeviceName == "" {
 		cfg.DeviceName = hostname
@@ -419,10 +486,16 @@ func LoadOrCreateAgentConfig(path string) (*AgentConfig, error) {
 	if cfg.AccessSecret == "" {
 		cfg.AccessSecret = RandomHex(16)
 	}
+	if strings.EqualFold(strings.TrimSpace(cfg.GitHubRepo), "ww7argentina-debug/timcontrol") ||
+		strings.EqualFold(strings.TrimSpace(cfg.GitHubRepo), "wwintj/timcontrol") {
+		cfg.GitHubRepo = DefaultGitHubRepo
+		_ = SaveJSON(path, cfg)
+	}
 	return cfg, nil
 }
 
 func LoadOrCreateRelayConfig(path string) (*RelayConfig, error) {
+	migrateLegacyConfigIfNeeded(path)
 	cfg := &RelayConfig{
 		ListenAddr:  ":17880",
 		RelaySecret: RandomHex(16),
@@ -440,6 +513,19 @@ func LoadOrCreateRelayConfig(path string) (*RelayConfig, error) {
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = ":17880"
+	}
+	migrated := false
+	if strings.EqualFold(strings.TrimSpace(cfg.GitHubRepo), "ww7argentina-debug/timcontrol") ||
+		strings.EqualFold(strings.TrimSpace(cfg.GitHubRepo), "wwintj/timcontrol") {
+		cfg.GitHubRepo = DefaultGitHubRepo
+		migrated = true
+	}
+	if strings.TrimRight(cfg.AutoTLSCacheDir, "/") == "/etc/timcontrol/certs" {
+		cfg.AutoTLSCacheDir = "/etc/wangcontrol/certs"
+		migrated = true
+	}
+	if migrated {
+		_ = SaveJSON(path, cfg)
 	}
 	return cfg, nil
 }

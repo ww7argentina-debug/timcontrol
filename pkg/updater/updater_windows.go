@@ -28,9 +28,9 @@ func winSysPowerShellPath() string {
 // Note: NEVER combine DETACHED_PROCESS with CREATE_NO_WINDOW — Windows CreateProcessW
 // rejects that combination with ERROR_INVALID_PARAMETER (87)!
 func RestartServiceNow(component string) error {
-	svcName := "TimControlAgent"
+	svcName := "WangControlAgent"
 	if component == "relay" {
-		svcName = "TimControlRelay"
+		svcName = "WangControlRelay"
 	}
 	psScript := fmt.Sprintf(
 		"Start-Sleep -Seconds 1; Stop-Service -Name '%s' -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Service -Name '%s'",

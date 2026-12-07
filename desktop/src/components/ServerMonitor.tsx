@@ -240,8 +240,8 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
   const handleCopyIP = async () => {
     if (!displayIP) return;
     try {
-      if (window.timcontrol?.writeClipboard) {
-        await window.timcontrol.writeClipboard(displayIP);
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(displayIP);
       } else {
         await navigator.clipboard.writeText(displayIP);
       }

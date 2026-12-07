@@ -187,9 +187,9 @@ const ipcSocketMap = new Map<number, IPCWSClientTransport>();
 let ipcEventWired = false;
 
 function ensureIPCWSEventWiring(): void {
-  if (ipcEventWired || !window.timcontrol?.onWSEvent) return;
+  if (ipcEventWired || !window.wangcontrol?.onWSEvent) return;
   ipcEventWired = true;
-  window.timcontrol.onWSEvent((ev: MainWSEvent) => {
+  window.wangcontrol.onWSEvent((ev: MainWSEvent) => {
     const tr = ipcSocketMap.get(ev.id);
     if (tr) tr.handleMainEvent(ev);
   });
@@ -226,10 +226,10 @@ class IPCWSClientTransport implements ClientTransport {
     return this.open;
   }
   sendText(text: string): void {
-    if (this.open) window.timcontrol?.wsSendText?.(this.id, text);
+    if (this.open) window.wangcontrol?.wsSendText?.(this.id, text);
   }
   sendBinary(bytes: Uint8Array): void {
-    if (this.open) window.timcontrol?.wsSendBinary?.(this.id, bytes);
+    if (this.open) window.wangcontrol?.wsSendBinary?.(this.id, bytes);
   }
   onMessage(handler: (data: string | Uint8Array) => void): void {
     this.msgHandler = handler;
@@ -250,7 +250,7 @@ class IPCWSClientTransport implements ClientTransport {
     if (this.open) {
       this.open = false;
       ipcSocketMap.delete(this.id);
-      window.timcontrol?.wsClose?.(this.id);
+      window.wangcontrol?.wsClose?.(this.id);
     }
   }
 }
@@ -561,10 +561,10 @@ function formatDirectErrorFriendly(raw: string, hostLabel?: string): string {
 async function openDirectWS(url: string, timeoutMs: number): Promise<ClientTransport> {
   // Prefer Electron Main-Process native Node WebSocket for direct LAN/IPv6 connections:
   // bypasses macOS System Proxy (Clash/Surge/Mihomo) and Chromium Helper Local Network restrictions.
-  if (window.timcontrol?.wsOpen && window.timcontrol?.onWSEvent) {
+  if (window.wangcontrol?.wsOpen && window.wangcontrol?.onWSEvent) {
     ensureIPCWSEventWiring();
     try {
-      const { id } = await window.timcontrol.wsOpen(url, timeoutMs);
+      const { id } = await window.wangcontrol.wsOpen(url, timeoutMs);
       return new IPCWSClientTransport(id);
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
@@ -607,7 +607,7 @@ function raceDirectWS(urls: string[], timeoutMs: number): Promise<ClientTranspor
   });
 }
 
-export class TimControlSession {
+export class WangControlSession {
   private transportObj: ClientTransport | null = null;
   private cipher: E2EECipher | null = null;
   private recvChain: Promise<void> = Promise.resolve();
@@ -938,7 +938,7 @@ export class TimControlSession {
             this.handleDecryptedMessage(pt[0], pt.subarray(1));
           }
         } catch (err) {
-          console.error('[timcontrol] decrypt failed:', err);
+          console.error('[wangcontrol] decrypt failed:', err);
           transport.close();
         }
       });
@@ -1312,7 +1312,7 @@ export function runHeadlessAgentUpgrade(params: {
     let settled = false;
     let upgradeSent = false;
     const reqId = `bupg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    let sess: TimControlSession | null = null;
+    let sess: WangControlSession | null = null;
 
     const finish = (outcome: AgentUpgradeOutcome) => {
       if (settled) return;
@@ -1332,7 +1332,7 @@ export function runHeadlessAgentUpgrade(params: {
     }, 90000);
 
     params.onStage?.('connecting');
-    sess = new TimControlSession(
+    sess = new WangControlSession(
       {
         device: params.device,
         accessSecret: params.accessSecret,
@@ -1406,7 +1406,7 @@ export function runHeadlessAgentRename(params: {
     let settled = false;
     let sent = false;
     const reqId = `bren-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    let sess: TimControlSession | null = null;
+    let sess: WangControlSession | null = null;
 
     const finish = (outcome: AgentRenameOutcome) => {
       if (settled) return;
@@ -1425,7 +1425,7 @@ export function runHeadlessAgentRename(params: {
       finish({ ok: false, error: '连接远程主机重命名超时（15s）' });
     }, 15000);
 
-    sess = new TimControlSession(
+    sess = new WangControlSession(
       {
         device: params.device,
         accessSecret: params.accessSecret,
@@ -1495,7 +1495,7 @@ export function runHeadlessSetProbeTargets(params: {
     let settled = false;
     let sent = false;
     const reqId = `bprb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    let sess: TimControlSession | null = null;
+    let sess: WangControlSession | null = null;
 
     const finish = (outcome: { ok: boolean; message?: string; error?: string }) => {
       if (settled) return;
@@ -1514,7 +1514,7 @@ export function runHeadlessSetProbeTargets(params: {
       finish({ ok: false, error: '连接超时' });
     }, 14000);
 
-    sess = new TimControlSession(
+    sess = new WangControlSession(
       {
         device: params.device,
         accessSecret: params.accessSecret,

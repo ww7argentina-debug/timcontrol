@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/timcontrol/timcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/config"
 )
 
 type ReleaseInfo struct {
@@ -46,7 +46,7 @@ func ExpectedAssetName(component string) string {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	return fmt.Sprintf("timcontrol-%s-%s-%s%s", component, runtime.GOOS, runtime.GOARCH, ext)
+	return fmt.Sprintf("wangcontrol-%s-%s-%s%s", component, runtime.GOOS, runtime.GOARCH, ext)
 }
 
 // FetchLatestRelease queries GitHub Releases API (works for both private repos with token and public repos).
@@ -61,7 +61,7 @@ func FetchLatestRelease(repo, token string) (*ReleaseInfo, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "TimControl/"+config.Version)
+	req.Header.Set("User-Agent", "WangControl/"+config.Version)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -185,7 +185,7 @@ func downloadAsset(url, token, dstPath string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "TimControl/"+config.Version)
+	req.Header.Set("User-Agent", "WangControl/"+config.Version)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/octet-stream")

@@ -1,4 +1,4 @@
-// Generates a crisp 1024x1024 PNG macOS/Windows app icon for TimControl (pure Node.js, zero deps).
+// Generates a crisp 1024x1024 PNG macOS/Windows app icon for WANG Control (pure Node.js, zero deps).
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
