@@ -14,14 +14,14 @@ import (
 )
 
 const (
-	Version           = "1.0.0"
+	Version           = "1.0.1"
 	DefaultGitHubRepo = "wwintj/wangcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
 	DefaultBeaconPort = 17891
 )
 
-// RelayConfig holds configuration for timcontrol-relay (deployed on VPS).
+// RelayConfig holds configuration for wangcontrol-relay (deployed on VPS).
 type RelayConfig struct {
 	ListenAddr      string `json:"listen_addr"`
 	LocalAddr       string `json:"local_addr,omitempty"`        // optional loopback plain WS/HTTP listener (e.g. 127.0.0.1:17880) when ListenAddr uses TLS

@@ -6,6 +6,7 @@ import {
   CheckSquare,
   ClipboardPaste,
   Copy,
+  Eraser,
   Plus,
   RotateCw,
   Scissors,
@@ -88,6 +89,7 @@ interface TerminalInstanceProps {
   connected: boolean;
   session: WangControlSession | null;
   isMac: boolean;
+  isWinRemote: boolean;
   registerListener: (fn: (id: string, dataB64: string) => void) => () => void;
   onRequestRestart: (paneKey: string) => void;
   onRequestClose: (paneKey: string) => void;
@@ -102,6 +104,7 @@ const TerminalInstance: React.FC<TerminalInstanceProps> = ({
   connected,
   session,
   isMac,
+  isWinRemote,
   registerListener,
   onRequestRestart,
   onRequestClose,
@@ -185,6 +188,11 @@ const TerminalInstance: React.FC<TerminalInstanceProps> = ({
         }
         if (key === 'k') {
           term.clear();
+          const cur = paneRef.current;
+          const s = sessionRef.current;
+          if (s && cur.status === 'running' && isWinRemote && cur.shell.toLowerCase() !== 'cmd') {
+            s.sendTermData(cur.backendId, bytesToBase64(encoderRef.current.encode('\x0c')));
+          }
           return false;
         }
       }
@@ -262,7 +270,7 @@ const TerminalInstance: React.FC<TerminalInstanceProps> = ({
       fitRef.current = null;
       openedBackendIdRef.current = '';
     };
-  }, [pane.key, isMac, onRegisterTermHandle, onRequestRestart]);
+  }, [pane.key, isMac, isWinRemote, onRegisterTermHandle, onRequestRestart]);
 
   // Pipe matching backend stream data into this xterm instance
   useEffect(() => {
@@ -629,6 +637,10 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
     setCtxMenu(null);
     if (!term) return;
     term.clear();
+    if (isWinRemote && activePane && activePane.status === 'running' && activePane.shell.toLowerCase() !== 'cmd') {
+      // Also tell Windows PowerShell (ConPTY/PSReadLine) to reset cursor to row 0
+      sendRawToActive('\x0c');
+    }
     term.focus();
   };
 
@@ -711,6 +723,16 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
             <Plus size={12} />
             新建
           </button>
+          <button
+            type="button"
+            className="btn btn-sm terminal-clear-btn"
+            disabled={!activePane}
+            title={isMac ? '清空当前终端屏幕与历史记录 (⌘K)' : '清空当前终端屏幕与历史记录'}
+            onClick={handleClear}
+          >
+            <Eraser size={12} />
+            清屏
+          </button>
         </div>
 
         <div className="terminal-bar-actions">
@@ -779,6 +801,7 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
               connected={connected}
               session={session}
               isMac={isMac}
+              isWinRemote={isWinRemote}
               registerListener={registerListener}
               onRequestRestart={restartPane}
               onRequestClose={closePane}

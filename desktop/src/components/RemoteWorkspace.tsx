@@ -136,6 +136,35 @@ const PRESETS: Record<
   travel: { label: '省流中转', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
 };
 
+const IME_MODE_STORAGE_KEY = 'wangcontrol_ime_mode_v1';
+type ImeBridgeMode = 'remote' | 'local';
+
+function loadSavedImeMode(isWinHost: boolean): ImeBridgeMode {
+  const fallback: ImeBridgeMode = isWinHost ? 'remote' : 'local';
+  try {
+    const raw = localStorage.getItem(IME_MODE_STORAGE_KEY);
+    if (raw) {
+      const map = JSON.parse(raw) as Record<string, string>;
+      const val = map[isWinHost ? 'windows' : 'other'];
+      if (val === 'remote' || val === 'local') return val;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function saveImeMode(isWinHost: boolean, mode: ImeBridgeMode): void {
+  try {
+    const raw = localStorage.getItem(IME_MODE_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[isWinHost ? 'windows' : 'other'] = mode;
+    localStorage.setItem(IME_MODE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
 export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   tab,
   visible,
@@ -170,6 +199,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [preset, setPreset] = useState<QualityPreset>('lan-4k');
   const [preferH264, setPreferH264] = useState(true);
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
+  const initialIsWinHost = (tab.device.os || '').toLowerCase() === 'windows';
+  const [imeMode, setImeMode] = useState<ImeBridgeMode>(() => loadSavedImeMode(initialIsWinHost));
+  const imeModeRef = useRef<ImeBridgeMode>(imeMode);
+  imeModeRef.current = imeMode;
+  const [imePreedit, setImePreedit] = useState('');
+  const [imeAnchor, setImeAnchor] = useState<{ x: number; y: number }>({ x: 48, y: 48 });
   const [domFullscreen, setDomFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
   const [probingPing, setProbingPing] = useState(false);
@@ -1063,24 +1098,35 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const anchorImeBridgeToClick = (clientX: number, clientY: number) => {
     const vp = viewportRef.current;
     const ime = imeInputRef.current;
-    if (!vp || !ime) return;
+    if (!vp) return;
     const rect = vp.getBoundingClientRect();
-    const relX = Math.max(12, Math.min(Math.max(12, rect.width - 24), Math.round(clientX - rect.left)));
-    const relY = Math.max(12, Math.min(Math.max(12, rect.height - 28), Math.round(clientY - rect.top - 10)));
-    ime.style.left = `${relX}px`;
-    ime.style.top = `${relY}px`;
+    const relX = Math.max(12, Math.min(Math.max(12, rect.width - 180), Math.round(clientX - rect.left)));
+    const relY = Math.max(12, Math.min(Math.max(12, rect.height - 64), Math.round(clientY - rect.top - 12)));
+    setImeAnchor({ x: relX, y: relY });
+    if (ime) {
+      ime.style.left = `${relX}px`;
+      ime.style.top = `${relY}px`;
+    }
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    // Anchor hidden Mac IME bridge right where the user clicked so the Chinese IME candidate window
-    // pops up next to the target Windows text box instead of jumping to the top-left corner of the screen!
-    anchorImeBridgeToClick(e.clientX, e.clientY);
-    imeInputRef.current?.focus({ preventScroll: true });
-    try {
-      imeInputRef.current?.setSelectionRange(0, 0);
-    } catch {
-      // ignore
+    if (imeModeRef.current === 'local') {
+      // Anchor hidden Mac IME bridge right where the user clicked so the Chinese IME pre-edit pill
+      // and candidate window pop up right next to the target input box!
+      anchorImeBridgeToClick(e.clientX, e.clientY);
+      imeInputRef.current?.focus({ preventScroll: true });
+      try {
+        imeInputRef.current?.setSelectionRange(0, 0);
+      } catch {
+        // ignore
+      }
+    } else {
+      // Remote IME passthrough: focus non-editable viewport so macOS local IME never hijacks keystrokes
+      // and Windows/Linux native IME (including Shift toggle + native pre-edit text) works 100% natively!
+      composingRef.current = false;
+      setImePreedit('');
+      viewportRef.current?.focus({ preventScroll: true });
     }
     if (status !== 'connected' || !sessionRef.current) return;
     void syncLocalClipboardToRemote(false);
@@ -1100,14 +1146,38 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     sessionRef.current.sendInput({ kind: 'mouse_wheel', dx: e.deltaX, dy: e.deltaY });
   };
 
+  const isBareImeToggleKey = (code: string) =>
+    code === 'ShiftLeft' || code === 'ShiftRight' || code === 'CapsLock';
+
+  const isPureModifierCode = (code: string) =>
+    code === 'ShiftLeft' ||
+    code === 'ShiftRight' ||
+    code === 'ControlLeft' ||
+    code === 'ControlRight' ||
+    code === 'AltLeft' ||
+    code === 'AltRight' ||
+    code === 'MetaLeft' ||
+    code === 'MetaRight';
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (tab.activeView !== 'desktop' || status !== 'connected' || !sessionRef.current) return;
     // Allow local Mac IME composition (Chinese/Japanese) to complete naturally without leaking pinyin keys!
-    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process') {
+    if (
+      imeModeRef.current === 'local' &&
+      (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process')
+    ) {
       return;
     }
-    e.preventDefault();
+    // Never preventDefault on bare Shift / CapsLock so macOS & third-party IMEs (WeType/Sogou/Rime)
+    // can freely observe Shift/CapsLock toggles without Electron swallowing them!
+    if (!isBareImeToggleKey(e.code)) {
+      e.preventDefault();
+    }
     e.stopPropagation();
+    // Skip redundant OS auto-repeat events on pure modifier keys so remote IMEs don't misread Shift holds
+    if (e.repeat && isPureModifierCode(e.code)) {
+      return;
+    }
     const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
     const mods = {
       ctrl: e.ctrlKey,
@@ -1145,10 +1215,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLElement>) => {
     if (tab.activeView !== 'desktop' || status !== 'connected' || !sessionRef.current) return;
-    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process') {
+    if (
+      imeModeRef.current === 'local' &&
+      (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process')
+    ) {
       return;
     }
-    e.preventDefault();
+    if (!isBareImeToggleKey(e.code)) {
+      e.preventDefault();
+    }
     e.stopPropagation();
     const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
     const mods = {
@@ -1172,10 +1247,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     });
   };
 
-  const refocusDesktop = () => {
+  const refocusDesktop = (modeOverride?: ImeBridgeMode) => {
     if (tab.activeView === 'desktop') {
+      const targetMode = modeOverride ?? imeModeRef.current;
       window.setTimeout(() => {
-        imeInputRef.current?.focus({ preventScroll: true });
+        if (targetMode === 'local') {
+          imeInputRef.current?.focus({ preventScroll: true });
+        } else {
+          viewportRef.current?.focus({ preventScroll: true });
+        }
       }, 20);
     }
   };
@@ -1921,6 +2001,39 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 {keymapMode === 'cmd-to-ctrl' ? '⌘→Ctrl' : '⌘→Win'}
               </button>
 
+              <button
+                type="button"
+                className={`btn btn-sm toolbar-btn-ime ${imeMode === 'remote' ? 'btn-primary' : ''}`}
+                title={
+                  imeMode === 'remote'
+                    ? '当前：远程输入法直通（按键原样传给远程主机，支持 Windows 原生拼音显示与 Shift 切中/英；点击可切换为 Mac 本地输入法）'
+                    : '当前：本机输入法直传（用 Mac 本地输入法拼中文并显示拼音浮条；点击可切换为远程原生输入法）'
+                }
+                onClick={() => {
+                  const next: ImeBridgeMode = imeMode === 'remote' ? 'local' : 'remote';
+                  composingRef.current = false;
+                  setImePreedit('');
+                  if (imeInputRef.current) imeInputRef.current.value = '';
+                  setImeMode(next);
+                  imeModeRef.current = next;
+                  saveImeMode(isWindowsHost, next);
+                  refocusDesktop(next);
+                  showTimedDropToast(
+                    {
+                      kind: 'done',
+                      title: next === 'remote' ? '输入法：远程原生（支持 Shift 切中/英）' : '输入法：本机直传（带拼音预览）',
+                      detail:
+                        next === 'remote'
+                          ? '按键直通远程系统，直接使用远程主机自带输入法'
+                          : '使用本机中文输入法拼字，选词后直传远程主机',
+                    },
+                    2400
+                  );
+                }}
+              >
+                {imeMode === 'remote' ? '远程输入' : '本机输入'}
+              </button>
+
               <span className="toolbar-sep" />
 
               <button
@@ -2235,50 +2348,76 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           onDragLeave={handleDesktopDragLeave}
           onDrop={(e) => void handleDesktopDrop(e)}
         >
-          {/* Invisible Mac Local IME bridge: dynamically anchored to the last clicked point so the Mac Chinese IME candidate bar appears right below the target Windows input! */}
-          <input
-            ref={imeInputRef}
-            type="text"
-            aria-label="Remote IME input bridge"
-            style={{
-              position: 'absolute',
-              left: '50%',
-              top: '50%',
-              width: 2,
-              height: 20,
-              fontSize: 16,
-              lineHeight: '20px',
-              padding: 0,
-              margin: 0,
-              border: 0,
-              outline: 'none',
-              background: 'transparent',
-              color: 'transparent',
-              caretColor: 'transparent',
-              opacity: 0,
-              pointerEvents: 'none',
-              zIndex: 2,
-            }}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={(e) => {
-              composingRef.current = false;
-              const text = e.data || e.currentTarget.value;
-              e.currentTarget.value = '';
-              if (text && status === 'connected' && sessionRef.current) {
-                sessionRef.current.sendInput({ kind: 'text_commit', text });
-              }
-            }}
-            onChange={(e) => {
-              if (!composingRef.current) {
-                e.currentTarget.value = '';
-              }
-            }}
-            onKeyDown={handleKeyDown}
-            onKeyUp={handleKeyUp}
-            onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
-          />
+          {/* Mac Local IME bridge (only active in 'local' IME mode): anchored to click point + visible pre-edit pill so pinyin like "zhe'shi" renders right above the native candidate bar! */}
+          {imeMode === 'local' && (
+            <>
+              <input
+                ref={imeInputRef}
+                type="text"
+                aria-label="Remote IME input bridge"
+                style={{
+                  position: 'absolute',
+                  left: `${imeAnchor.x}px`,
+                  top: `${imeAnchor.y}px`,
+                  width: 2,
+                  height: 26,
+                  fontSize: 16,
+                  lineHeight: '26px',
+                  padding: 0,
+                  margin: 0,
+                  border: 0,
+                  outline: 'none',
+                  background: 'transparent',
+                  color: 'transparent',
+                  caretColor: 'transparent',
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  zIndex: 2,
+                }}
+                onCompositionStart={(e) => {
+                  composingRef.current = true;
+                  const txt = e.data || e.currentTarget.value || '';
+                  if (txt) setImePreedit(txt);
+                }}
+                onCompositionUpdate={(e) => {
+                  composingRef.current = true;
+                  setImePreedit(e.data || e.currentTarget.value || '');
+                }}
+                onCompositionEnd={(e) => {
+                  composingRef.current = false;
+                  setImePreedit('');
+                  const text = e.data || e.currentTarget.value;
+                  e.currentTarget.value = '';
+                  if (text && status === 'connected' && sessionRef.current) {
+                    sessionRef.current.sendInput({ kind: 'text_commit', text });
+                  }
+                }}
+                onChange={(e) => {
+                  if (composingRef.current) {
+                    setImePreedit(e.currentTarget.value);
+                  } else {
+                    e.currentTarget.value = '';
+                  }
+                }}
+                onKeyDown={handleKeyDown}
+                onKeyUp={handleKeyUp}
+                onBlur={() => {
+                  composingRef.current = false;
+                  setImePreedit('');
+                  sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' });
+                }}
+              />
+              {imePreedit && (
+                <div
+                  className="ime-preedit-pill"
+                  style={{ left: `${imeAnchor.x}px`, top: `${imeAnchor.y}px` }}
+                >
+                  <span className="ime-preedit-text">{imePreedit}</span>
+                  <span className="ime-preedit-caret" />
+                </div>
+              )}
+            </>
+          )}
           <canvas
             ref={canvasRef}
             className="desktop-canvas"
