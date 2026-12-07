@@ -1283,6 +1283,37 @@ export class WangControlSession {
       scale_percent: scalePercent,
     });
   }
+
+  public requestPromoteRelay(
+    reqId: string,
+    opts: {
+      domain?: string;
+      relayPort?: number;
+      tlsPort?: number;
+      relaySecret?: string;
+      githubRepo?: string;
+      githubToken?: string;
+    }
+  ): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'promote_relay',
+      relay_domain: (opts.domain || '').trim(),
+      relay_port: opts.relayPort || 0,
+      tls_port: opts.tlsPort || 0,
+      relay_secret: (opts.relaySecret || '').trim(),
+      github_repo: (opts.githubRepo || '').trim(),
+      github_token: (opts.githubToken || '').trim(),
+    });
+  }
+
+  public requestDemoteRelay(reqId: string, fallbackRelays: Array<{ url: string; secret: string }>): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'demote_relay',
+      relays: fallbackRelays,
+    });
+  }
 }
 
 export interface AgentUpgradeOutcome {
@@ -1472,6 +1503,140 @@ export function runHeadlessAgentRename(params: {
             finish({
               ok: resp.ok,
               deviceName: resp.device_name,
+              message: resp.message,
+              error: rawErr || undefined,
+            });
+          }
+        },
+      }
+    );
+    void sess.connect();
+  });
+}
+
+export interface RelayRoleSwitchOutcome {
+  ok: boolean;
+  relayUrl?: string;
+  relaySecret?: string;
+  isRelayHost?: boolean;
+  tlsEnabled?: boolean;
+  relayCount?: number;
+  message?: string;
+  error?: string;
+  unsupported?: boolean;
+}
+
+export function runHeadlessRelayRoleSwitch(params: {
+  device: DeviceInfo;
+  accessSecret: string;
+  action: 'promote' | 'demote';
+  domain?: string;
+  relayPort?: number;
+  tlsPort?: number;
+  relaySecretForNew?: string;
+  fallbackRelays?: Array<{ url: string; secret: string }>;
+  relayUrl: string;
+  relaySecret: string;
+  relays?: RelayEndpointRef[];
+  githubRepo?: string;
+  githubToken?: string;
+  onStage?: (stage: 'connecting' | 'working') => void;
+}): Promise<RelayRoleSwitchOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let sent = false;
+    const reqId = `brole-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let sess: WangControlSession | null = null;
+    const wantOp = params.action === 'promote' ? 'promote_relay' : 'demote_relay';
+    const timeoutMs = params.action === 'promote' ? 100000 : 25000;
+
+    const finish = (outcome: RelayRoleSwitchOutcome) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        sess?.disconnect();
+      } catch {
+        // ignore
+      }
+      sess = null;
+      resolve(outcome);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({
+        ok: false,
+        error:
+          params.action === 'promote'
+            ? '部署中转服务超时（100s），请检查主机网络或稍后重试'
+            : '取消中转服务超时（25s），请稍后重试',
+      });
+    }, timeoutMs);
+
+    params.onStage?.('connecting');
+    sess = new WangControlSession(
+      {
+        device: params.device,
+        accessSecret: params.accessSecret,
+        relayUrl: params.relayUrl,
+        relaySecret: params.relaySecret,
+        relays: params.relays,
+        routeMode: 'auto',
+      },
+      {
+        onStatus: (st, detail) => {
+          if (settled) return;
+          if (st === 'connected' && !sent) {
+            sent = true;
+            params.onStage?.('working');
+            sess?.sendConfig({
+              display_index: 0,
+              quality: 48,
+              max_fps: 1,
+              scale: 1,
+              pause_video: true,
+            });
+            if (params.action === 'promote') {
+              sess?.requestPromoteRelay(reqId, {
+                domain: params.domain,
+                relayPort: params.relayPort,
+                tlsPort: params.tlsPort,
+                relaySecret: params.relaySecretForNew,
+                githubRepo: params.githubRepo,
+                githubToken: params.githubToken,
+              });
+            } else {
+              sess?.requestDemoteRelay(reqId, params.fallbackRelays || []);
+            }
+            return;
+          }
+          if (st === 'error') {
+            finish({ ok: false, error: detail || '连接远程主机失败（请检查访问密钥是否正确）' });
+            return;
+          }
+          if (st === 'reconnecting' && !sent) {
+            finish({ ok: false, error: detail || '无法连接到远程主机' });
+          }
+        },
+        onControlResp: (resp) => {
+          if (settled) return;
+          if (resp.req_id === reqId || resp.op === wantOp) {
+            const rawErr = resp.error || '';
+            if (!resp.ok && rawErr.includes('unsupported control op')) {
+              finish({
+                ok: false,
+                unsupported: true,
+                error: '该主机被控端版本较旧，请先在「设置 → 软件更新」一键升级至 v1.0.2 后再切换中转角色',
+              });
+              return;
+            }
+            finish({
+              ok: resp.ok,
+              relayUrl: resp.relay_url,
+              relaySecret: resp.relay_secret,
+              isRelayHost: resp.is_relay_host,
+              tlsEnabled: resp.tls_enabled,
+              relayCount: resp.relay_count,
               message: resp.message,
               error: rawErr || undefined,
             });

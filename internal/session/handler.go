@@ -854,6 +854,158 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			Message:    "已同步并热加载 " + strconv.Itoa(total) + " 台中转节点（无需重启服务）",
 		})
 
+	case "promote_relay":
+		if h.cfg == nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "agent config unavailable",
+			})
+			return
+		}
+		if runtime.GOOS != "linux" {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "仅 Linux 服务器支持一键升级为中转 VPS",
+			})
+			return
+		}
+		repo := strings.TrimSpace(req.GitHubRepo)
+		if repo == "" {
+			repo = h.cfg.GitHubRepo
+		}
+		tok := strings.TrimSpace(req.GitHubToken)
+		if tok == "" {
+			tok = h.cfg.GitHubToken
+		}
+		res, err := PromoteToRelay(h.cfg, req.RelayDomain, req.RelayPort, req.TLSPort, req.RelaySecret, repo, tok)
+		if err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+		// Attach co-located loopback relay in-process while preserving device name, access secret, traffic & existing backup relays
+		h.cfg.UpsertRelay(res.LocalURL, res.RelaySecret)
+		if err := h.cfg.Save(); err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "中转服务已启动，但保存本地回环配置失败: " + err.Error(),
+			})
+			return
+		}
+		h.cfg.NotifyRelaysChanged()
+		h.cfg.NotifyIdentityChanged()
+		isRelayTrue := true
+		total := len(h.cfg.AllRelays())
+		msg := "已升级为中转 VPS（" + res.PublicURL + "）"
+		if res.TLSEnabled {
+			msg += " · 原生 TLS 已就绪"
+		}
+		log.Printf("[session:%s] host promoted to Relay VPS remotely: %s (relays=%d)", h.transportTag, res.PublicURL, total)
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:       req.ReqID,
+			Op:          req.Op,
+			OK:          true,
+			Updated:     true,
+			RelayURL:    res.PublicURL,
+			RelaySecret: res.RelaySecret,
+			IsRelayHost: &isRelayTrue,
+			TLSEnabled:  res.TLSEnabled,
+			RelayCount:  total,
+			Message:     msg,
+		})
+
+	case "demote_relay":
+		if h.cfg == nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "agent config unavailable",
+			})
+			return
+		}
+		if runtime.GOOS != "linux" {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "仅 Linux 服务器支持取消中转服务",
+			})
+			return
+		}
+		// Collect all non-loopback backup relays (from client fallback list + existing agent config)
+		seen := make(map[string]int)
+		var backups []config.RelayEndpoint
+		addBackup := func(rawURL, sec string) {
+			u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+			if u == "" || config.IsLoopbackRelayURL(u) {
+				return
+			}
+			key := strings.ToLower(u)
+			if idx, ok := seen[key]; ok {
+				if sec != "" {
+					backups[idx].Secret = sec
+				}
+				return
+			}
+			seen[key] = len(backups)
+			backups = append(backups, config.RelayEndpoint{URL: u, Secret: sec})
+		}
+		for _, item := range req.Relays {
+			addBackup(item.URL, item.Secret)
+		}
+		for _, ep := range h.cfg.AllRelays() {
+			addBackup(ep.URL, ep.Secret)
+		}
+		if len(backups) == 0 && !h.cfg.EnableLAN {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "安全中止：未检测到其他可用备用中转，取消本机中转会导致该 VPS 失联。请至少保留 1 台其他在线中转。",
+			})
+			return
+		}
+		oldURL, oldSec, oldList := h.cfg.ReplaceRelays(backups, false)
+		if err := h.cfg.Save(); err != nil {
+			h.cfg.RestoreRelays(oldURL, oldSec, oldList)
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "保存配置失败: " + err.Error(),
+			})
+			return
+		}
+		h.cfg.NotifyRelaysChanged()
+		h.cfg.NotifyIdentityChanged()
+		isRelayFalse := false
+		log.Printf("[session:%s] host demoted from Relay VPS to Public VPS (%d backup relays active)", h.transportTag, len(backups))
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:       req.ReqID,
+			Op:          req.Op,
+			OK:          true,
+			Updated:     true,
+			IsRelayHost: &isRelayFalse,
+			RelayCount:  len(backups),
+			Message:     "已取消本机中转服务并转为公网 VPS（通过其余 " + strconv.Itoa(len(backups)) + " 台中转保持在线）",
+		})
+		// Stop & remove local wangcontrol-relay AFTER ControlResp flushes cleanly!
+		go func() {
+			time.Sleep(700 * time.Millisecond)
+			StopAndRemoveLocalRelay()
+		}()
+
 	case "get_display_scale":
 		dsc, ok := h.backend.(DisplayScaleController)
 		if !ok {

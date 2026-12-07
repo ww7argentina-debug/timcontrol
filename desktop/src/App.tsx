@@ -4,8 +4,10 @@ import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from './lib/protocol';
 import {
   AgentRenameOutcome,
   AgentUpgradeOutcome,
+  RelayRoleSwitchOutcome,
   runHeadlessAgentRename,
   runHeadlessAgentUpgrade,
+  runHeadlessRelayRoleSwitch,
   runHeadlessSetProbeTargets,
   TransportKind,
 } from './lib/connection';
@@ -19,6 +21,7 @@ import { FleetDashboard } from './components/FleetDashboard';
 import {
   AddManualModal,
   PasswordPromptModal,
+  RelayRoleSwitchModal,
   RenameDeviceModal,
   SettingsModal,
   SettingsTab,
@@ -180,6 +183,7 @@ export const App: React.FC = () => {
     editOnly?: boolean;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceInfo | null>(null);
+  const [roleSwitchTarget, setRoleSwitchTarget] = useState<DeviceInfo | null>(null);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [fullscreenBarPinned, setFullscreenBarPinned] = useState(false);
@@ -197,6 +201,16 @@ export const App: React.FC = () => {
         syncRelaysFn?: (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>;
         upgradeFn?: (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>;
         renameFn?: (newName: string) => Promise<AgentRenameOutcome>;
+        relayRoleFn?: (opts: {
+          action: 'promote' | 'demote';
+          domain?: string;
+          relayPort?: number;
+          tlsPort?: number;
+          relaySecret?: string;
+          fallbackRelays?: Array<{ url: string; secret: string }>;
+          githubRepo?: string;
+          githubToken?: string;
+        }) => Promise<RelayRoleSwitchOutcome>;
         transport?: TransportKind;
         relayName?: string;
         relayUrl?: string;
@@ -217,6 +231,21 @@ export const App: React.FC = () => {
   >(new Map());
   const remoteRenameMapRef = useRef<
     Map<string, (newName: string) => Promise<AgentRenameOutcome>>
+  >(new Map());
+  const remoteRelayRoleMapRef = useRef<
+    Map<
+      string,
+      (opts: {
+        action: 'promote' | 'demote';
+        domain?: string;
+        relayPort?: number;
+        tlsPort?: number;
+        relaySecret?: string;
+        fallbackRelays?: Array<{ url: string; secret: string }>;
+        githubRepo?: string;
+        githubToken?: string;
+      }) => Promise<RelayRoleSwitchOutcome>
+    >
   >(new Map());
 
   const handleAgentVersionChange = useCallback((deviceId: string, version: string) => {
@@ -262,7 +291,19 @@ export const App: React.FC = () => {
       tabId?: string,
       routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
       upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null,
-      renameFn?: ((newName: string) => Promise<AgentRenameOutcome>) | null
+      renameFn?: ((newName: string) => Promise<AgentRenameOutcome>) | null,
+      relayRoleFn?:
+        | ((opts: {
+            action: 'promote' | 'demote';
+            domain?: string;
+            relayPort?: number;
+            tlsPort?: number;
+            relaySecret?: string;
+            fallbackRelays?: Array<{ url: string; secret: string }>;
+            githubRepo?: string;
+            githubToken?: string;
+          }) => Promise<RelayRoleSwitchOutcome>)
+        | null
     ) => {
       const key = tabId || deviceId;
       if (connected && rotateFn) {
@@ -272,6 +313,7 @@ export const App: React.FC = () => {
           syncRelaysFn: syncRelaysFn || undefined,
           upgradeFn: upgradeFn || undefined,
           renameFn: renameFn || undefined,
+          relayRoleFn: relayRoleFn || undefined,
           transport: routeInfo?.transport,
           relayName: routeInfo?.relayName,
           relayUrl: routeInfo?.relayUrl,
@@ -293,6 +335,19 @@ export const App: React.FC = () => {
         (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>
       >();
       const nextRename = new Map<string, (newName: string) => Promise<AgentRenameOutcome>>();
+      const nextRelayRole = new Map<
+        string,
+        (opts: {
+          action: 'promote' | 'demote';
+          domain?: string;
+          relayPort?: number;
+          tlsPort?: number;
+          relaySecret?: string;
+          fallbackRelays?: Array<{ url: string; secret: string }>;
+          githubRepo?: string;
+          githubToken?: string;
+        }) => Promise<RelayRoleSwitchOutcome>
+      >();
       for (const entry of sessionRegistryRef.current.values()) {
         nextRotate.set(entry.deviceId, entry.rotateFn);
         if (entry.syncRelaysFn) {
@@ -304,11 +359,15 @@ export const App: React.FC = () => {
         if (entry.renameFn) {
           nextRename.set(entry.deviceId, entry.renameFn);
         }
+        if (entry.relayRoleFn) {
+          nextRelayRole.set(entry.deviceId, entry.relayRoleFn);
+        }
       }
       remoteRotateMapRef.current = nextRotate;
       remoteSyncRelaysMapRef.current = nextSync;
       remoteUpgradeMapRef.current = nextUpgrade;
       remoteRenameMapRef.current = nextRename;
+      remoteRelayRoleMapRef.current = nextRelayRole;
       setConnectedDeviceIds(Array.from(nextRotate.keys()));
       setSessionRouteVersion((v) => v + 1);
     },
@@ -1030,6 +1089,111 @@ export const App: React.FC = () => {
     [enabledRelays, handleSyncRelaysToHosts, showScanHint]
   );
 
+  const handleSwitchRelayRole = useCallback(
+    async (
+      device: DeviceInfo,
+      opts: {
+        action: 'promote' | 'demote';
+        domain?: string;
+        relayPort?: number;
+        relaySecret?: string;
+      }
+    ): Promise<RelayRoleSwitchOutcome> => {
+      const repo = settings.githubRepo || DEFAULT_GITHUB_REPO;
+      const token = settings.githubToken || '';
+      const selfKey = normalizeRelayKey(device.self_relay_url || '');
+      const fallbackRelays = enabledRelays
+        .filter((r) => !selfKey || normalizeRelayKey(r.url) !== selfKey)
+        .map((r) => ({ url: r.url.trim(), secret: r.secret }));
+
+      let res: RelayRoleSwitchOutcome;
+      const liveFn = remoteRelayRoleMapRef.current.get(device.id);
+      if (liveFn) {
+        res = await liveFn({
+          action: opts.action,
+          domain: opts.domain,
+          relayPort: opts.relayPort,
+          relaySecret: opts.relaySecret,
+          fallbackRelays,
+          githubRepo: repo,
+          githubToken: token,
+        });
+      } else {
+        const sec = deviceSecrets[device.id] || device.access_secret || '';
+        if (!sec) {
+          return { ok: false, error: '尚未保存此主机访问密钥，请先连接一次或设置密钥' };
+        }
+        res = await runHeadlessRelayRoleSwitch({
+          device,
+          accessSecret: sec,
+          action: opts.action,
+          domain: opts.domain,
+          relayPort: opts.relayPort,
+          relaySecretForNew: opts.relaySecret,
+          fallbackRelays,
+          relayUrl: settings.relayUrl,
+          relaySecret: settings.relaySecret,
+          relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+          githubRepo: repo,
+          githubToken: token,
+        });
+      }
+
+      if (!res.ok) return res;
+
+      const curRelays = settings.relays || [];
+      if (opts.action === 'promote' && res.relayUrl) {
+        const newKey = normalizeRelayKey(res.relayUrl);
+        const existsIdx = curRelays.findIndex((r) => normalizeRelayKey(r.url) === newKey);
+        const nextRelays = [...curRelays];
+        if (existsIdx >= 0) {
+          nextRelays[existsIdx] = {
+            ...nextRelays[existsIdx],
+            url: res.relayUrl,
+            secret: res.relaySecret || opts.relaySecret || nextRelays[existsIdx].secret,
+            enabled: true,
+          };
+        } else {
+          nextRelays.push({
+            id: `relay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: device.name || '中转 VPS',
+            url: res.relayUrl,
+            secret: res.relaySecret || opts.relaySecret || '',
+            enabled: true,
+          });
+        }
+        saveSettings({ ...settings, relays: nextRelays });
+        setRelayDevices((prev) =>
+          prev.map((d) =>
+            d.id === device.id ? { ...d, is_relay_host: true, self_relay_url: newKey } : d
+          )
+        );
+        showScanHint(`「${device.name}」已升级为中转 VPS 并自动加入中转列表`, 5000);
+      } else if (opts.action === 'demote') {
+        const nextRelays = selfKey
+          ? curRelays.filter((r) => normalizeRelayKey(r.url) !== selfKey)
+          : curRelays;
+        if (nextRelays.length !== curRelays.length) {
+          saveSettings({ ...settings, relays: nextRelays });
+        }
+        relayPoolRef.current?.clearKnownRelayHost(device.id);
+        setRelayDevices((prev) =>
+          prev.map((d) =>
+            d.id === device.id ? { ...d, is_relay_host: undefined, self_relay_url: undefined } : d
+          )
+        );
+        // Proactively push updated relay list to any other currently connected hosts
+        const otherConnected = Array.from(remoteSyncRelaysMapRef.current.keys()).filter((id) => id !== device.id);
+        if (otherConnected.length > 0) {
+          void handleSyncRelaysToHosts(nextRelays, otherConnected);
+        }
+        showScanHint(`「${device.name}」已取消中转服务并转为公网 VPS`, 5000);
+      }
+      return res;
+    },
+    [settings, enabledRelays, deviceSecrets, handleSyncRelaysToHosts, showScanHint]
+  );
+
   const handleEditDeviceSecret = (device: DeviceInfo) => {
     setPendingConnect({ device, routeMode: 'auto', editOnly: true });
   };
@@ -1119,6 +1283,7 @@ export const App: React.FC = () => {
         onDisconnectAll={handleDisconnectAll}
         onEditSecret={handleEditDeviceSecret}
         onRenameDevice={(dev) => setRenameTarget(dev)}
+        onSwitchRelayRole={(dev) => setRoleSwitchTarget(dev)}
         onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
@@ -1329,6 +1494,34 @@ export const App: React.FC = () => {
           onClose={() => setRenameTarget(null)}
         />
       )}
+
+      {roleSwitchTarget && (() => {
+        const liveTarget = allDevices.find((d) => d.id === roleSwitchTarget.id) || roleSwitchTarget;
+        const selfKey = normalizeRelayKey(liveTarget.self_relay_url || '');
+        const matchedSelfRelay = selfKey
+          ? (settings.relays || []).find((r) => normalizeRelayKey(r.url) === selfKey) || null
+          : null;
+        return (
+          <RelayRoleSwitchModal
+            device={liveTarget}
+            isConnected={connectedDeviceIds.includes(liveTarget.id)}
+            hasSavedKey={Boolean(deviceSecrets[liveTarget.id] || liveTarget.access_secret)}
+            enabledRelays={enabledRelays}
+            matchedSelfRelay={matchedSelfRelay}
+            connectedHostsCount={connectedDeviceIds.filter((id) => id !== liveTarget.id).length}
+            onSwitchRole={handleSwitchRelayRole}
+            onSyncAllConnected={() =>
+              handleSyncRelaysToHosts(
+                settings.relays || [],
+                connectedDeviceIds.filter((id) => id !== liveTarget.id)
+              )
+            }
+            onOpenSecret={() => handleEditDeviceSecret(liveTarget)}
+            onOpenUpdate={() => setSettingsModalTab('update')}
+            onClose={() => setRoleSwitchTarget(null)}
+          />
+        );
+      })()}
 
       {pendingConnect && (() => {
         const devId = pendingConnect.device.id;

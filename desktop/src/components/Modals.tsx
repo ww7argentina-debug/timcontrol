@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
-import { AgentRenameOutcome, AgentUpgradeOutcome } from '../lib/connection';
+import { AgentRenameOutcome, AgentUpgradeOutcome, RelayRoleSwitchOutcome } from '../lib/connection';
 import { DeviceInfo } from '../lib/protocol';
 import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
@@ -210,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('1.0.1');
+  const [appVersion, setAppVersion] = useState('1.0.2');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -2328,6 +2328,362 @@ export const RenameDeviceModal: React.FC<RenameDeviceModalProps> = ({
               '确认重命名'
             )}
           </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface RelayRoleSwitchModalProps {
+  device: DeviceInfo;
+  isConnected: boolean;
+  hasSavedKey: boolean;
+  enabledRelays: RelayEntry[];
+  matchedSelfRelay?: RelayEntry | null;
+  connectedHostsCount: number;
+  onSwitchRole: (
+    device: DeviceInfo,
+    opts: {
+      action: 'promote' | 'demote';
+      domain?: string;
+      relayPort?: number;
+      relaySecret?: string;
+    }
+  ) => Promise<RelayRoleSwitchOutcome>;
+  onSyncAllConnected?: () => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }>;
+  onOpenSecret?: () => void;
+  onOpenUpdate?: () => void;
+  onClose: () => void;
+}
+
+export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
+  device,
+  isConnected,
+  hasSavedKey,
+  enabledRelays,
+  matchedSelfRelay,
+  connectedHostsCount,
+  onSwitchRole,
+  onSyncAllConnected,
+  onOpenSecret,
+  onOpenUpdate,
+  onClose,
+}) => {
+  const [isDemote] = useState(() => Boolean(device.is_relay_host));
+  const [domain, setDomain] = useState('');
+  const [relayPort, setRelayPort] = useState(17880);
+  const [relaySecret, setRelaySecret] = useState(() => generateRandomSecret(16));
+  const [showSec, setShowSec] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncResult, setSyncResult] = useState<string>('');
+  const [doneResult, setDoneResult] = useState<RelayRoleSwitchOutcome | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string; unsupported?: boolean } | null>(
+    null
+  );
+
+  const needsKeyFirst = !isConnected && !hasSavedKey;
+
+  const selfKey = (matchedSelfRelay?.url || device.self_relay_url || '').trim().replace(/\/+$/, '').toLowerCase();
+  const otherEnabledRelays = enabledRelays.filter(
+    (r) => r.enabled && r.url.trim() && (!selfKey || r.url.trim().replace(/\/+$/, '').toLowerCase() !== selfKey)
+  );
+  const demoteBlockedNoBackup = isDemote && otherEnabledRelays.length === 0;
+
+  const handleSubmit = async () => {
+    if (working || needsKeyFirst || demoteBlockedNoBackup) return;
+    setWorking(true);
+    setFeedback({
+      kind: 'info',
+      text: isDemote
+        ? `正在将「${device.name}」安全切换至其余 ${otherEnabledRelays.length} 台备用中转并停用本机中转服务...`
+        : domain.trim()
+        ? `正在「${device.name}」部署中转服务并自动配置 ${domain.trim()} TLS 证书（约 5~20 秒）...`
+        : `正在「${device.name}」部署中转服务并放行 TCP ${relayPort || 17880}（约 5~15 秒）...`,
+    });
+    try {
+      const res = await onSwitchRole(device, {
+        action: isDemote ? 'demote' : 'promote',
+        domain: isDemote ? undefined : domain.trim(),
+        relayPort: isDemote ? undefined : relayPort || 17880,
+        relaySecret: isDemote ? undefined : relaySecret.trim(),
+      });
+      if (res.ok) {
+        setDoneResult(res);
+        setFeedback({
+          kind: 'ok',
+          text:
+            res.message ||
+            (isDemote
+              ? `已将「${device.name}」转为公网 VPS 并从本机中转列表移除`
+              : `已将「${device.name}」升级为中转 VPS 并自动加入中转列表`),
+        });
+      } else {
+        setFeedback({
+          kind: 'err',
+          text: res.error || (isDemote ? '取消中转失败' : '升级中转失败'),
+          unsupported: res.unsupported,
+        });
+      }
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const handleSyncOthers = async () => {
+    if (!onSyncAllConnected || syncingAll) return;
+    setSyncingAll(true);
+    try {
+      const res = await onSyncAllConnected();
+      if (res.failed.length === 0) {
+        setSyncResult(`已同步最新中转列表到 ${res.succeeded.join('、')}`);
+      } else {
+        setSyncResult(`同步完成：成功 ${res.succeeded.length} 台，失败 ${res.failed.length} 台`);
+      }
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: 472 }}>
+        <div className="modal-title" style={{ marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+            <span className={`settings-nav-icon ${isDemote ? 'amber' : 'blue'}`}>
+              {isDemote ? <Server size={14} /> : <Globe size={14} />}
+            </span>
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {isDemote ? '取消中转（转为公网 VPS）' : '升级为中转 VPS'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={() => !working && onClose()}
+            disabled={working}
+            title="关闭"
+            aria-label="关闭"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+          目标主机：<strong style={{ color: 'var(--text-primary)' }}>{device.name}</strong>
+          {device.public_ip && device.public_ip !== '127.0.0.1' ? ` · ${device.public_ip}` : ''}
+          {isDemote ? '（当前：中转 VPS）' : '（当前：公网 VPS）'}
+        </div>
+
+        {!doneResult && (
+          <>
+            {isDemote ? (
+              <div className="settings-group-card" style={{ marginBottom: 12 }}>
+                {matchedSelfRelay && (
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8, wordBreak: 'break-all' }}>
+                    将停用并移除本机中转：<strong style={{ color: 'var(--text-primary)' }}>{matchedSelfRelay.url}</strong>
+                  </div>
+                )}
+                <div className="vps-relay-pill-list" style={{ marginBottom: 8 }}>
+                  <span className="vps-relay-pill-label">接管保活的其余中转（{otherEnabledRelays.length} 台）：</span>
+                  {otherEnabledRelays.length > 0 ? (
+                    otherEnabledRelays.map((r, i) => (
+                      <span key={r.id} className="badge badge-blue">
+                        {r.name.trim() || `中转 #${i + 1}`}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="badge" style={{ color: '#f87171', borderColor: 'rgba(248,113,113,0.4)' }}>
+                      无可用备用中转
+                    </span>
+                  )}
+                </div>
+                <div className="field-hint" style={{ margin: 0 }}>
+                  {demoteBlockedNoBackup ? (
+                    <span style={{ color: '#f87171' }}>
+                      安全拦截：当前仅剩这一台启用的中转 VPS，取消后会导致远程主机失联。请先在「中转 VPS → 配置」启用至少 1 台其他中转。
+                    </span>
+                  ) : (
+                    <span>
+                      将先确保「{device.name}」稳连其余 {otherEnabledRelays.length}{' '}
+                      台中转，再自动卸载其本机中转服务、释放端口并从客户端中转列表移除。原主机名、访问密钥与流量记录全部保留，全程不失联。
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="settings-group-card" style={{ marginBottom: 12 }}>
+                <div className="field" style={{ marginBottom: 10 }}>
+                  <label>绑定域名（可选，推荐用于原生 443 / 17881 WSS）</label>
+                  <input
+                    type="text"
+                    disabled={working || needsKeyFirst}
+                    placeholder="留空则使用公网 IP 直连；填域名如 sun.example.com 自动配 TLS"
+                    value={domain}
+                    onChange={(e) => {
+                      setDomain(e.target.value);
+                      if (feedback) setFeedback(null);
+                    }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, marginBottom: 10 }}>
+                  <div className="field" style={{ width: 112, flexShrink: 0, marginBottom: 0 }}>
+                    <label>直连端口</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      disabled={working || needsKeyFirst}
+                      value={relayPort}
+                      onChange={(e) => setRelayPort(Number(e.target.value) || 17880)}
+                    />
+                  </div>
+                  <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                    <label>中转密钥（自动随机生成，可自定义）</label>
+                    <div className="secret-input-row">
+                      <input
+                        style={{
+                          flex: 1,
+                          fontFamily: showSec ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined,
+                        }}
+                        type={showSec ? 'text' : 'password'}
+                        disabled={working || needsKeyFirst}
+                        value={relaySecret}
+                        onChange={(e) => setRelaySecret(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={working}
+                        title={showSec ? '隐藏' : '显示'}
+                        onClick={() => setShowSec((v) => !v)}
+                      >
+                        {showSec ? <EyeOff size={12} /> : <Eye size={12} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={working}
+                        title="重新随机生成 32 位中转密钥"
+                        onClick={() => {
+                          setRelaySecret(generateRandomSecret(16));
+                          setShowSec(true);
+                        }}
+                      >
+                        <Sparkles size={12} color="#60a5fa" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="field-hint" style={{ margin: 0 }}>
+                  将在「{device.name}」自动安装并启动中转服务、放行防火墙，并自动加入你的客户端中转列表（保留原主机名、访问密钥、流量记录与现有备用中转）。
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {needsKeyFirst && (
+          <div className="modal-feedback err" style={{ marginTop: 0, marginBottom: 10 }}>
+            <div>尚未保存此主机访问密钥，请先设置密钥或连接一次后再切换中转角色。</div>
+            {onOpenSecret && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    onClose();
+                    onOpenSecret();
+                  }}
+                >
+                  去设置此设备密钥
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {feedback && (
+          <div className={`modal-feedback ${feedback.kind}`} style={{ marginTop: 0, marginBottom: 10 }}>
+            <div>{feedback.text}</div>
+            {doneResult?.relayUrl && (
+              <div
+                style={{
+                  marginTop: 6,
+                  fontSize: 11,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  wordBreak: 'break-all',
+                  opacity: 0.92,
+                }}
+              >
+                中转地址：{doneResult.relayUrl}
+              </div>
+            )}
+            {feedback.unsupported && onOpenUpdate && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    onClose();
+                    onOpenUpdate();
+                  }}
+                >
+                  <ArrowUpCircle size={12} />
+                  打开软件更新一键升级主机
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {doneResult && onSyncAllConnected && connectedHostsCount > 0 && (
+          <div style={{ marginBottom: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={syncingAll}
+              onClick={() => void handleSyncOthers()}
+            >
+              <Send size={12} />
+              <span>{syncingAll ? '同步中...' : `同步最新中转到其余 ${connectedHostsCount} 台已连接主机`}</span>
+            </button>
+            {syncResult && <span style={{ fontSize: 11, color: '#34d399' }}>{syncResult}</span>}
+          </div>
+        )}
+
+        <div className="modal-footer">
+          {doneResult ? (
+            <button type="button" className="btn btn-primary" style={{ width: 92, justifyContent: 'center' }} onClick={onClose}>
+              完成
+            </button>
+          ) : (
+            <>
+              <button type="button" className="btn" disabled={working} onClick={onClose}>
+                取消
+              </button>
+              <button
+                type="button"
+                className={`btn ${isDemote ? 'btn-danger' : 'btn-primary'}`}
+                style={{ width: 152, justifyContent: 'center' }}
+                disabled={working || needsKeyFirst || demoteBlockedNoBackup}
+                onClick={() => void handleSubmit()}
+              >
+                {working ? (
+                  <>
+                    <RefreshCw size={12} className="spin" />
+                    {isDemote ? '切换中...' : '部署中...'}
+                  </>
+                ) : isDemote ? (
+                  '确认转为公网 VPS'
+                ) : (
+                  '一键升级为中转'
+                )}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

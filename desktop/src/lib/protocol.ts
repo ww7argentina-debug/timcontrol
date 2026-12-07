@@ -346,6 +346,11 @@ export interface ControlResp {
   error?: string;
   restarting?: boolean;
   device_name?: string;
+  relay_count?: number;
+  relay_url?: string;
+  relay_secret?: string;
+  is_relay_host?: boolean;
+  tls_enabled?: boolean;
   display_index?: number;
   scale_percent?: number;
   recommended_scale?: number;

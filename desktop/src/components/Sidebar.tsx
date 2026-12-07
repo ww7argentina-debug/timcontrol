@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { TransportKind } from '../lib/connection';
+import { isHomeLanDevice } from '../lib/regions';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { RelayEntry, RouteMode } from '../types';
 import { SettingsTab } from './Modals';
@@ -76,6 +77,7 @@ interface SidebarProps {
   onDisconnectAll?: () => void;
   onEditSecret: (device: DeviceInfo) => void;
   onRenameDevice?: (device: DeviceInfo) => void;
+  onSwitchRelayRole?: (device: DeviceInfo) => void;
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
@@ -199,6 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDisconnectAll,
   onEditSecret,
   onRenameDevice,
+  onSwitchRelayRole,
   onSyncRelaysToDevice,
   onOpenRDP,
   onRemoveManual,
@@ -933,6 +936,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span>重命名</span>
                 </button>
               )}
+
+              {onSwitchRelayRole &&
+                (dev.os || '').toLowerCase() === 'linux' &&
+                (Boolean(dev.is_relay_host) || !isHomeLanDevice(dev)) && (
+                  <button
+                    className="card-menu-item"
+                    onClick={() => {
+                      setMenuState(null);
+                      onSwitchRelayRole(dev);
+                    }}
+                  >
+                    {dev.is_relay_host ? <Cloud size={13} /> : <Globe size={13} />}
+                    <span>{dev.is_relay_host ? '取消中转（转为公网 VPS）' : '升级为中转 VPS'}</span>
+                  </button>
+                )}
 
               <button
                 className="card-menu-item"

@@ -2776,6 +2776,10 @@ select.select-sm {
   background: linear-gradient(145deg, #10b981, #047857);
 }
 
+.settings-nav-icon.amber {
+  background: linear-gradient(145deg, #f59e0b, #d97706);
+}
+
 .settings-nav-label {
   flex: 1;
 }
@@ -4472,6 +4476,13 @@ select.select-sm {
   color: var(--text-secondary);
 }
 
+.settings-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .vps-copy-cmd-btn {
   width: 148px;
   height: 28px;
@@ -4491,9 +4502,9 @@ select.select-sm {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-all;
-  max-height: 108px;
+  max-height: 220px;
   overflow-y: auto;
-  user-select: all;
+  user-select: text;
 }
 
 /* Monthly Billing-Cycle Traffic Card & Settings Modal */

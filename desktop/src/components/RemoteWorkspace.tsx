@@ -31,6 +31,7 @@ import {
 import {
   AgentRenameOutcome,
   AgentUpgradeOutcome,
+  RelayRoleSwitchOutcome,
   WangControlSession,
   SessionStatus,
   TransportKind,
@@ -89,7 +90,19 @@ interface RemoteWorkspaceProps {
     tabId?: string,
     routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
     upgradeFn?: ((repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>) | null,
-    renameFn?: ((newName: string) => Promise<AgentRenameOutcome>) | null
+    renameFn?: ((newName: string) => Promise<AgentRenameOutcome>) | null,
+    relayRoleFn?:
+      | ((opts: {
+          action: 'promote' | 'demote';
+          domain?: string;
+          relayPort?: number;
+          tlsPort?: number;
+          relaySecret?: string;
+          fallbackRelays?: Array<{ url: string; secret: string }>;
+          githubRepo?: string;
+          githubToken?: string;
+        }) => Promise<RelayRoleSwitchOutcome>)
+      | null
   ) => void;
 }
 
@@ -876,6 +889,73 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     []
   );
 
+  const switchRemoteRelayRole = useCallback(
+    (opts: {
+      action: 'promote' | 'demote';
+      domain?: string;
+      relayPort?: number;
+      tlsPort?: number;
+      relaySecret?: string;
+      fallbackRelays?: Array<{ url: string; secret: string }>;
+      githubRepo?: string;
+      githubToken?: string;
+    }): Promise<RelayRoleSwitchOutcome> => {
+      const sess = sessionRef.current;
+      if (!sess) {
+        return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+      }
+      const reqId = `role-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const timeoutMs = opts.action === 'promote' ? 100000 : 25000;
+      return new Promise((resolve) => {
+        const timer = window.setTimeout(() => {
+          pendingControlRef.current.delete(reqId);
+          resolve({
+            ok: false,
+            error:
+              opts.action === 'promote'
+                ? '部署中转服务超时（100s），请检查网络或稍后重试'
+                : '取消中转服务超时（25s），请稍后重试',
+          });
+        }, timeoutMs);
+        pendingControlRef.current.set(reqId, (resp) => {
+          clearTimeout(timer);
+          const rawErr = resp.error || '';
+          if (!resp.ok && rawErr.includes('unsupported control op')) {
+            resolve({
+              ok: false,
+              unsupported: true,
+              error: '该主机被控端版本较旧，请先在「偏好设置 → 软件更新」一键升级至 v1.0.2 后再切换中转角色',
+            });
+            return;
+          }
+          resolve({
+            ok: resp.ok,
+            relayUrl: resp.relay_url,
+            relaySecret: resp.relay_secret,
+            isRelayHost: resp.is_relay_host,
+            tlsEnabled: resp.tls_enabled,
+            relayCount: resp.relay_count,
+            message: resp.message,
+            error: rawErr || undefined,
+          });
+        });
+        if (opts.action === 'promote') {
+          sess.requestPromoteRelay(reqId, {
+            domain: opts.domain,
+            relayPort: opts.relayPort,
+            tlsPort: opts.tlsPort,
+            relaySecret: opts.relaySecret,
+            githubRepo: opts.githubRepo,
+            githubToken: opts.githubToken,
+          });
+        } else {
+          sess.requestDemoteRelay(reqId, opts.fallbackRelays || []);
+        }
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     const devId = deviceRef.current.id;
     const tId = tab.tabId;
@@ -892,13 +972,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           relayUrl: activeRelayUrl || undefined,
         },
         upgradeRemoteAgent,
-        renameRemoteDevice
+        renameRemoteDevice,
+        switchRemoteRelayRole
       );
     } else {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null);
     }
     return () => {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null);
     };
   }, [
     status,
@@ -911,6 +992,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     syncRemoteRelays,
     upgradeRemoteAgent,
     renameRemoteDevice,
+    switchRemoteRelayRole,
   ]);
 
   useEffect(() => {

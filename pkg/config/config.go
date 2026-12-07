@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "1.0.1"
+	Version           = "1.0.2"
 	DefaultGitHubRepo = "wwintj/wangcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -133,6 +133,11 @@ func (c *AgentConfig) UpsertRelay(rawURL, secret string) {
 		}
 	}
 	c.Relays = append(c.Relays, RelayEndpoint{URL: u, Secret: secret})
+}
+
+// IsLoopbackRelayURL reports whether a relay URL points to local loopback (127.0.0.1/localhost/::1).
+func IsLoopbackRelayURL(raw string) bool {
+	return isLoopbackRelayURL(raw)
 }
 
 func isLoopbackRelayURL(raw string) bool {

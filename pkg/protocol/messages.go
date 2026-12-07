@@ -427,7 +427,7 @@ type SysStats struct {
 
 type ControlReq struct {
 	ReqID            string               `json:"req_id"`
-	Op               string               `json:"op"` // "upgrade", "rotate_secret", "rename_device", "sync_relays", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report", "set_probe_targets"
+	Op               string               `json:"op"` // "upgrade", "rotate_secret", "rename_device", "sync_relays", "promote_relay", "demote_relay", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report", "set_probe_targets"
 	GitHubRepo       string               `json:"github_repo,omitempty"`
 	GitHubToken      string               `json:"github_token,omitempty"`
 	Force            bool                 `json:"force,omitempty"`
@@ -435,6 +435,10 @@ type ControlReq struct {
 	NewName          string               `json:"new_name,omitempty"`
 	Relays           []RelaySyncItem      `json:"relays,omitempty"`
 	KeepLoopback     *bool                `json:"keep_loopback,omitempty"`
+	RelayDomain      string               `json:"relay_domain,omitempty"`
+	RelayPort        int                  `json:"relay_port,omitempty"`
+	TLSPort          int                  `json:"tls_port,omitempty"`
+	RelaySecret      string               `json:"relay_secret,omitempty"`
 	DisplayIndex     int                  `json:"display_index,omitempty"`
 	ScalePercent     int                  `json:"scale_percent,omitempty"`
 	TrafficConfig    *TrafficConfigUpdate `json:"traffic_config,omitempty"`
@@ -454,6 +458,10 @@ type ControlResp struct {
 	Restarting       bool              `json:"restarting,omitempty"`
 	DeviceName       string            `json:"device_name,omitempty"`
 	RelayCount       int               `json:"relay_count,omitempty"`
+	RelayURL         string            `json:"relay_url,omitempty"`
+	RelaySecret      string            `json:"relay_secret,omitempty"`
+	IsRelayHost      *bool             `json:"is_relay_host,omitempty"`
+	TLSEnabled       bool              `json:"tls_enabled,omitempty"`
 	DisplayIndex     int               `json:"display_index,omitempty"`
 	ScalePercent     int               `json:"scale_percent,omitempty"`
 	RecommendedScale int               `json:"recommended_scale,omitempty"`

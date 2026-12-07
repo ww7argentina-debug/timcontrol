@@ -55,6 +55,7 @@ LAN_PORT="17890"
 LAN_PORT_SET="0"
 RELAY_PORT="17880"
 NO_LAN="0"
+NO_AGENT_TOUCH="0"
 WITH_DESKTOP="0"
 FORCE="0"
 PURGE="0"
@@ -95,6 +96,7 @@ while [[ $# -gt 0 ]]; do
     --lan-port) LAN_PORT="$2"; LAN_PORT_SET="1"; shift 2 ;;
     --port) RELAY_PORT="$2"; shift 2 ;;
     --no-lan) NO_LAN="1"; shift ;;
+    --no-agent-touch) NO_AGENT_TOUCH="1"; shift ;;
     --with-desktop) WITH_DESKTOP="1"; shift ;;
     --force) FORCE="1"; shift ;;
     --purge) PURGE="1"; shift ;;
@@ -1570,10 +1572,114 @@ do_status() {
   fi
 }
 
+do_enable_relay() {
+  do_install_relay "1"
+
+  local pub_ip final_url tls_enabled="0" local_loopback_port="$RELAY_PORT"
+  pub_ip="$(detect_public_ip)"
+  final_url="ws://${pub_ip}:${RELAY_PORT}"
+
+  if [[ -n "$DOMAIN" ]]; then
+    local sock_tls proc_tls proc_tls_lc
+    sock_tls="$(detect_port_listener "$TLS_PORT")"
+    proc_tls="$(extract_proc_name "$sock_tls")"
+    proc_tls_lc="$(echo "${proc_tls:-}" | tr '[:upper:]' '[:lower:]')"
+    if [[ -z "$sock_tls" || "$proc_tls_lc" == *wangcontrol-rel* || "$proc_tls_lc" == *timcontrol-rela* ]]; then
+      if find_cert_pair_for_domain "$DOMAIN" || [[ "$TLS_PORT" == "443" ]]; then
+        do_enable_tls
+        tls_enabled="1"
+        final_url="wss://${DOMAIN}"
+        [[ "$TLS_PORT" != "443" ]] && final_url="wss://${DOMAIN}:${TLS_PORT}"
+        [[ "$TLS_PORT" == "$local_loopback_port" ]] && local_loopback_port="17889"
+      else
+        final_url="ws://${DOMAIN}:${RELAY_PORT}"
+      fi
+    elif find_cert_pair_for_domain "$DOMAIN"; then
+      local alt_port="17881"
+      [[ "$alt_port" == "$RELAY_PORT" ]] && alt_port="17882"
+      local alt_sock alt_proc alt_proc_lc
+      alt_sock="$(detect_port_listener "$alt_port")"
+      alt_proc="$(extract_proc_name "$alt_sock")"
+      alt_proc_lc="$(echo "${alt_proc:-}" | tr '[:upper:]' '[:lower:]')"
+      if [[ -z "$alt_sock" || "$alt_proc_lc" == *wangcontrol-rel* || "$alt_proc_lc" == *timcontrol-rela* ]]; then
+        TLS_PORT="$alt_port"
+        do_enable_tls
+        tls_enabled="1"
+        final_url="wss://${DOMAIN}:${TLS_PORT}"
+      else
+        final_url="ws://${DOMAIN}:${RELAY_PORT}"
+      fi
+    else
+      final_url="ws://${DOMAIN}:${RELAY_PORT}"
+    fi
+  fi
+
+  local local_url="ws://127.0.0.1:${local_loopback_port}"
+  if [[ "$NO_AGENT_TOUCH" != "1" && -x "$AGENT_BIN" && -f "${CONFIG_DIR}/agent.json" ]]; then
+    "$AGENT_BIN" --config "${CONFIG_DIR}/agent.json" --add-relay "$local_url" --relay-secret "$RELAY_SECRET" --save --print-config >/dev/null
+    systemctl restart wangcontrol-agent 2>/dev/null || true
+  fi
+
+  echo "WANGCONTROL_RELAY_RESULT|url=${final_url}|secret=${RELAY_SECRET}|local_url=${local_url}|tls=${tls_enabled}"
+}
+
+do_disable_relay() {
+  if [[ -f "${CONFIG_DIR}/agent.json" ]] && command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c '
+import json, sys, urllib.parse
+p, force = sys.argv[1], sys.argv[2] == "1"
+with open(p, "r", encoding="utf-8") as f:
+    d = json.load(f)
+def is_lb(u):
+    if not u:
+        return False
+    s = u if "://" in u else "ws://" + u
+    h = (urllib.parse.urlparse(s).hostname or "").lower()
+    return h in ("127.0.0.1", "localhost", "::1")
+eps = []
+ru = (d.get("relay_url") or "").strip()
+rs = d.get("relay_secret") or ""
+if ru:
+    for part in ru.split(","):
+        part = part.strip()
+        if part and not is_lb(part):
+            eps.append({"url": part, "secret": rs})
+for r in (d.get("relays") or []):
+    u = (r.get("url") or "").strip()
+    if u and not is_lb(u):
+        eps.append({"url": u, "secret": r.get("secret") or rs})
+if not eps and not force and not d.get("enable_lan", False):
+    sys.stderr.write("安全中止：agent.json 中没有其他备用中转，取消本机中转会导致失联（加 --force 可强制）。\n")
+    sys.exit(2)
+if eps:
+    d["relay_url"] = eps[0]["url"]
+    d["relay_secret"] = eps[0]["secret"]
+    d["relays"] = eps[1:]
+else:
+    d["relay_url"] = ""
+    d["relay_secret"] = ""
+    d["relays"] = []
+with open(p, "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=2, ensure_ascii=False)
+' "${CONFIG_DIR}/agent.json" "$FORCE"; then
+      exit 1
+    fi
+    chmod 600 "${CONFIG_DIR}/agent.json" 2>/dev/null || true
+    systemctl restart wangcontrol-agent 2>/dev/null || true
+  fi
+
+  systemctl disable --now wangcontrol-relay 2>/dev/null || true
+  rm -f /etc/systemd/system/wangcontrol-relay.service "$RELAY_BIN" "${CONFIG_DIR}/relay.json"
+  systemctl daemon-reload
+  echo "=== 已取消本机中转服务并切换为普通公网 VPS ==="
+}
+
 case "$CMD" in
   install-vps)     do_install_vps ;;
   install-relay)   do_install_relay ;;
   install-agent)   do_install_agent ;;
+  enable-relay)    do_enable_relay ;;
+  disable-relay)   do_disable_relay ;;
   migrate)         do_migrate ;;
   enable-tls)      do_enable_tls ;;
   add-relay)       do_add_relay ;;
@@ -1599,6 +1705,8 @@ WANG Control Ubuntu / Linux 一键管理工具
   sudo wangcontrol-ctl install-vps     [--domain D] [--port 17880] [--name N] [--access-secret K] [--relay-secret S]
   sudo wangcontrol-ctl install-agent   [--name N] [--access-secret K] [--group G] [--relay URL --relay-secret S] [--no-lan] [--with-desktop]
   sudo wangcontrol-ctl install-relay   [--domain D] [--port 17880] [--secret S]
+  sudo wangcontrol-ctl enable-relay    [--domain D] [--port 17880] [--relay-secret S]  将公网 VPS 升级为中转 VPS（保留原配置）
+  sudo wangcontrol-ctl disable-relay   [--force]                                       取消本机中转并转为普通公网 VPS
   sudo wangcontrol-ctl migrate                                           从旧版 TimControl 无损迁移到 WANG Control
   sudo wangcontrol-ctl enable-tls      --domain D [--cert C --key K] [--tls-port 443]  一键启用原生 443 TLS（免 Caddy/Nginx）
   sudo wangcontrol-ctl add-relay       --relay URL [--relay-secret S]    为本机追加/更新备用中转

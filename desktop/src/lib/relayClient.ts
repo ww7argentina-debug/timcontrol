@@ -356,6 +356,11 @@ export class MultiRelayPool {
     this.onStatus(onlineCount > 0, summary, byId);
   }
 
+  public clearKnownRelayHost(deviceId: string): void {
+    this.knownRelayHosts.delete(deviceId);
+    this.emitMergedDevices();
+  }
+
   private emitMergedDevices(): void {
     const merged = new Map<
       string,
@@ -367,6 +372,34 @@ export class MultiRelayPool {
       }
     >();
 
+    const isLoopbackIP = (ip?: string) =>
+      ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+
+    // Recompute live relay-host membership from current snapshots so promoting or demoting
+    // a VPS immediately updates its sidebar group without requiring an app restart.
+    const liveRelayIds = new Set<string>();
+    const liveLoopbackUrlById = new Map<string, string>();
+    for (const entry of this.entries) {
+      const devs = this.devicesByRelay.get(entry.id) || [];
+      const epKey = normalizeRelayKey(entry.url);
+      for (const d of devs) {
+        if (isLoopbackIP(d.public_ip)) {
+          liveRelayIds.add(d.id);
+          liveLoopbackUrlById.set(d.id, epKey);
+        } else if (d.is_relay_host) {
+          liveRelayIds.add(d.id);
+        }
+      }
+    }
+    for (const [id, epKey] of liveLoopbackUrlById.entries()) {
+      this.knownRelayHosts.set(id, epKey);
+    }
+    for (const id of Array.from(this.knownRelayHosts.keys())) {
+      if (!liveRelayIds.has(id)) {
+        this.knownRelayHosts.delete(id);
+      }
+    }
+
     for (const entry of this.entries) {
       const devs = this.devicesByRelay.get(entry.id) || [];
       const epRef: RelayEndpointRef = {
@@ -376,18 +409,11 @@ export class MultiRelayPool {
       };
       const epKey = normalizeRelayKey(entry.url);
 
-      const isLoopbackIP = (ip?: string) =>
-        ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-
       for (const d of devs) {
         const isSelfLoopback = isLoopbackIP(d.public_ip);
-        if (isSelfLoopback) {
-          this.knownRelayHosts.set(d.id, epKey);
-        } else if (d.is_relay_host && !this.knownRelayHosts.has(d.id)) {
-          this.knownRelayHosts.set(d.id, '');
-        }
-        const dIsRelayHost = Boolean(d.is_relay_host || isSelfLoopback || this.knownRelayHosts.has(d.id));
-        const selfRelayUrl = this.knownRelayHosts.get(d.id) || undefined;
+        const dIsRelayHost = Boolean(d.is_relay_host || isSelfLoopback || liveRelayIds.has(d.id));
+        const selfRelayUrl =
+          liveLoopbackUrlById.get(d.id) || (dIsRelayHost ? this.knownRelayHosts.get(d.id) : undefined) || undefined;
         const cur = merged.get(d.id);
         if (!cur) {
           const seenKeys = new Set<string>([epKey]);
