@@ -336,6 +336,23 @@ export interface SysStats {
   sampled_at: number;
 }
 
+export interface DetectedCert {
+  domain: string;
+  cert_path: string;
+  key_path: string;
+  source: string;
+  is_wildcard?: boolean;
+  days_left: number;
+  expired?: boolean;
+}
+
+export interface RelayEnvInfo {
+  port_443_busy: boolean;
+  port_443_process?: string;
+  recommended_tls_port: number;
+  certs?: DetectedCert[];
+}
+
 export interface ControlResp {
   req_id: string;
   op: string;
@@ -351,6 +368,7 @@ export interface ControlResp {
   relay_secret?: string;
   is_relay_host?: boolean;
   tls_enabled?: boolean;
+  relay_env?: RelayEnvInfo;
   display_index?: number;
   scale_percent?: number;
   recommended_scale?: number;

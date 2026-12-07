@@ -1576,6 +1576,10 @@ do_enable_relay() {
   do_install_relay "1"
 
   local pub_ip final_url tls_enabled="0" local_loopback_port="$RELAY_PORT"
+  local explicit_cert_pair="0"
+  if [[ -n "$TLS_CERT" && -n "$TLS_KEY" && -s "$TLS_CERT" && -s "$TLS_KEY" ]]; then
+    explicit_cert_pair="1"
+  fi
   pub_ip="$(detect_public_ip)"
   final_url="ws://${pub_ip}:${RELAY_PORT}"
 
@@ -1585,7 +1589,7 @@ do_enable_relay() {
     proc_tls="$(extract_proc_name "$sock_tls")"
     proc_tls_lc="$(echo "${proc_tls:-}" | tr '[:upper:]' '[:lower:]')"
     if [[ -z "$sock_tls" || "$proc_tls_lc" == *wangcontrol-rel* || "$proc_tls_lc" == *timcontrol-rela* ]]; then
-      if find_cert_pair_for_domain "$DOMAIN" || [[ "$TLS_PORT" == "443" ]]; then
+      if [[ "$explicit_cert_pair" == "1" ]] || find_cert_pair_for_domain "$DOMAIN" || [[ "$TLS_PORT" == "443" ]]; then
         do_enable_tls
         tls_enabled="1"
         final_url="wss://${DOMAIN}"
@@ -1594,7 +1598,7 @@ do_enable_relay() {
       else
         final_url="ws://${DOMAIN}:${RELAY_PORT}"
       fi
-    elif find_cert_pair_for_domain "$DOMAIN"; then
+    elif [[ "$explicit_cert_pair" == "1" ]] || find_cert_pair_for_domain "$DOMAIN"; then
       local alt_port="17881"
       [[ "$alt_port" == "$RELAY_PORT" ]] && alt_port="17882"
       local alt_sock alt_proc alt_proc_lc

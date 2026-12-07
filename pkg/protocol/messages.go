@@ -425,9 +425,26 @@ type SysStats struct {
 	SampledAt     int64             `json:"sampled_at"`
 }
 
+type DetectedCert struct {
+	Domain     string `json:"domain"`
+	CertPath   string `json:"cert_path"`
+	KeyPath    string `json:"key_path"`
+	Source     string `json:"source"`
+	IsWildcard bool   `json:"is_wildcard,omitempty"`
+	DaysLeft   int    `json:"days_left"`
+	Expired    bool   `json:"expired,omitempty"`
+}
+
+type RelayEnvInfo struct {
+	Port443Busy    bool           `json:"port_443_busy"`
+	Port443Process string         `json:"port_443_process,omitempty"`
+	RecommendedTLS int            `json:"recommended_tls_port"`
+	Certs          []DetectedCert `json:"certs,omitempty"`
+}
+
 type ControlReq struct {
 	ReqID            string               `json:"req_id"`
-	Op               string               `json:"op"` // "upgrade", "rotate_secret", "rename_device", "sync_relays", "promote_relay", "demote_relay", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report", "set_probe_targets"
+	Op               string               `json:"op"` // "upgrade", "rotate_secret", "rename_device", "sync_relays", "inspect_relay_env", "promote_relay", "demote_relay", "get_display_scale", "set_display_scale", "sys_stats", "set_traffic_config", "traffic_report", "set_probe_targets"
 	GitHubRepo       string               `json:"github_repo,omitempty"`
 	GitHubToken      string               `json:"github_token,omitempty"`
 	Force            bool                 `json:"force,omitempty"`
@@ -439,6 +456,8 @@ type ControlReq struct {
 	RelayPort        int                  `json:"relay_port,omitempty"`
 	TLSPort          int                  `json:"tls_port,omitempty"`
 	RelaySecret      string               `json:"relay_secret,omitempty"`
+	TLSCertPath      string               `json:"tls_cert_path,omitempty"`
+	TLSKeyPath       string               `json:"tls_key_path,omitempty"`
 	DisplayIndex     int                  `json:"display_index,omitempty"`
 	ScalePercent     int                  `json:"scale_percent,omitempty"`
 	TrafficConfig    *TrafficConfigUpdate `json:"traffic_config,omitempty"`
@@ -462,6 +481,7 @@ type ControlResp struct {
 	RelaySecret      string            `json:"relay_secret,omitempty"`
 	IsRelayHost      *bool             `json:"is_relay_host,omitempty"`
 	TLSEnabled       bool              `json:"tls_enabled,omitempty"`
+	RelayEnv         *RelayEnvInfo     `json:"relay_env,omitempty"`
 	DisplayIndex     int               `json:"display_index,omitempty"`
 	ScalePercent     int               `json:"scale_percent,omitempty"`
 	RecommendedScale int               `json:"recommended_scale,omitempty"`

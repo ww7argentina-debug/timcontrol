@@ -26,8 +26,8 @@ import {
   X,
 } from 'lucide-react';
 import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
-import { AgentRenameOutcome, AgentUpgradeOutcome, RelayRoleSwitchOutcome } from '../lib/connection';
-import { DeviceInfo } from '../lib/protocol';
+import { AgentRenameOutcome, AgentUpgradeOutcome, RelayEnvInspectOutcome, RelayRoleSwitchOutcome } from '../lib/connection';
+import { DetectedCert, DeviceInfo, RelayEnvInfo } from '../lib/protocol';
 import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 
@@ -210,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('1.0.2');
+  const [appVersion, setAppVersion] = useState('1.0.3');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -2341,6 +2341,7 @@ interface RelayRoleSwitchModalProps {
   enabledRelays: RelayEntry[];
   matchedSelfRelay?: RelayEntry | null;
   connectedHostsCount: number;
+  onInspectRelayEnv?: (device: DeviceInfo) => Promise<RelayEnvInspectOutcome>;
   onSwitchRole: (
     device: DeviceInfo,
     opts: {
@@ -2348,12 +2349,42 @@ interface RelayRoleSwitchModalProps {
       domain?: string;
       relayPort?: number;
       relaySecret?: string;
+      certPath?: string;
+      keyPath?: string;
     }
   ) => Promise<RelayRoleSwitchOutcome>;
   onSyncAllConnected?: () => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }>;
   onOpenSecret?: () => void;
   onOpenUpdate?: () => void;
   onClose: () => void;
+}
+
+function normalizeHostSlug(name: string): string {
+  const cleaned = (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'relay';
+}
+
+function certCoversDomain(cert: DetectedCert, rawDomain: string): boolean {
+  const dom = (rawDomain || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//, '')
+    .replace(/\/.*$/, '');
+  if (!dom) return false;
+  const cd = cert.domain.trim().toLowerCase();
+  if (cd === dom) return true;
+  if (cd.startsWith('*.')) {
+    const suffix = cd.slice(1); // ".example.com"
+    if (dom.endsWith(suffix)) {
+      const prefix = dom.slice(0, dom.length - suffix.length);
+      return prefix.length > 0 && !prefix.includes('.');
+    }
+  }
+  return false;
 }
 
 export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
@@ -2363,6 +2394,7 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
   enabledRelays,
   matchedSelfRelay,
   connectedHostsCount,
+  onInspectRelayEnv,
   onSwitchRole,
   onSyncAllConnected,
   onOpenSecret,
@@ -2374,6 +2406,11 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
   const [relayPort, setRelayPort] = useState(17880);
   const [relaySecret, setRelaySecret] = useState(() => generateRandomSecret(16));
   const [showSec, setShowSec] = useState(false);
+  const [envLoading, setEnvLoading] = useState(false);
+  const [envInfo, setEnvInfo] = useState<RelayEnvInfo | null>(null);
+  const [envUnsupported, setEnvUnsupported] = useState(false);
+  const [selectedCert, setSelectedCert] = useState<DetectedCert | null>(null);
+  const domainTouchedRef = useRef(false);
   const [working, setWorking] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncResult, setSyncResult] = useState<string>('');
@@ -2384,6 +2421,63 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
 
   const needsKeyFirst = !isConnected && !hasSavedKey;
 
+  useEffect(() => {
+    if (isDemote || needsKeyFirst || !onInspectRelayEnv) return;
+    let cancelled = false;
+    setEnvLoading(true);
+    setEnvUnsupported(false);
+    void onInspectRelayEnv(device)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.env) {
+          setEnvInfo(res.env);
+          const certs = res.env.certs || [];
+          if (certs.length > 0 && !domainTouchedRef.current) {
+            const firstExact = certs.find((c) => !c.is_wildcard);
+            const chosen = firstExact || certs[0];
+            const autoDom = chosen.is_wildcard
+              ? `${normalizeHostSlug(device.name)}.${chosen.domain.slice(2)}`
+              : chosen.domain;
+            setDomain(autoDom);
+            setSelectedCert(chosen);
+          }
+        } else if (res.unsupported) {
+          setEnvUnsupported(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setEnvLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [device, isDemote, needsKeyFirst, onInspectRelayEnv]);
+
+  const handleSelectCertChip = (cert: DetectedCert) => {
+    domainTouchedRef.current = true;
+    setSelectedCert(cert);
+    if (cert.is_wildcard) {
+      if (!certCoversDomain(cert, domain)) {
+        setDomain(`${normalizeHostSlug(device.name)}.${cert.domain.slice(2)}`);
+      }
+    } else {
+      setDomain(cert.domain);
+    }
+    if (feedback) setFeedback(null);
+  };
+
+  const handleDomainInputChange = (val: string) => {
+    domainTouchedRef.current = true;
+    setDomain(val);
+    if (feedback) setFeedback(null);
+    const certs = envInfo?.certs || [];
+    const matched =
+      certs.find((c) => !c.is_wildcard && certCoversDomain(c, val)) ||
+      certs.find((c) => c.is_wildcard && certCoversDomain(c, val)) ||
+      null;
+    setSelectedCert(matched);
+  };
+
   const selfKey = (matchedSelfRelay?.url || device.self_relay_url || '').trim().replace(/\/+$/, '').toLowerCase();
   const otherEnabledRelays = enabledRelays.filter(
     (r) => r.enabled && r.url.trim() && (!selfKey || r.url.trim().replace(/\/+$/, '').toLowerCase() !== selfKey)
@@ -2393,12 +2487,15 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
   const handleSubmit = async () => {
     if (working || needsKeyFirst || demoteBlockedNoBackup) return;
     setWorking(true);
+    const activeCert = selectedCert && certCoversDomain(selectedCert, domain) ? selectedCert : null;
     setFeedback({
       kind: 'info',
       text: isDemote
         ? `正在将「${device.name}」安全切换至其余 ${otherEnabledRelays.length} 台备用中转并停用本机中转服务...`
         : domain.trim()
-        ? `正在「${device.name}」部署中转服务并自动配置 ${domain.trim()} TLS 证书（约 5~20 秒）...`
+        ? activeCert
+          ? `正在「${device.name}」复用现成证书（${activeCert.source}）部署原生 WSS 中转...`
+          : `正在「${device.name}」部署中转服务并自动配置 ${domain.trim()} TLS 证书（约 5~20 秒）...`
         : `正在「${device.name}」部署中转服务并放行 TCP ${relayPort || 17880}（约 5~15 秒）...`,
     });
     try {
@@ -2407,6 +2504,8 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
         domain: isDemote ? undefined : domain.trim(),
         relayPort: isDemote ? undefined : relayPort || 17880,
         relaySecret: isDemote ? undefined : relaySecret.trim(),
+        certPath: isDemote ? undefined : activeCert?.cert_path,
+        keyPath: isDemote ? undefined : activeCert?.key_path,
       });
       if (res.ok) {
         setDoneResult(res);
@@ -2513,17 +2612,81 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
               </div>
             ) : (
               <div className="settings-group-card" style={{ marginBottom: 12 }}>
+                {!needsKeyFirst && (
+                  <div className="relay-env-probe-box">
+                    {envLoading ? (
+                      <div className="relay-env-port-row">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <RefreshCw size={12} className="spin" />
+                          正在自动检测本机现成 SSL 证书与 443 端口占用...
+                        </span>
+                      </div>
+                    ) : envInfo ? (
+                      <>
+                        <div className="relay-env-port-row">
+                          <span>端口探测</span>
+                          <span className={`relay-env-port-pill ${envInfo.port_443_busy ? 'is-busy' : 'is-free'}`}>
+                            {envInfo.port_443_busy
+                              ? `443 被 ${envInfo.port_443_process || '现有服务'} 占用 · 自动用 17881 WSS`
+                              : '443 空闲 · 原生 443 WSS 就绪'}
+                          </span>
+                        </div>
+                        {envInfo.certs && envInfo.certs.length > 0 ? (
+                          <>
+                            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                              检测到本机已有证书（点击一键复用，免重签）：
+                            </div>
+                            <div className="relay-cert-chip-list">
+                              {envInfo.certs.map((c) => {
+                                const isSel =
+                                  selectedCert?.cert_path === c.cert_path && selectedCert?.domain === c.domain;
+                                return (
+                                  <button
+                                    key={`${c.domain}|${c.cert_path}`}
+                                    type="button"
+                                    className={`relay-cert-chip ${isSel ? 'active' : ''}`}
+                                    disabled={working}
+                                    title={`${c.domain}\n来源：${c.source}\n路径：${c.cert_path}\n剩余有效期：${c.days_left} 天`}
+                                    onClick={() => handleSelectCertChip(c)}
+                                  >
+                                    {isSel ? <Check size={11} color="#60a5fa" /> : <ShieldCheck size={11} color="#34d399" />}
+                                    <span className="relay-cert-chip-dom">{c.domain}</span>
+                                    <span className="relay-cert-chip-meta">
+                                      {c.source} · {c.days_left}天
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        ) : (
+                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            未发现本机现成证书：填写域名可自动签发 Let&apos;s Encrypt，或留空走 IP 直连。
+                          </div>
+                        )}
+                      </>
+                    ) : envUnsupported ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        部署时会自动优先匹配本机现成证书（升级主机至 v1.0.3 可在此实时预览已有证书与 443 状态）。
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        部署时将自动优先检测本机已有 SSL 证书与 443 端口占用。
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="field" style={{ marginBottom: 10 }}>
-                  <label>绑定域名（可选，推荐用于原生 443 / 17881 WSS）</label>
+                  <label>
+                    绑定域名（可选，推荐用于原生 {envInfo?.recommended_tls_port || '443 / 17881'} WSS）
+                  </label>
                   <input
                     type="text"
                     disabled={working || needsKeyFirst}
                     placeholder="留空则使用公网 IP 直连；填域名如 sun.example.com 自动配 TLS"
                     value={domain}
-                    onChange={(e) => {
-                      setDomain(e.target.value);
-                      if (feedback) setFeedback(null);
-                    }}
+                    onChange={(e) => handleDomainInputChange(e.target.value)}
                   />
                 </div>
 

@@ -4,9 +4,11 @@ import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from './lib/protocol';
 import {
   AgentRenameOutcome,
   AgentUpgradeOutcome,
+  RelayEnvInspectOutcome,
   RelayRoleSwitchOutcome,
   runHeadlessAgentRename,
   runHeadlessAgentUpgrade,
+  runHeadlessInspectRelayEnv,
   runHeadlessRelayRoleSwitch,
   runHeadlessSetProbeTargets,
   TransportKind,
@@ -207,10 +209,13 @@ export const App: React.FC = () => {
           relayPort?: number;
           tlsPort?: number;
           relaySecret?: string;
+          certPath?: string;
+          keyPath?: string;
           fallbackRelays?: Array<{ url: string; secret: string }>;
           githubRepo?: string;
           githubToken?: string;
         }) => Promise<RelayRoleSwitchOutcome>;
+        inspectRelayEnvFn?: () => Promise<RelayEnvInspectOutcome>;
         transport?: TransportKind;
         relayName?: string;
         relayUrl?: string;
@@ -241,11 +246,16 @@ export const App: React.FC = () => {
         relayPort?: number;
         tlsPort?: number;
         relaySecret?: string;
+        certPath?: string;
+        keyPath?: string;
         fallbackRelays?: Array<{ url: string; secret: string }>;
         githubRepo?: string;
         githubToken?: string;
       }) => Promise<RelayRoleSwitchOutcome>
     >
+  >(new Map());
+  const remoteInspectRelayEnvMapRef = useRef<
+    Map<string, () => Promise<RelayEnvInspectOutcome>>
   >(new Map());
 
   const handleAgentVersionChange = useCallback((deviceId: string, version: string) => {
@@ -299,11 +309,14 @@ export const App: React.FC = () => {
             relayPort?: number;
             tlsPort?: number;
             relaySecret?: string;
+            certPath?: string;
+            keyPath?: string;
             fallbackRelays?: Array<{ url: string; secret: string }>;
             githubRepo?: string;
             githubToken?: string;
           }) => Promise<RelayRoleSwitchOutcome>)
-        | null
+        | null,
+      inspectRelayEnvFn?: (() => Promise<RelayEnvInspectOutcome>) | null
     ) => {
       const key = tabId || deviceId;
       if (connected && rotateFn) {
@@ -314,6 +327,7 @@ export const App: React.FC = () => {
           upgradeFn: upgradeFn || undefined,
           renameFn: renameFn || undefined,
           relayRoleFn: relayRoleFn || undefined,
+          inspectRelayEnvFn: inspectRelayEnvFn || undefined,
           transport: routeInfo?.transport,
           relayName: routeInfo?.relayName,
           relayUrl: routeInfo?.relayUrl,
@@ -343,11 +357,14 @@ export const App: React.FC = () => {
           relayPort?: number;
           tlsPort?: number;
           relaySecret?: string;
+          certPath?: string;
+          keyPath?: string;
           fallbackRelays?: Array<{ url: string; secret: string }>;
           githubRepo?: string;
           githubToken?: string;
         }) => Promise<RelayRoleSwitchOutcome>
       >();
+      const nextInspectEnv = new Map<string, () => Promise<RelayEnvInspectOutcome>>();
       for (const entry of sessionRegistryRef.current.values()) {
         nextRotate.set(entry.deviceId, entry.rotateFn);
         if (entry.syncRelaysFn) {
@@ -362,12 +379,16 @@ export const App: React.FC = () => {
         if (entry.relayRoleFn) {
           nextRelayRole.set(entry.deviceId, entry.relayRoleFn);
         }
+        if (entry.inspectRelayEnvFn) {
+          nextInspectEnv.set(entry.deviceId, entry.inspectRelayEnvFn);
+        }
       }
       remoteRotateMapRef.current = nextRotate;
       remoteSyncRelaysMapRef.current = nextSync;
       remoteUpgradeMapRef.current = nextUpgrade;
       remoteRenameMapRef.current = nextRename;
       remoteRelayRoleMapRef.current = nextRelayRole;
+      remoteInspectRelayEnvMapRef.current = nextInspectEnv;
       setConnectedDeviceIds(Array.from(nextRotate.keys()));
       setSessionRouteVersion((v) => v + 1);
     },
@@ -1089,6 +1110,27 @@ export const App: React.FC = () => {
     [enabledRelays, handleSyncRelaysToHosts, showScanHint]
   );
 
+  const handleInspectRelayEnv = useCallback(
+    async (device: DeviceInfo): Promise<RelayEnvInspectOutcome> => {
+      const liveFn = remoteInspectRelayEnvMapRef.current.get(device.id);
+      if (liveFn) {
+        return liveFn();
+      }
+      const sec = deviceSecrets[device.id] || device.access_secret || '';
+      if (!sec) {
+        return { ok: false, error: '尚未保存此主机访问密钥' };
+      }
+      return runHeadlessInspectRelayEnv({
+        device,
+        accessSecret: sec,
+        relayUrl: settings.relayUrl,
+        relaySecret: settings.relaySecret,
+        relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+      });
+    },
+    [deviceSecrets, enabledRelays, settings.relayUrl, settings.relaySecret]
+  );
+
   const handleSwitchRelayRole = useCallback(
     async (
       device: DeviceInfo,
@@ -1097,6 +1139,8 @@ export const App: React.FC = () => {
         domain?: string;
         relayPort?: number;
         relaySecret?: string;
+        certPath?: string;
+        keyPath?: string;
       }
     ): Promise<RelayRoleSwitchOutcome> => {
       const repo = settings.githubRepo || DEFAULT_GITHUB_REPO;
@@ -1114,6 +1158,8 @@ export const App: React.FC = () => {
           domain: opts.domain,
           relayPort: opts.relayPort,
           relaySecret: opts.relaySecret,
+          certPath: opts.certPath,
+          keyPath: opts.keyPath,
           fallbackRelays,
           githubRepo: repo,
           githubToken: token,
@@ -1130,6 +1176,8 @@ export const App: React.FC = () => {
           domain: opts.domain,
           relayPort: opts.relayPort,
           relaySecretForNew: opts.relaySecret,
+          certPath: opts.certPath,
+          keyPath: opts.keyPath,
           fallbackRelays,
           relayUrl: settings.relayUrl,
           relaySecret: settings.relaySecret,
@@ -1509,6 +1557,7 @@ export const App: React.FC = () => {
             enabledRelays={enabledRelays}
             matchedSelfRelay={matchedSelfRelay}
             connectedHostsCount={connectedDeviceIds.filter((id) => id !== liveTarget.id).length}
+            onInspectRelayEnv={handleInspectRelayEnv}
             onSwitchRole={handleSwitchRelayRole}
             onSyncAllConnected={() =>
               handleSyncRelaysToHosts(

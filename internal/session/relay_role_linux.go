@@ -8,21 +8,211 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/wangcontrol/wangcontrol/pkg/config"
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 const ctlScriptPath = "/usr/local/bin/wangcontrol-ctl"
 
+var ssProcRe = regexp.MustCompile(`users:\(\("([^"]+)"`)
+
+// InspectRelayEnv probes port 443 occupancy and scans standard Linux SSL certificate stores
+// (acme.sh, Let's Encrypt, BT Panel, 1Panel, Nginx) using real X.509 certificate parsing.
+func InspectRelayEnv() *protocol.RelayEnvInfo {
+	info := &protocol.RelayEnvInfo{
+		RecommendedTLS: 443,
+	}
+
+	// 1. Detect Port 443 occupancy & process name
+	if conn, err := net.DialTimeout("tcp", "127.0.0.1:443", 250*time.Millisecond); err == nil {
+		_ = conn.Close()
+		info.Port443Busy = true
+	} else if conn6, err := net.DialTimeout("tcp", "[::1]:443", 250*time.Millisecond); err == nil {
+		_ = conn6.Close()
+		info.Port443Busy = true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "ss", "-tlnp", "sport", "=", ":443").Output(); err == nil {
+		lines := strings.Split(string(out), "\n")
+		for _, ln := range lines {
+			if !strings.Contains(ln, ":443") {
+				continue
+			}
+			info.Port443Busy = true
+			if m := ssProcRe.FindStringSubmatch(ln); len(m) > 1 {
+				proc := m[1]
+				lc := strings.ToLower(proc)
+				if strings.Contains(lc, "wangcontrol-rel") || strings.Contains(lc, "timcontrol-rela") {
+					info.Port443Busy = false
+				} else {
+					info.Port443Process = proc
+				}
+				break
+			}
+		}
+	}
+	if info.Port443Busy {
+		info.RecommendedTLS = 17881
+	}
+
+	// 2. Scan standard SSL cert directories for valid cert/key pairs
+	type candidate struct {
+		cert   string
+		key    string
+		source string
+	}
+	var cands []candidate
+	seenPair := make(map[string]struct{})
+	addCand := func(cert, key, source string) {
+		k := cert + "|" + key
+		if _, ok := seenPair[k]; ok {
+			return
+		}
+		seenPair[k] = struct{}{}
+		cands = append(cands, candidate{cert: cert, key: key, source: source})
+	}
+
+	// acme.sh (/root/.acme.sh & /home/*/.acme.sh)
+	acmeRoots := []string{"/root/.acme.sh"}
+	if homes, err := filepath.Glob("/home/*/.acme.sh"); err == nil {
+		acmeRoots = append(acmeRoots, homes...)
+	}
+	skipAcme := map[string]bool{
+		"ca": true, "deploy": true, "dnsapi": true, "notify": true,
+	}
+	for _, root := range acmeRoots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || skipAcme[e.Name()] {
+				continue
+			}
+			dir := filepath.Join(root, e.Name())
+			dom := strings.TrimSuffix(e.Name(), "_ecc")
+			keyPath := filepath.Join(dir, dom+".key")
+			if _, err := os.Stat(keyPath); err != nil {
+				continue
+			}
+			for _, certName := range []string{"fullchain.cer", dom + ".cer"} {
+				cp := filepath.Join(dir, certName)
+				if _, err := os.Stat(cp); err == nil {
+					addCand(cp, keyPath, "acme.sh")
+					break
+				}
+			}
+		}
+	}
+
+	// Let's Encrypt (/etc/letsencrypt/live/*)
+	if dirs, err := os.ReadDir("/etc/letsencrypt/live"); err == nil {
+		for _, e := range dirs {
+			if !e.IsDir() {
+				continue
+			}
+			dir := filepath.Join("/etc/letsencrypt/live", e.Name())
+			addCand(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem"), "Let's Encrypt")
+		}
+	}
+
+	// BT Panel (/www/server/panel/vhost/cert/*)
+	if dirs, err := os.ReadDir("/www/server/panel/vhost/cert"); err == nil {
+		for _, e := range dirs {
+			if !e.IsDir() {
+				continue
+			}
+			dir := filepath.Join("/www/server/panel/vhost/cert", e.Name())
+			addCand(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem"), "宝塔面板")
+		}
+	}
+
+	// 1Panel OpenResty (/opt/1panel/apps/openresty/**/ssl)
+	if matches, err := filepath.Glob("/opt/1panel/apps/openresty/*/www/sites/*/ssl/fullchain.pem"); err == nil {
+		for _, cp := range matches {
+			addCand(cp, filepath.Join(filepath.Dir(cp), "privkey.pem"), "1Panel")
+		}
+	}
+	if matches, err := filepath.Glob("/opt/1panel/apps/openresty/openresty/www/sites/*/ssl/fullchain.pem"); err == nil {
+		for _, cp := range matches {
+			addCand(cp, filepath.Join(filepath.Dir(cp), "privkey.pem"), "1Panel")
+		}
+	}
+
+	// Nginx (/etc/nginx/ssl & /etc/nginx/certs)
+	for _, nDir := range []string{"/etc/nginx/ssl", "/etc/nginx/certs"} {
+		entries, err := os.ReadDir(nDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".key") {
+				continue
+			}
+			base := strings.TrimSuffix(e.Name(), ".key")
+			kp := filepath.Join(nDir, e.Name())
+			for _, ext := range []string{".pem", ".crt", ".cer", "_fullchain.pem"} {
+				cp := filepath.Join(nDir, base+ext)
+				if _, err := os.Stat(cp); err == nil {
+					addCand(cp, kp, "Nginx")
+					break
+				}
+			}
+		}
+	}
+
+	now := time.Now()
+	bestByDomain := make(map[string]protocol.DetectedCert)
+	for _, c := range cands {
+		parsed := inspectCertPairFile(c.cert, c.key, c.source, now)
+		for _, dc := range parsed {
+			if dc.Expired {
+				continue
+			}
+			if prev, ok := bestByDomain[dc.Domain]; !ok || dc.DaysLeft > prev.DaysLeft {
+				bestByDomain[dc.Domain] = dc
+			}
+		}
+	}
+
+	certs := make([]protocol.DetectedCert, 0, len(bestByDomain))
+	for _, dc := range bestByDomain {
+		certs = append(certs, dc)
+	}
+	// Prefer exact non-wildcard domains first, then longest validity, then alphabetical
+	sort.Slice(certs, func(i, j int) bool {
+		if certs[i].IsWildcard != certs[j].IsWildcard {
+			return !certs[i].IsWildcard
+		}
+		if certs[i].DaysLeft != certs[j].DaysLeft {
+			return certs[i].DaysLeft > certs[j].DaysLeft
+		}
+		return certs[i].Domain < certs[j].Domain
+	})
+	if len(certs) > 12 {
+		certs = certs[:12]
+	}
+	info.Certs = certs
+	return info
+}
+
 func ensureCtlSupportsRelayRole(ctx context.Context, repo, token string) error {
 	if raw, err := os.ReadFile(ctlScriptPath); err == nil {
-		if bytes.Contains(raw, []byte("enable-relay)")) && bytes.Contains(raw, []byte("WANGCONTROL_RELAY_RESULT|")) {
+		if bytes.Contains(raw, []byte("enable-relay)")) &&
+			bytes.Contains(raw, []byte("WANGCONTROL_RELAY_RESULT|")) &&
+			bytes.Contains(raw, []byte("explicit_cert_pair")) {
 			return nil
 		}
 	}
@@ -65,9 +255,9 @@ func ensureCtlSupportsRelayRole(ctx context.Context, repo, token string) error {
 	return nil
 }
 
-// PromoteToRelay installs & starts wangcontrol-relay on this Linux VPS (optionally with Auto-TLS domain)
-// without touching agent.json (the caller hot-reloads agent.json cleanly in-process).
-func PromoteToRelay(cfg *config.AgentConfig, domain string, relayPort int, tlsPort int, relaySecret string, repo string, token string) (*RelayRoleResult, error) {
+// PromoteToRelay installs & starts wangcontrol-relay on this Linux VPS (optionally with Auto-TLS domain
+// and/or explicit detected cert/key pair) without touching agent.json (caller hot-reloads in-process).
+func PromoteToRelay(cfg *config.AgentConfig, domain string, relayPort int, tlsPort int, relaySecret string, certPath string, keyPath string, repo string, token string) (*RelayRoleResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 	defer cancel()
 
@@ -97,6 +287,9 @@ func PromoteToRelay(cfg *config.AgentConfig, domain string, relayPort int, tlsPo
 	}
 	if sec := strings.TrimSpace(relaySecret); sec != "" {
 		args = append(args, "--relay-secret", sec)
+	}
+	if cp, kp := strings.TrimSpace(certPath), strings.TrimSpace(keyPath); cp != "" && kp != "" {
+		args = append(args, "--cert", cp, "--key", kp)
 	}
 	if tok := strings.TrimSpace(token); tok != "" {
 		args = append(args, "--token", tok)

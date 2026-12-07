@@ -18,6 +18,7 @@ import {
   MsgType,
   ProbeTargetSpec,
   RelayEndpointRef,
+  RelayEnvInfo,
   SessionConfig,
   DeviceInfo,
   TrafficConfigUpdate,
@@ -1284,6 +1285,13 @@ export class WangControlSession {
     });
   }
 
+  public requestInspectRelayEnv(reqId: string): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'inspect_relay_env',
+    });
+  }
+
   public requestPromoteRelay(
     reqId: string,
     opts: {
@@ -1291,6 +1299,8 @@ export class WangControlSession {
       relayPort?: number;
       tlsPort?: number;
       relaySecret?: string;
+      certPath?: string;
+      keyPath?: string;
       githubRepo?: string;
       githubToken?: string;
     }
@@ -1302,6 +1312,8 @@ export class WangControlSession {
       relay_port: opts.relayPort || 0,
       tls_port: opts.tlsPort || 0,
       relay_secret: (opts.relaySecret || '').trim(),
+      tls_cert_path: (opts.certPath || '').trim(),
+      tls_key_path: (opts.keyPath || '').trim(),
       github_repo: (opts.githubRepo || '').trim(),
       github_token: (opts.githubToken || '').trim(),
     });
@@ -1514,6 +1526,96 @@ export function runHeadlessAgentRename(params: {
   });
 }
 
+export interface RelayEnvInspectOutcome {
+  ok: boolean;
+  env?: RelayEnvInfo;
+  error?: string;
+  unsupported?: boolean;
+}
+
+export function runHeadlessInspectRelayEnv(params: {
+  device: DeviceInfo;
+  accessSecret: string;
+  relayUrl: string;
+  relaySecret: string;
+  relays?: RelayEndpointRef[];
+}): Promise<RelayEnvInspectOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let sent = false;
+    const reqId = `benv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let sess: WangControlSession | null = null;
+
+    const finish = (outcome: RelayEnvInspectOutcome) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        sess?.disconnect();
+      } catch {
+        // ignore
+      }
+      sess = null;
+      resolve(outcome);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ ok: false, error: '检测本机证书环境超时' });
+    }, 12000);
+
+    sess = new WangControlSession(
+      {
+        device: params.device,
+        accessSecret: params.accessSecret,
+        relayUrl: params.relayUrl,
+        relaySecret: params.relaySecret,
+        relays: params.relays,
+        routeMode: 'auto',
+      },
+      {
+        onStatus: (st, detail) => {
+          if (settled) return;
+          if (st === 'connected' && !sent) {
+            sent = true;
+            sess?.sendConfig({
+              display_index: 0,
+              quality: 48,
+              max_fps: 1,
+              scale: 1,
+              pause_video: true,
+            });
+            sess?.requestInspectRelayEnv(reqId);
+            return;
+          }
+          if (st === 'error') {
+            finish({ ok: false, error: detail || '连接远程主机失败' });
+            return;
+          }
+          if (st === 'reconnecting' && !sent) {
+            finish({ ok: false, error: detail || '无法连接到远程主机' });
+          }
+        },
+        onControlResp: (resp) => {
+          if (settled) return;
+          if (resp.req_id === reqId || resp.op === 'inspect_relay_env') {
+            const rawErr = resp.error || '';
+            if (!resp.ok && rawErr.includes('unsupported control op')) {
+              finish({ ok: false, unsupported: true, error: rawErr });
+              return;
+            }
+            finish({
+              ok: Boolean(resp.ok && resp.relay_env),
+              env: resp.relay_env,
+              error: rawErr || undefined,
+            });
+          }
+        },
+      }
+    );
+    void sess.connect();
+  });
+}
+
 export interface RelayRoleSwitchOutcome {
   ok: boolean;
   relayUrl?: string;
@@ -1534,6 +1636,8 @@ export function runHeadlessRelayRoleSwitch(params: {
   relayPort?: number;
   tlsPort?: number;
   relaySecretForNew?: string;
+  certPath?: string;
+  keyPath?: string;
   fallbackRelays?: Array<{ url: string; secret: string }>;
   relayUrl: string;
   relaySecret: string;
@@ -1602,6 +1706,8 @@ export function runHeadlessRelayRoleSwitch(params: {
                 relayPort: params.relayPort,
                 tlsPort: params.tlsPort,
                 relaySecret: params.relaySecretForNew,
+                certPath: params.certPath,
+                keyPath: params.keyPath,
                 githubRepo: params.githubRepo,
                 githubToken: params.githubToken,
               });

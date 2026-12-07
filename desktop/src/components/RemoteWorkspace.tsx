@@ -31,6 +31,7 @@ import {
 import {
   AgentRenameOutcome,
   AgentUpgradeOutcome,
+  RelayEnvInspectOutcome,
   RelayRoleSwitchOutcome,
   WangControlSession,
   SessionStatus,
@@ -98,11 +99,14 @@ interface RemoteWorkspaceProps {
           relayPort?: number;
           tlsPort?: number;
           relaySecret?: string;
+          certPath?: string;
+          keyPath?: string;
           fallbackRelays?: Array<{ url: string; secret: string }>;
           githubRepo?: string;
           githubToken?: string;
         }) => Promise<RelayRoleSwitchOutcome>)
-      | null
+      | null,
+    inspectRelayEnvFn?: (() => Promise<RelayEnvInspectOutcome>) | null
   ) => void;
 }
 
@@ -889,6 +893,34 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     []
   );
 
+  const inspectRemoteRelayEnv = useCallback((): Promise<RelayEnvInspectOutcome> => {
+    const sess = sessionRef.current;
+    if (!sess) {
+      return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+    }
+    const reqId = `env-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingControlRef.current.delete(reqId);
+        resolve({ ok: false, error: '检测本机证书环境超时' });
+      }, 10000);
+      pendingControlRef.current.set(reqId, (resp) => {
+        clearTimeout(timer);
+        const rawErr = resp.error || '';
+        if (!resp.ok && rawErr.includes('unsupported control op')) {
+          resolve({ ok: false, unsupported: true, error: rawErr });
+          return;
+        }
+        resolve({
+          ok: Boolean(resp.ok && resp.relay_env),
+          env: resp.relay_env,
+          error: rawErr || undefined,
+        });
+      });
+      sess.requestInspectRelayEnv(reqId);
+    });
+  }, []);
+
   const switchRemoteRelayRole = useCallback(
     (opts: {
       action: 'promote' | 'demote';
@@ -896,6 +928,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       relayPort?: number;
       tlsPort?: number;
       relaySecret?: string;
+      certPath?: string;
+      keyPath?: string;
       fallbackRelays?: Array<{ url: string; secret: string }>;
       githubRepo?: string;
       githubToken?: string;
@@ -945,6 +979,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             relayPort: opts.relayPort,
             tlsPort: opts.tlsPort,
             relaySecret: opts.relaySecret,
+            certPath: opts.certPath,
+            keyPath: opts.keyPath,
             githubRepo: opts.githubRepo,
             githubToken: opts.githubToken,
           });
@@ -973,13 +1009,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         upgradeRemoteAgent,
         renameRemoteDevice,
-        switchRemoteRelayRole
+        switchRemoteRelayRole,
+        inspectRemoteRelayEnv
       );
     } else {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null, null);
     }
     return () => {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null, null);
     };
   }, [
     status,
@@ -993,6 +1030,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     upgradeRemoteAgent,
     renameRemoteDevice,
     switchRemoteRelayRole,
+    inspectRemoteRelayEnv,
   ]);
 
   useEffect(() => {

@@ -854,6 +854,24 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			Message:    "已同步并热加载 " + strconv.Itoa(total) + " 台中转节点（无需重启服务）",
 		})
 
+	case "inspect_relay_env":
+		if runtime.GOOS != "linux" {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: "仅 Linux 服务器支持中转环境检测",
+			})
+			return
+		}
+		envInfo := InspectRelayEnv()
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:    req.ReqID,
+			Op:       req.Op,
+			OK:       true,
+			RelayEnv: envInfo,
+		})
+
 	case "promote_relay":
 		if h.cfg == nil {
 			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
@@ -881,7 +899,7 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 		if tok == "" {
 			tok = h.cfg.GitHubToken
 		}
-		res, err := PromoteToRelay(h.cfg, req.RelayDomain, req.RelayPort, req.TLSPort, req.RelaySecret, repo, tok)
+		res, err := PromoteToRelay(h.cfg, req.RelayDomain, req.RelayPort, req.TLSPort, req.RelaySecret, req.TLSCertPath, req.TLSKeyPath, repo, tok)
 		if err != nil {
 			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
 				ReqID: req.ReqID,
