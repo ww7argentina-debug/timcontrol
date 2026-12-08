@@ -213,13 +213,13 @@ static void wc_audio_process_frame(wc_audio_ctx_t *ctx, const uint8_t *pcm4096) 
             &pktDesc
         );
         if ((st == noErr || st == 1) && outPackets > 0 && pktDesc.mDataByteSize > 0) {
-            wcDarwinOnAudioFrame(ctx->handle, 1 /* AudioCodecAAC */, outBuf + pktDesc.mStartOffset, (int)pktDesc.mDataByteSize);
+            wcDarwinOnAudioFrame(ctx->handle, 1 /* AudioCodecAAC */, (void *)(outBuf + pktDesc.mStartOffset), (int)pktDesc.mDataByteSize);
         }
         return;
     }
 
     // Fallback: emit raw 48kHz stereo PCM16 (Go side encodes IMA-ADPCM or forwards PCM)
-    wcDarwinOnAudioFrame(ctx->handle, 0 /* AudioCodecPCM16 */, pcm4096, WC_AUDIO_FRAME_BYTES);
+    wcDarwinOnAudioFrame(ctx->handle, 0 /* AudioCodecPCM16 */, (void *)pcm4096, WC_AUDIO_FRAME_BYTES);
 }
 
 static void wc_audio_append_s16(wc_audio_ctx_t *ctx, const int16_t *stereo, int num_frames) {

@@ -35,7 +35,7 @@ var (
 )
 
 //export wcDarwinOnAudioFrame
-func wcDarwinOnAudioFrame(handle C.uint64_t, codec C.uint8_t, data *C.uint8_t, dataLen C.int) {
+func wcDarwinOnAudioFrame(handle C.uint64_t, codec C.uint8_t, data unsafe.Pointer, dataLen C.int) {
 	if data == nil || dataLen <= 0 {
 		return
 	}
@@ -46,7 +46,7 @@ func wcDarwinOnAudioFrame(handle C.uint64_t, codec C.uint8_t, data *C.uint8_t, d
 		return
 	}
 
-	raw := C.GoBytes(unsafe.Pointer(data), dataLen)
+	raw := C.GoBytes(data, dataLen)
 	var err error
 	if uint8(codec) == protocol.AudioCodecAAC {
 		err = sink.onFrame(protocol.AudioCodecAAC, Channels, SampleRate, raw)

@@ -33,7 +33,7 @@ int wc_darwin_test_aac_encode(const uint8_t *pcm16, int pcm_len, int *total_out_
 extern void wcDarwinOnAudioFrame(
     uint64_t handle,
     uint8_t codec,
-    const uint8_t *data,
+    void *data,
     int data_len
 );
 
