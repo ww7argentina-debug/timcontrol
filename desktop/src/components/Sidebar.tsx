@@ -51,6 +51,7 @@ interface SidebarProps {
   liveAgentVersions: Record<string, string>;
   devices: DeviceInfo[];
   savedSecretIds: Record<string, string>;
+  directEndpoints?: Record<string, string>;
   hasDefaultSecret: boolean;
   connectedDeviceIds: string[];
   lanReachableIds?: string[];
@@ -76,6 +77,7 @@ interface SidebarProps {
   onDisconnectDevice?: (deviceId: string) => void;
   onDisconnectAll?: () => void;
   onEditSecret: (device: DeviceInfo) => void;
+  onEditDirectEndpoint?: (device: DeviceInfo) => void;
   onRenameDevice?: (device: DeviceInfo) => void;
   onSwitchRelayRole?: (device: DeviceInfo) => void;
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
@@ -286,6 +288,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   liveAgentVersions,
   devices,
   savedSecretIds,
+  directEndpoints = {},
   hasDefaultSecret,
   connectedDeviceIds,
   lanReachableIds = [],
@@ -311,6 +314,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDisconnectDevice,
   onDisconnectAll,
   onEditSecret,
+  onEditDirectEndpoint,
   onRenameDevice,
   onSwitchRelayRole,
   onSyncRelaysToDevice,
@@ -1479,6 +1483,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : '设置此设备密钥'}
                 </span>
               </button>
+
+              {onEditDirectEndpoint && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    onEditDirectEndpoint(dev);
+                  }}
+                >
+                  <Plug size={13} />
+                  <span>公网直连 (IPv4 / DDNS)</span>
+                  {directEndpoints[dev.id] && <span className="card-menu-active-tag">已配</span>}
+                </button>
+              )}
 
               {isConnected && hasRelay && onSyncRelaysToDevice && (
                 <button

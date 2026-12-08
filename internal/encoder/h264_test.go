@@ -2,7 +2,9 @@ package encoder
 
 import (
 	"bytes"
+	"image"
 	"testing"
+	"time"
 )
 
 func nalUnit(hdr byte, payload ...byte) []byte {
@@ -96,5 +98,37 @@ func TestAnnexBAssemblerMergesMultiSliceFrames(t *testing.T) {
 		if !bytes.Contains(units[2].Data, want) {
 			t.Fatalf("unit 2 missing expected NAL %x", want)
 		}
+	}
+}
+
+func TestLiveH264StreamIfAvailable(t *testing.T) {
+	ok, encName := ProbeH264()
+	if !ok {
+		t.Skip("ffmpeg H.264 encoder not installed on this host")
+	}
+	t.Logf("Detected live H.264 encoder: %s", encName)
+
+	stream, err := NewH264Stream(256, 256, 30, 1200)
+	if err != nil {
+		t.Fatalf("NewH264Stream(%s) failed: %v", encName, err)
+	}
+	defer stream.Close()
+
+	img := image.NewRGBA(image.Rect(0, 0, 256, 256))
+	for i := 0; i < 4; i++ {
+		img.Pix[i*4] = byte(40 + i*50)
+		if err := stream.PushFrame(img); err != nil {
+			t.Fatalf("PushFrame %d failed: %v", i, err)
+		}
+	}
+
+	select {
+	case unit := <-stream.Frames():
+		if len(unit.Data) < 8 {
+			t.Fatalf("encoded frame too short: %d bytes", len(unit.Data))
+		}
+		t.Logf("Live %s produced first H.264 frame: %d bytes (keyframe=%v)", encName, len(unit.Data), unit.Keyframe)
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timed out waiting for first H.264 frame from %s", encName)
 	}
 }

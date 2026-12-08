@@ -210,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('1.0.8');
+  const [appVersion, setAppVersion] = useState('1.0.9');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -2871,6 +2871,121 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
               </button>
             </>
           )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Direct Public IPv4 / DDNS Endpoint Modal (NO backdrop click-to-close / NO Escape dismissal)
+export const DirectEndpointModal: React.FC<{
+  device: DeviceInfo;
+  initialEndpoint: string;
+  onSave: (endpoint: string) => void;
+  onClose: () => void;
+}> = ({ device, initialEndpoint, onSave, onClose }) => {
+  const [val, setVal] = useState(initialEndpoint);
+  const [err, setErr] = useState('');
+
+  const handleSave = () => {
+    const trimmed = val.trim();
+    if (!trimmed) {
+      onSave('');
+      return;
+    }
+    const checkUrl =
+      trimmed.startsWith('ws://') ||
+      trimmed.startsWith('wss://') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('https://')
+        ? trimmed
+        : `ws://${trimmed}`;
+    try {
+      const u = new URL(checkUrl);
+      if (!u.hostname || !u.port) {
+        setErr('请填写完整地址与端口，例如 home.example.com:27890');
+        return;
+      }
+      onSave(trimmed);
+    } catch {
+      setErr('地址格式有误，请填写 域名:端口 或 公网IP:端口（例如 home.example.com:27890）');
+    }
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: 452 }}>
+        <div className="modal-title" style={{ marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+            <span className="settings-nav-icon blue">
+              <Globe size={14} />
+            </span>
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              公网直连地址 (IPv4 / DDNS)
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={onClose}
+            title="关闭"
+            aria-label="关闭"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+          目标主机：<strong style={{ color: 'var(--text-primary)' }}>{device.name}</strong>
+          {device.lan_ips?.[0] ? ` · 内网 ${device.lan_ips[0]}:${device.lan_port || 17890}` : ''}
+        </div>
+
+        <div className="settings-group-card" style={{ marginBottom: 12 }}>
+          <div className="field" style={{ marginBottom: 8 }}>
+            <label>公网 DDNS 域名或 IPv4 + 映射端口（留空即禁用）</label>
+            <input
+              type="text"
+              autoFocus
+              placeholder="例如 home.example.com:27890"
+              value={val}
+              onChange={(e) => {
+                setVal(e.target.value);
+                if (err) setErr('');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSave();
+              }}
+            />
+          </div>
+          <div className="field-hint" style={{ margin: 0, lineHeight: 1.55 }}>
+            在爱快 / 路由器中将任意高位 TCP 端口（如 <code style={{ color: '#93c5fd' }}>27890</code>）转发到本机{' '}
+            <code style={{ color: '#93c5fd' }}>{device.lan_ips?.[0] || '内网IP'}:{device.lan_port || 17890}</code>，并配合动态域名（DDNS）。外出用手机热点时将优先国内 20~35ms 端到端加密直连，不绕海外中转。
+          </div>
+        </div>
+
+        {err && (
+          <div className="modal-feedback err" style={{ marginTop: 0, marginBottom: 10 }}>
+            {err}
+          </div>
+        )}
+
+        <div className="modal-footer">
+          {initialEndpoint.trim() && (
+            <button
+              type="button"
+              className="btn"
+              style={{ marginRight: 'auto', color: '#f87171', borderColor: 'rgba(248,113,113,0.32)' }}
+              onClick={() => onSave('')}
+            >
+              清除直连
+            </button>
+          )}
+          <button type="button" className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="btn btn-primary" style={{ width: 96, justifyContent: 'center' }} onClick={handleSave}>
+            保存
+          </button>
         </div>
       </div>
     </div>

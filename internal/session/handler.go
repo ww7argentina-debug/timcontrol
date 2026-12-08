@@ -47,6 +47,8 @@ type Handler struct {
 	lastAckSeq  atomic.Uint32
 	lastSentSeq atomic.Uint32
 	lastSentAt  atomic.Int64
+	sentAtRing  [16]atomic.Int64
+	ackRTTMs    atomic.Int64
 
 	h264Mu  sync.Mutex
 	h264Enc *encoder.H264Stream
@@ -358,10 +360,20 @@ func (h *Handler) screenLoop() {
 		}
 		interval := time.Second / time.Duration(fps)
 
-		// Backpressure: allow up to 3 unacknowledged frames in flight for smooth 60fps pipelining.
+		// Adaptive RTT-aware backpressure:
+		// - Low-latency LAN/Direct/P2P (< 45ms): allow 3 frames in flight for smooth 60fps pipelining.
+		// - Medium latency (45~109ms): allow 2 frames in flight.
+		// - High-latency Relay or cellular (>= 110ms): cap at 1 frame in flight to prevent TCP bufferbloat & mouse lag trail!
+		maxInFlight := uint32(3)
+		ackRTT := h.ackRTTMs.Load()
+		if h.transportTag == "Relay" || ackRTT >= 110 {
+			maxInFlight = 1
+		} else if ackRTT >= 45 {
+			maxInFlight = 2
+		}
 		sent := h.lastSentSeq.Load()
 		acked := h.lastAckSeq.Load()
-		if sent > acked+3 {
+		if sent > acked+maxInFlight {
 			if time.Since(time.UnixMilli(h.lastSentAt.Load())) < 800*time.Millisecond {
 				select {
 				case <-h.done:
@@ -395,8 +407,10 @@ func (h *Handler) screenLoop() {
 				if err := h.sendEncryptedRaw(encoded); err != nil {
 					return
 				}
+				nowMs := time.Now().UnixMilli()
+				h.sentAtRing[pkt.Seq&15].Store(nowMs)
 				h.lastSentSeq.Store(pkt.Seq)
-				h.lastSentAt.Store(time.Now().UnixMilli())
+				h.lastSentAt.Store(nowMs)
 			}
 		}
 
@@ -528,6 +542,17 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 		if len(payload) >= 4 {
 			seq := binary.BigEndian.Uint32(payload[:4])
 			h.lastAckSeq.Store(seq)
+			if sentMs := h.sentAtRing[seq&15].Load(); sentMs > 0 {
+				rtt := time.Now().UnixMilli() - sentMs
+				if rtt >= 0 && rtt < 5000 {
+					prev := h.ackRTTMs.Load()
+					if prev <= 0 {
+						h.ackRTTMs.Store(rtt)
+					} else {
+						h.ackRTTMs.Store((prev*3 + rtt) / 4)
+					}
+				}
+			}
 		}
 
 	case protocol.MsgInput:
@@ -1258,22 +1283,23 @@ func (h *Handler) pushH264Frame(rawCap RawCapturer, cfg protocol.SessionConfig, 
 		return errors.New("frame too small for h264")
 	}
 
+	bitrate := cfg.BitrateKbps
+	if bitrate <= 0 {
+		if cfg.Quality >= 78 {
+			bitrate = 4500
+		} else if cfg.Quality <= 50 {
+			bitrate = 1200
+		} else {
+			bitrate = 2500
+		}
+	}
+
 	h.h264Mu.Lock()
-	needNew := h.h264Enc == nil || forceRestart || h.h264Enc.Width() != w || h.h264Enc.Height() != hgt
+	needNew := h.h264Enc == nil || forceRestart || h.h264Enc.Width() != w || h.h264Enc.Height() != hgt || h.h264Enc.BitrateKbps() != bitrate
 	if needNew {
 		if h.h264Enc != nil {
 			_ = h.h264Enc.Close()
 			h.h264Enc = nil
-		}
-		bitrate := cfg.BitrateKbps
-		if bitrate <= 0 {
-			if cfg.Quality >= 78 {
-				bitrate = 4500
-			} else if cfg.Quality <= 50 {
-				bitrate = 1200
-			} else {
-				bitrate = 2500
-			}
 		}
 		enc, err := encoder.NewH264Stream(w, hgt, cfg.MaxFPS, bitrate)
 		if err != nil {
@@ -1304,8 +1330,10 @@ func (h *Handler) drainH264Stream(enc *encoder.H264Stream, w, hgt uint16, dispId
 			if err := h.sendEncryptedRaw(pkt); err != nil {
 				return
 			}
+			nowMs := time.Now().UnixMilli()
+			h.sentAtRing[seq&15].Store(nowMs)
 			h.lastSentSeq.Store(seq)
-			h.lastSentAt.Store(time.Now().UnixMilli())
+			h.lastSentAt.Store(nowMs)
 		}
 	}
 }

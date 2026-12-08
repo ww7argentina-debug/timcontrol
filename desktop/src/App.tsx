@@ -22,6 +22,7 @@ import { RemoteWorkspace } from './components/RemoteWorkspace';
 import { FleetDashboard } from './components/FleetDashboard';
 import {
   AddManualModal,
+  DirectEndpointModal,
   PasswordPromptModal,
   RelayRoleSwitchModal,
   RenameDeviceModal,
@@ -35,6 +36,7 @@ const MANUAL_KEY = 'wangcontrol_manual_devices_v1';
 const LEGACY_MANUAL_KEY = 'timcontrol_manual_devices_v1';
 const DEVICE_SECRETS_KEY = 'wangcontrol_device_secrets_v1';
 const LEGACY_DEVICE_SECRETS_KEY = 'timcontrol_device_secrets_v1';
+const DIRECT_ENDPOINTS_KEY = 'wangcontrol_direct_endpoints_v1';
 const DEFAULT_GITHUB_REPO = 'wwintj/wangcontrol';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -119,6 +121,25 @@ function loadManualDevices(): ManualDevice[] {
   return [];
 }
 
+function loadDirectEndpoints(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DIRECT_ENDPOINTS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+        }
+        return out;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 function loadDeviceSecrets(): Record<string, string> {
   try {
     const raw = readStorageWithLegacyMigration(DEVICE_SECRETS_KEY, LEGACY_DEVICE_SECRETS_KEY);
@@ -136,6 +157,8 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [manualDevices, setManualDevices] = useState<ManualDevice[]>(loadManualDevices);
   const [deviceSecrets, setDeviceSecrets] = useState<Record<string, string>>(loadDeviceSecrets);
+  const [directEndpoints, setDirectEndpoints] = useState<Record<string, string>>(loadDirectEndpoints);
+  const [directEndpointTarget, setDirectEndpointTarget] = useState<DeviceInfo | null>(null);
   const [relayDevices, setRelayDevices] = useState<DeviceInfo[]>([]);
   const [lanDevices, setLanDevices] = useState<DeviceInfo[]>([]);
   const [relayConnected, setRelayConnected] = useState(false);
@@ -471,6 +494,17 @@ export const App: React.FC = () => {
   };
 
   const enabledRelays = useMemo(() => getEnabledRelays(settings), [settings]);
+  // Live relay RTT map (keyed by normalizeRelayKey(url)) for smart auto-ordering in WangControlSession
+  const relayLatencyByUrl = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const r of enabledRelays) {
+      const st = relayStatusById[r.id];
+      if (st?.connected && typeof st.rttMs === 'number' && st.rttMs > 0) {
+        map[normalizeRelayKey(r.url)] = st.rttMs;
+      }
+    }
+    return map;
+  }, [enabledRelays, relayStatusById]);
   const relayOnlineCount = useMemo(
     () => enabledRelays.filter((r) => relayStatusById[r.id]?.connected).length,
     [enabledRelays, relayStatusById]
@@ -962,6 +996,7 @@ export const App: React.FC = () => {
       routeMode,
       preferredRelayUrl: preferredRelay?.url,
       preferredRelayName: preferredRelay?.name,
+      directEndpoint: directEndpoints[device.id] || undefined,
       activeView: initialView || 'desktop',
     };
     setTabs((prev) => [...prev, newTab]);
@@ -1357,6 +1392,30 @@ export const App: React.FC = () => {
     setPendingConnect({ device, routeMode: 'auto', editOnly: true });
   };
 
+  const saveDirectEndpoint = (deviceId: string, endpoint: string) => {
+    const clean = endpoint.trim();
+    setDirectEndpoints((prev) => {
+      const next = { ...prev };
+      if (clean) next[deviceId] = clean;
+      else delete next[deviceId];
+      try {
+        localStorage.setItem(DIRECT_ENDPOINTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setTabs((prev) =>
+      prev.map((t) => (t.device.id === deviceId ? { ...t, directEndpoint: clean || undefined } : t))
+    );
+    showScanHint(
+      clean
+        ? `已保存公网直连地址 ${clean}（下次连接或点击重连立即优先走直连）`
+        : '已清除该主机的公网直连地址',
+      4000
+    );
+  };
+
   const handleOpenRDP = async (device: DeviceInfo) => {
     const ip = device.lan_ips?.[0];
     if (!ip) return;
@@ -1416,6 +1475,7 @@ export const App: React.FC = () => {
         liveAgentVersions={liveAgentVersions}
         devices={allDevices}
         savedSecretIds={deviceSecrets}
+        directEndpoints={directEndpoints}
         hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
         connectedDeviceIds={connectedDeviceIds}
         lanReachableIds={lanReachableIds}
@@ -1441,6 +1501,7 @@ export const App: React.FC = () => {
         onDisconnectDevice={handleDisconnectDevice}
         onDisconnectAll={handleDisconnectAll}
         onEditSecret={handleEditDeviceSecret}
+        onEditDirectEndpoint={(dev) => setDirectEndpointTarget(dev)}
         onRenameDevice={(dev) => setRenameTarget(dev)}
         onSwitchRelayRole={(dev) => setRoleSwitchTarget(dev)}
         onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
@@ -1604,6 +1665,7 @@ export const App: React.FC = () => {
               onEditSecret={handleEditDeviceSecret}
               onDisconnect={() => closeTab(t.tabId)}
               settings={settings}
+              relayLatencyByUrl={relayLatencyByUrl}
               onChangeView={(v) => changeTabView(t.tabId, v)}
               onConnectionChange={handleSessionConnectionChange}
             />
@@ -1640,6 +1702,18 @@ export const App: React.FC = () => {
           }}
           onAdd={addManualDevice}
           onClose={() => setShowAddManual(false)}
+        />
+      )}
+
+      {directEndpointTarget && (
+        <DirectEndpointModal
+          device={directEndpointTarget}
+          initialEndpoint={directEndpoints[directEndpointTarget.id] || ''}
+          onSave={(ep) => {
+            saveDirectEndpoint(directEndpointTarget.id, ep);
+            setDirectEndpointTarget(null);
+          }}
+          onClose={() => setDirectEndpointTarget(null)}
         />
       )}
 

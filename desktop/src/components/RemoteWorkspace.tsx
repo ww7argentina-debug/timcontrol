@@ -81,6 +81,7 @@ interface RemoteWorkspaceProps {
   onEditSecret?: (device: DeviceInfo) => void;
   onDisconnect?: () => void;
   settings: AppSettings;
+  relayLatencyByUrl?: Record<string, number>;
   onChangeView: (view: 'desktop' | 'traffic' | 'terminal' | 'files') => void;
   onConnectionChange?: (
     deviceId: string,
@@ -111,7 +112,7 @@ interface RemoteWorkspaceProps {
   ) => void;
 }
 
-type QualityPreset = 'lan-fast' | 'lan-4k' | 'smooth' | 'travel';
+type QualityPreset = 'lan-fast' | 'lan-4k' | 'smooth' | 'travel' | 'mobile';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -151,7 +152,8 @@ const PRESETS: Record<
   'lan-4k': { label: '原生 4K', quality: 82, max_fps: 60, maxWidth: 0, bitrate_kbps: 10000 },
   'lan-fast': { label: '极速 2K', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
   smooth: { label: '流畅 1080p', quality: 66, max_fps: 60, maxWidth: 1920, bitrate_kbps: 3500 },
-  travel: { label: '省流中转', quality: 48, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
+  travel: { label: '省流中转', quality: 45, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
+  mobile: { label: '极速移动', quality: 38, max_fps: 30, maxWidth: 1280, bitrate_kbps: 800 },
 };
 
 const IME_MODE_STORAGE_KEY = 'wangcontrol_ime_mode_v1';
@@ -200,6 +202,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onEditSecret,
   onDisconnect,
   settings,
+  relayLatencyByUrl,
   onChangeView,
   onConnectionChange,
 }) => {
@@ -273,7 +276,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       effectiveDisplays.length === 1 &&
       (effectiveDisplays[0]?.name || '').toLowerCase() === 'headless');
   const isFloatingFs = !isHeadlessHost && fullscreen && tab.activeView === 'desktop';
-  const userPickedPresetRef = useRef(false);
+  const userPickedPresetTierRef = useRef<'lan' | 'direct' | 'relay' | null>(null);
+  const lastTransportTierRef = useRef<'lan' | 'direct' | 'relay' | null>(null);
   const autoSwitchedTerminalRef = useRef(false);
   const activeViewRef = useRef(tab.activeView);
   activeViewRef.current = tab.activeView;
@@ -281,6 +285,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onChangeViewRef.current = onChangeView;
   const deviceRef = useRef(tab.device);
   deviceRef.current = tab.device;
+  const relayLatencyRef = useRef<Record<string, number> | undefined>(relayLatencyByUrl);
+  relayLatencyRef.current = relayLatencyByUrl;
   const accessSecretRef = useRef(tab.accessSecret);
   const lastClipKeyRef = useRef('');
   const pendingPasteSyncRef = useRef(false);
@@ -481,6 +487,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
         preferredRelayUrl: tab.preferredRelayUrl,
         preferredRelayName: tab.preferredRelayName,
+        directEndpoint: tab.directEndpoint,
+        relayLatencyByUrl: relayLatencyRef.current,
         routeMode: tab.routeMode,
       },
       {
@@ -494,9 +502,18 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             setTransport(tr);
             setActiveRelayName(tr === 'Relay' ? relayName || tab.preferredRelayName || '' : '');
             setActiveRelayUrl(tr === 'Relay' ? relayUrl || tab.preferredRelayUrl || '' : '');
-            // Respect the user's manual quality choice — never overwrite it on reconnect/maximize!
-            if (st === 'connected' && !userPickedPresetRef.current) {
-              setPreset(tr === 'LAN' ? 'lan-4k' : tr === 'Relay' ? 'travel' : 'lan-fast');
+            // Auto-adapt quality preset whenever connecting on a new network tier (e.g. leaving
+            // home LAN -> cellular Relay never stays stuck blasting 4K over high-RTT relay!),
+            // while respecting manual preset choices within the current tier.
+            if (st === 'connected') {
+              const tier: 'lan' | 'direct' | 'relay' =
+                tr === 'LAN' ? 'lan' : tr === 'Relay' ? 'relay' : 'direct';
+              const tierChanged = lastTransportTierRef.current !== tier;
+              lastTransportTierRef.current = tier;
+              if (tierChanged && userPickedPresetTierRef.current !== tier) {
+                userPickedPresetTierRef.current = null;
+                setPreset(tier === 'lan' ? 'lan-4k' : tier === 'relay' ? 'travel' : 'lan-fast');
+              }
             }
           }
         },
@@ -684,7 +701,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       sess.disconnect();
       sessionRef.current = null;
     };
-  }, [tab.tabId, tab.routeMode, tab.preferredRelayUrl, enabledRelaysKey, paintFrame]);
+  }, [tab.tabId, tab.routeMode, tab.preferredRelayUrl, tab.directEndpoint, enabledRelaysKey, paintFrame]);
 
   // Keep session access secret in sync without tearing down an active live session (e.g. after remote rotate_secret!)
   useEffect(() => {
@@ -1915,6 +1932,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const transportShort =
     transport === 'LAN'
       ? 'LAN'
+      : transport === 'Direct'
+      ? '直连'
       : transport === 'IPv6'
       ? 'IPv6'
       : transport === 'P2P'
@@ -2073,7 +2092,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 className={`badge badge-btn badge-net-pill ${showFpsInPill ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
                 disabled={status !== 'connected' || probingPing}
                 onClick={() => void handlePingNow()}
-                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? lanDesc : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? lanDesc : transport === 'Direct' ? `公网 IPv4 / DDNS 直连 (${tab.directEndpoint || ''})` : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
               >
                 {probingPing ? (
                   <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />
@@ -2156,7 +2175,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 className="select-sm toolbar-select-quality no-drag"
                 value={preset}
                 onChange={(e) => {
-                  userPickedPresetRef.current = true;
+                  userPickedPresetTierRef.current =
+                    transport === 'LAN' ? 'lan' : transport === 'Relay' ? 'relay' : 'direct';
                   setPreset(e.target.value as QualityPreset);
                   e.currentTarget.blur();
                   refocusDesktop();

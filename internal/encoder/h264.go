@@ -6,56 +6,119 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
+	"time"
 )
 
 var (
-	probeOnce      sync.Once
-	cachedFFmpeg   string
-	cachedEncoder  string
+	probeMu       sync.Mutex
+	cachedFFmpeg  string
+	cachedEncoder string
+	lastProbeMiss time.Time
 )
 
-// ProbeH264 detects whether ffmpeg and a low-latency H.264 encoder are available on this host.
-func ProbeH264() (bool, string) {
-	probeOnce.Do(func() {
-		path, err := exec.LookPath("ffmpeg")
-		if err != nil {
-			return
-		}
-		cachedFFmpeg = path
-
-		out, err := exec.Command(path, "-hide_banner", "-encoders").Output()
-		if err != nil {
-			return
-		}
-		text := string(out)
-		var candidates []string
+// findFFmpeg locates ffmpeg in PATH or common system/user install locations so background
+// Windows LocalSystem services still discover winget/scoop/ProgramData ffmpeg installations.
+func findFFmpeg() string {
+	if p, err := exec.LookPath("ffmpeg"); err == nil && p != "" {
+		return p
+	}
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
 		if runtime.GOOS == "windows" {
-			// Prefer hardware encoders first, then built-in Windows Media Foundation, then ultrafast libx264
-			candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"}
+			candidates = append(candidates,
+				filepath.Join(dir, "ffmpeg.exe"),
+				filepath.Join(dir, "bin", "ffmpeg.exe"),
+			)
 		} else {
-			candidates = []string{"h264_nvenc", "h264_qsv", "libx264"}
+			candidates = append(candidates, filepath.Join(dir, "ffmpeg"))
 		}
-		for _, enc := range candidates {
-			if bytes.Contains([]byte(text), []byte(" "+enc+" ")) {
-				// Quick 1-frame self-test to ensure GPU hardware actually initializes (e.g. VM without NVIDIA GPU)
-				if testEncoder(path, enc) {
-					cachedEncoder = enc
-					return
-				}
+	}
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates,
+			`C:\ProgramData\WangControl\ffmpeg.exe`,
+			`C:\ProgramData\WangControl\bin\ffmpeg.exe`,
+			`C:\ffmpeg\bin\ffmpeg.exe`,
+			`C:\Program Files\ffmpeg\bin\ffmpeg.exe`,
+			`C:\ProgramData\chocolatey\bin\ffmpeg.exe`,
+		)
+		for _, pat := range []string{
+			`C:\Users\*\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe`,
+			`C:\Users\*\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe`,
+			`C:\Users\*\scoop\shims\ffmpeg.exe`,
+		} {
+			if matches, err := filepath.Glob(pat); err == nil {
+				candidates = append(candidates, matches...)
 			}
 		}
-	})
-	return cachedEncoder != "", cachedEncoder
+	} else {
+		candidates = append(candidates, "/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg")
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+// ProbeH264 detects whether ffmpeg and a low-latency H.264 encoder are available on this host.
+// Once found it caches permanently; if absent it re-checks at most once per 60s so installing
+// ffmpeg takes effect automatically without needing a service restart.
+func ProbeH264() (bool, string) {
+	probeMu.Lock()
+	defer probeMu.Unlock()
+
+	if cachedEncoder != "" && cachedFFmpeg != "" {
+		return true, cachedEncoder
+	}
+	if !lastProbeMiss.IsZero() && time.Since(lastProbeMiss) < 60*time.Second {
+		return false, ""
+	}
+
+	path := findFFmpeg()
+	if path == "" {
+		lastProbeMiss = time.Now()
+		return false, ""
+	}
+
+	out, err := exec.Command(path, "-hide_banner", "-encoders").Output()
+	if err != nil {
+		lastProbeMiss = time.Now()
+		return false, ""
+	}
+	text := string(out)
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		// Prefer hardware encoders first, then built-in Windows Media Foundation, then ultrafast libx264
+		candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"}
+	} else {
+		candidates = []string{"h264_nvenc", "h264_qsv", "libx264"}
+	}
+	for _, enc := range candidates {
+		if bytes.Contains([]byte(text), []byte(" "+enc+" ")) {
+			// Quick 1-frame self-test (256x256 satisfies NVENC minimum width >= 145px!)
+			if testEncoder(path, enc) {
+				cachedFFmpeg = path
+				cachedEncoder = enc
+				return true, enc
+			}
+		}
+	}
+	lastProbeMiss = time.Now()
+	return false, ""
 }
 
 func testEncoder(ffmpegPath, enc string) bool {
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.05:r=20",
+		"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05:r=20",
 		"-frames:v", "1",
 		"-pix_fmt", "yuv420p",
 		"-c:v", enc,
@@ -131,7 +194,7 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0",
 		)
 	case "h264_nvenc":
-		args = append(args, "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-repeat-headers", "1")
+		args = append(args, "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-aud", "1", "-forced-idr", "1")
 	case "h264_mf":
 		args = append(args, "-rate_control", "cbr", "-scenario", "display_remoting")
 	}
@@ -172,6 +235,7 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 
 func (s *H264Stream) Width() int       { return s.width }
 func (s *H264Stream) Height() int      { return s.height }
+func (s *H264Stream) BitrateKbps() int { return s.bitrateKbps }
 func (s *H264Stream) Encoder() string  { return s.encoderName }
 func (s *H264Stream) Frames() <-chan H264Unit { return s.outCh }
 

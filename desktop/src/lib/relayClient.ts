@@ -70,13 +70,14 @@ export class RelaySubscriber {
   private connectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private lastActivityAt = 0;
+  private rttMs: number | undefined = undefined;
   private stopped = false;
 
   constructor(
     private relayUrl: string,
     private relaySecret: string,
     private onDevices: (devices: DeviceInfo[]) => void,
-    private onStatus: (connected: boolean, info: string) => void
+    private onStatus: (connected: boolean, info: string, rttMs?: number) => void
   ) {}
 
   public start(): void {
@@ -106,7 +107,7 @@ export class RelaySubscriber {
         return;
       }
       try {
-        ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        ws.send(JSON.stringify({ type: 'ping', timestamp: Date.now() }));
       } catch {
         // handled by next tick / onclose
       }
@@ -195,7 +196,14 @@ export class RelaySubscriber {
           this.connectTimer = null;
         }
         this.lastActivityAt = Date.now();
-        this.onStatus(true, '中转 VPS 已连接');
+        this.rttMs = undefined;
+        this.onStatus(true, '中转 VPS 已连接', undefined);
+        // Immediate RTT probe so MultiRelayPool learns live latency within ~100ms of connect
+        try {
+          ws.send(JSON.stringify({ type: 'ping', timestamp: Date.now() }));
+        } catch {
+          // ignore
+        }
 
         // 30s half-open dead-socket watchdog: detects silent dynamic-IP drops rapidly
         // and immediately re-dials so DNS resolves the updated IP cleanly.
@@ -215,7 +223,7 @@ export class RelaySubscriber {
             return;
           }
           try {
-            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+            ws.send(JSON.stringify({ type: 'ping', timestamp: Date.now() }));
           } catch {
             // handled by next tick / onclose
           }
@@ -226,9 +234,18 @@ export class RelaySubscriber {
         if (this.ws !== ws) return;
         this.lastActivityAt = Date.now();
         try {
-          const msg = JSON.parse(String(ev.data)) as { type: string; devices?: DeviceInfo[] };
+          const msg = JSON.parse(String(ev.data)) as {
+            type: string;
+            devices?: DeviceInfo[];
+            timestamp?: number;
+          };
           if (msg.type === 'device_list' && Array.isArray(msg.devices)) {
             this.onDevices(msg.devices.map((d) => ({ ...d, source: 'relay' })));
+          } else if (msg.type === 'pong' && typeof msg.timestamp === 'number' && msg.timestamp > 0) {
+            const sample = Math.max(1, Math.min(9999, Math.round(Date.now() - msg.timestamp)));
+            this.rttMs =
+              this.rttMs === undefined ? sample : Math.round(this.rttMs * 0.65 + sample * 0.35);
+            this.onStatus(true, '中转 VPS 已连接', this.rttMs);
           }
         } catch {
           // ignore
@@ -254,6 +271,7 @@ export class RelaySubscriber {
 export interface RelayNodeStatus {
   connected: boolean;
   text: string;
+  rttMs?: number;
 }
 
 export class MultiRelayPool {
@@ -294,9 +312,9 @@ export class MultiRelayPool {
           this.devicesByRelay.set(entry.id, devs);
           this.emitMergedDevices();
         },
-        (connected, text) => {
+        (connected, text, rttMs) => {
           if (this.stopped) return;
-          this.statusByRelay.set(entry.id, { connected, text });
+          this.statusByRelay.set(entry.id, { connected, text, rttMs });
           if (!connected) {
             // Keep stale device list empty only if relay never reported or went offline cleanly?
             // Keep previously known devices as offline if desired, or clear this relay's live list so failover uses healthy relays!

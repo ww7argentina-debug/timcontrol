@@ -35,7 +35,7 @@ export type SessionStatus =
   | 'taken_over'
   | 'error'
   | 'closed';
-export type TransportKind = 'LAN' | 'IPv6' | 'P2P' | 'Relay';
+export type TransportKind = 'LAN' | 'Direct' | 'IPv6' | 'P2P' | 'Relay';
 
 export interface SessionCallbacks {
   onStatus?: (
@@ -65,7 +65,31 @@ export interface ConnectParams {
   relays?: RelayEndpointRef[];
   preferredRelayUrl?: string;
   preferredRelayName?: string;
+  directEndpoint?: string; // Optional user-configured public IPv4 / DDNS endpoint (e.g. "home.example.com:27890")
+  relayLatencyByUrl?: Record<string, number>; // Live RTT (ms) keyed by normalizeRelayKey(url) for smart relay ordering
   routeMode: RouteMode;
+}
+
+export function normalizeDirectWsUrl(raw?: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  let url = s;
+  if (url.startsWith('https://')) {
+    url = 'wss://' + url.slice(8);
+  } else if (url.startsWith('http://')) {
+    url = 'ws://' + url.slice(7);
+  } else if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
+    url = 'ws://' + url;
+  }
+  try {
+    const parsed = new URL(url);
+    if (!parsed.pathname || parsed.pathname === '/') {
+      parsed.pathname = '/ws/direct';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
 
 async function fetchWithTimeout(
@@ -122,6 +146,22 @@ function buildCandidateRelays(params: ConnectParams): RelayEndpointRef[] {
       return [chosen];
     }
     return [chosen, ...all.filter((_, i) => i !== idx)];
+  }
+
+  // Smart auto-sort by live measured relay RTT so lowest-latency healthy relays (e.g. TW 65ms)
+  // beat distant/lossy relays (e.g. US 330ms) automatically in 'auto' mode.
+  const rttMap = params.relayLatencyByUrl;
+  if (rttMap && Object.keys(rttMap).length > 0 && all.length > 1) {
+    return [...all].sort((a, b) => {
+      const ra = rttMap[normalizeRelayKey(a.url)];
+      const rb = rttMap[normalizeRelayKey(b.url)];
+      const hasA = typeof ra === 'number' && ra > 0;
+      const hasB = typeof rb === 'number' && rb > 0;
+      if (hasA && hasB && ra !== rb) return ra - rb;
+      if (hasA && !hasB) return -1;
+      if (!hasA && hasB) return 1;
+      return 0;
+    });
   }
   return all;
 }
@@ -449,60 +489,81 @@ async function dialWebRTCP2P(
   deviceId: string,
   relayUrl: string,
   relaySecret: string,
-  timeoutMs = 5500
+  iceConnectTimeoutMs = 4800
 ): Promise<P2PClientTransport> {
   if (typeof RTCPeerConnection === 'undefined') {
     throw new Error('当前环境不支持 WebRTC P2P');
   }
+  // China-first low-latency STUN servers (verified live 34~155ms from mainland China Telecom)
+  // + Cloudflare global fallback; omits blocked Google STUN so ICE gathering finishes in ~200ms!
   const pc = new RTCPeerConnection({
     iceServers: [
       {
         urls: [
-          'stun:stun.cloudflare.com:3478',
+          'stun:stun.douyucdn.cn:18000',
+          'stun:stun.chat.bilibili.com:3478',
+          'stun:stun.hitv.com:3478',
           'stun:stun.miwifi.com:3478',
-          'stun:stun.l.google.com:19302',
+          'stun:stun.cloudflare.com:3478',
         ],
       },
     ],
   });
 
-  const dc = pc.createDataChannel('timcontrol', { ordered: true });
+  const dc = pc.createDataChannel('wangcontrol', { ordered: true });
+  let dcSettled = false;
+  let resolveDcOpen!: () => void;
+  let rejectDcOpen!: (err: Error) => void;
   const dcOpenPromise = new Promise<void>((resolve, reject) => {
-    const t = window.setTimeout(() => reject(new Error('P2P NAT 打洞超时')), timeoutMs);
-    dc.onopen = () => {
-      clearTimeout(t);
+    resolveDcOpen = () => {
+      if (dcSettled) return;
+      dcSettled = true;
       resolve();
     };
-    dc.onerror = () => {
-      clearTimeout(t);
-      reject(new Error('P2P DataChannel 错误'));
-    };
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed') {
-        clearTimeout(t);
-        reject(new Error('P2P ICE 穿透失败'));
-      }
+    rejectDcOpen = (err: Error) => {
+      if (dcSettled) return;
+      dcSettled = true;
+      reject(err);
     };
   });
+  dc.onopen = () => resolveDcOpen();
+  dc.onerror = () => rejectDcOpen(new Error('P2P DataChannel 错误'));
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed') {
+      rejectDcOpen(new Error('P2P ICE 穿透失败'));
+    }
+  };
 
   try {
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-
-    // Wait up to 2.2s for STUN ICE gathering to finish so we send a complete single-roundtrip offer
-    await new Promise<void>((resolve) => {
-      if (pc.iceGatheringState === 'complete') {
+    // Fast early-return once at least one public srflx candidate arrives (350ms grace, 1.8s hard cap)
+    let srflxGraceTimer: number | null = null;
+    const offerGatherDone = new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (srflxGraceTimer !== null) clearTimeout(srflxGraceTimer);
+        clearTimeout(hardTimer);
         resolve();
-        return;
-      }
-      const timer = window.setTimeout(resolve, 2200);
-      pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState === 'complete') {
-          clearTimeout(timer);
-          resolve();
+      };
+      const hardTimer = window.setTimeout(finish, 1800);
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate) {
+          finish();
+          return;
+        }
+        if (ev.candidate.type === 'srflx' && srflxGraceTimer === null) {
+          srflxGraceTimer = window.setTimeout(finish, 350);
         }
       };
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === 'complete') finish();
+      };
     });
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await offerGatherDone;
 
     const localSDP = pc.localDescription?.sdp;
     if (!localSDP) throw new Error('无法生成 P2P SDP Offer');
@@ -518,14 +579,25 @@ async function dialWebRTCP2P(
         },
         body: JSON.stringify({ device_id: deviceId, sdp: localSDP }),
       },
-      Math.min(timeoutMs, 4500)
+      6000
     );
     if (!resp.ok) {
       throw new Error(`P2P 信令失败 (${resp.status})`);
     }
     const { sdp: answerSDP } = (await resp.json()) as { sdp: string };
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSDP });
-    await dcOpenPromise;
+
+    // Start the ICE connectivity timeout ONLY AFTER remote answer arrives so STUN/signaling
+    // round-trip time never eats up the actual UDP hole-punching window!
+    const connectTimer = window.setTimeout(
+      () => rejectDcOpen(new Error('P2P NAT 打洞超时')),
+      iceConnectTimeoutMs
+    );
+    try {
+      await dcOpenPromise;
+    } finally {
+      clearTimeout(connectTimer);
+    }
     return new P2PClientTransport(pc, dc);
   } catch (err) {
     try {
@@ -681,6 +753,8 @@ export class WangControlSession {
     switch (kind) {
       case 'LAN':
         return '局域网直连';
+      case 'Direct':
+        return '公网 IPv4 / DDNS 直连';
       case 'IPv6':
         return '公网 IPv6 直连';
       case 'P2P':
@@ -772,6 +846,20 @@ export class WangControlSession {
       }
     }
 
+    // Stage 1.5: User-configured Public IPv4 / DDNS Direct (e.g. home Telecom IPv4 + iKuai port forward -> ~20ms!)
+    const directWsUrl = normalizeDirectWsUrl(this.params.directEndpoint);
+    if ((routeMode === 'auto' || routeMode === 'p2p') && directWsUrl) {
+      this.cb.onStatus?.('connecting', `尝试公网直连 (${this.params.directEndpoint?.trim()})...`);
+      try {
+        const transport = await openDirectWS(directWsUrl, 3000);
+        return { transport, kind: 'Direct' };
+      } catch (e) {
+        if (!lastDirectErr) {
+          lastDirectErr = e instanceof Error ? e.message : String(e);
+        }
+      }
+    }
+
     // Stage 2: Public IPv6 Direct (zero relay bandwidth!)
     if ((routeMode === 'auto' || routeMode === 'p2p') && ipv6s.length > 0) {
       this.cb.onStatus?.('connecting', `[2/4] 尝试公网 IPv6 直连 ([${ipv6s[0]}]:${port})...`);
@@ -793,9 +881,9 @@ export class WangControlSession {
       throw new Error(formatDirectErrorFriendly(lastDirectErr, hostHint));
     }
 
-    // Stage 3: WebRTC P2P NAT Traversal Direct (tries prioritized online relay first)
+    // Stage 3: WebRTC P2P NAT Traversal Direct (tries up to 2 lowest-RTT online relays for signaling)
     if (routeMode === 'auto' || routeMode === 'p2p') {
-      const p2pTargets = routeMode === 'p2p' ? candidateRelays : candidateRelays.slice(0, 1);
+      const p2pTargets = routeMode === 'p2p' ? candidateRelays : candidateRelays.slice(0, 2);
       let lastP2PErr = '';
       for (let i = 0; i < p2pTargets.length; i++) {
         const ep = p2pTargets[i];
@@ -807,7 +895,7 @@ export class WangControlSession {
             : '[3/4] 正在尝试 WebRTC P2P 打洞直连...'
         );
         try {
-          const p2p = await dialWebRTCP2P(device.id, ep.url, ep.secret, routeMode === 'p2p' ? 8000 : 4800);
+          const p2p = await dialWebRTCP2P(device.id, ep.url, ep.secret, routeMode === 'p2p' ? 7000 : 4800);
           return { transport: p2p, kind: 'P2P' };
         } catch (e) {
           lastP2PErr = e instanceof Error ? e.message : String(e);

@@ -52,6 +52,7 @@ export interface OpenTab {
   routeMode: RouteMode;
   preferredRelayUrl?: string;
   preferredRelayName?: string;
+  directEndpoint?: string;
   activeView: 'desktop' | 'traffic' | 'terminal' | 'files';
 }
 
