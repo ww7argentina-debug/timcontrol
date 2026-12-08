@@ -286,7 +286,11 @@ func replaceBinary(exePath, tmpPath string) error {
 	if err := os.Chmod(tmpPath, 0755); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, exePath)
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		return err
+	}
+	syncUnraidFlashBinary(exePath)
+	return nil
 }
 
 // ScheduleServiceRestart restarts the OS service asynchronously so remote upgrade responses can flush first.

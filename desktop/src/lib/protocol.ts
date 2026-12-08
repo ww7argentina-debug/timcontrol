@@ -24,6 +24,11 @@ export const MsgType = {
 
   ControlReq: 0x40,
   ControlResp: 0x41,
+
+  TunnelOpen: 0x50,
+  TunnelReady: 0x51,
+  TunnelData: 0x52,
+  TunnelClose: 0x53,
 } as const;
 
 export interface DisplayInfo {
@@ -377,6 +382,27 @@ export interface ControlResp {
   available_scales?: number[];
   sys_stats?: SysStats;
   traffic_report?: SysTrafficReport;
+  lan_network?: LanNetworkInfo;
+}
+
+export interface LanNetworkInfo {
+  lan_ips?: string[];
+  gateway_ip?: string;
+  unraid_version?: string;
+  unraid_http_port?: number;
+  unraid_https_port?: number;
+  unraid_use_ssl?: string;
+}
+
+export interface TunnelReadyMsg {
+  id: number;
+  ok: boolean;
+  error?: string;
+}
+
+export interface TunnelCloseMsg {
+  id: number;
+  reason?: string;
 }
 
 export interface FrameRect {
@@ -466,6 +492,21 @@ export function encodeFrameAck(seq: number): Uint8Array {
   buf[0] = MsgType.FrameAck;
   new DataView(buf.buffer).setUint32(1, seq, false);
   return buf;
+}
+
+export function encodeTunnelData(id: number, data: Uint8Array): Uint8Array {
+  const buf = new Uint8Array(5 + data.byteLength);
+  buf[0] = MsgType.TunnelData;
+  new DataView(buf.buffer).setUint32(1, id, false);
+  buf.set(data, 5);
+  return buf;
+}
+
+export function decodeTunnelData(payload: Uint8Array): { id: number; data: Uint8Array } | null {
+  if (payload.byteLength < 4) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const id = view.getUint32(0, false);
+  return { id, data: payload.subarray(4) };
 }
 
 const textEncoder = new TextEncoder();

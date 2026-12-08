@@ -30,6 +30,11 @@ const (
 
 	MsgControlReq  byte = 0x40 // Client -> Agent: privileged lifecycle op (remote upgrade, restart)
 	MsgControlResp byte = 0x41 // Agent -> Client: lifecycle op response
+
+	MsgTunnelOpen  byte = 0x50 // Client -> Agent: open TCP port-forwarding stream to target host:port
+	MsgTunnelReady byte = 0x51 // Agent -> Client: TCP stream dial result
+	MsgTunnelData  byte = 0x52 // Bidirectional: compact binary [4B id BE][raw TCP bytes...]
+	MsgTunnelClose byte = 0x53 // Bidirectional: close TCP stream
 )
 
 const (
@@ -492,6 +497,34 @@ type ControlResp struct {
 	AvailableScales  []int             `json:"available_scales,omitempty"`
 	SysStats         *SysStats         `json:"sys_stats,omitempty"`
 	TrafficReport    *SysTrafficReport `json:"traffic_report,omitempty"`
+	LanNetwork       *LanNetworkInfo   `json:"lan_network,omitempty"`
+}
+
+// LanNetworkInfo describes the remote host's local LAN environment (default router gateway,
+// LAN IPs, and Unraid WebUI ports) to power one-click LAN web UI tunneling.
+type LanNetworkInfo struct {
+	LANIPs          []string `json:"lan_ips,omitempty"`
+	GatewayIP       string   `json:"gateway_ip,omitempty"`
+	UnraidVersion   string   `json:"unraid_version,omitempty"`
+	UnraidHTTPPort  int      `json:"unraid_http_port,omitempty"`
+	UnraidHTTPSPort int      `json:"unraid_https_port,omitempty"`
+	UnraidUseSSL    string   `json:"unraid_use_ssl,omitempty"`
+}
+
+type TunnelOpenMsg struct {
+	ID     uint32 `json:"id"`
+	Target string `json:"target"` // "host:port", e.g. "192.168.1.1:80" or "127.0.0.1:80"
+}
+
+type TunnelReadyMsg struct {
+	ID    uint32 `json:"id"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+type TunnelCloseMsg struct {
+	ID     uint32 `json:"id"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // FrameRect is one dirty tile/region encoded as JPEG or PNG.
@@ -646,4 +679,21 @@ func EncodeH264Frame(seq uint32, width, height uint16, displayIdx uint8, keyfram
 	binary.BigEndian.PutUint32(buf[11:15], uint32(len(nalData)))
 	copy(buf[15:], nalData)
 	return buf
+}
+
+// EncodeTunnelData builds a full binary MsgTunnelData packet: [1B 0x52][4B id BE][raw bytes...].
+func EncodeTunnelData(id uint32, data []byte) []byte {
+	buf := make([]byte, 5+len(data))
+	buf[0] = MsgTunnelData
+	binary.BigEndian.PutUint32(buf[1:5], id)
+	copy(buf[5:], data)
+	return buf
+}
+
+// DecodeTunnelData parses a MsgTunnelData payload (excluding the leading MsgTunnelData byte).
+func DecodeTunnelData(payload []byte) (id uint32, data []byte, ok bool) {
+	if len(payload) < 4 {
+		return 0, nil, false
+	}
+	return binary.BigEndian.Uint32(payload[0:4]), payload[4:], true
 }

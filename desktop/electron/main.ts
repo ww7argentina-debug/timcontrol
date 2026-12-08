@@ -62,12 +62,59 @@ let mainWindow: BrowserWindow | null = null;
 const mainSockets = new Map<number, { ws: WebSocket; sender: Electron.WebContents }>();
 let nextSocketId = 1;
 
+const tunnelServers = new Map<
+  string,
+  { server: net.Server; target: string; localPort: number; sender: Electron.WebContents }
+>();
+const tunnelStreams = new Map<
+  number,
+  { socket: net.Socket; ruleId: string; sender: Electron.WebContents }
+>();
+let nextTunnelStreamId = 1;
+
+function stopTunnelRule(ruleId: string) {
+  const srv = tunnelServers.get(ruleId);
+  if (srv) {
+    tunnelServers.delete(ruleId);
+    try {
+      srv.server.close();
+    } catch {
+      // ignore
+    }
+  }
+  for (const [sid, st] of tunnelStreams.entries()) {
+    if (st.ruleId === ruleId) {
+      tunnelStreams.delete(sid);
+      try {
+        st.socket.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 function closeSocketsForSender(sender: Electron.WebContents) {
   for (const [id, entry] of mainSockets.entries()) {
     if (entry.sender === sender) {
       mainSockets.delete(id);
       try {
         entry.ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  for (const [ruleId, srv] of tunnelServers.entries()) {
+    if (srv.sender === sender) {
+      stopTunnelRule(ruleId);
+    }
+  }
+  for (const [sid, st] of tunnelStreams.entries()) {
+    if (st.sender === sender) {
+      tunnelStreams.delete(sid);
+      try {
+        st.socket.destroy();
       } catch {
         // ignore
       }
@@ -129,6 +176,9 @@ function createWindow() {
       } catch {
         // ignore
       }
+    }
+    for (const ruleId of Array.from(tunnelServers.keys())) {
+      stopTunnelRule(ruleId);
     }
     mainWindow = null;
   });
@@ -899,6 +949,156 @@ app.whenReady().then(() => {
       } catch {
         // ignore
       }
+    }
+  });
+
+  // Local 127.0.0.1-only TCP Port-Forwarding bridge for E2EE LAN WebUI Tunneling
+  // (e.g. open friend's Unraid WebUI, iKuai/OpenWrt router, optical modem, or Docker WebUI locally!)
+  ipcMain.handle(
+    'wangcontrol:tunnel-listen',
+    (ev, opts: { ruleId: string; target: string; preferredLocalPort?: number }) => {
+      const sender = ev.sender;
+      const ruleId = String(opts?.ruleId || '').trim();
+      const target = String(opts?.target || '').trim();
+      if (!ruleId || !target) {
+        return Promise.resolve({ ok: false, error: '无效的穿透规则参数' });
+      }
+      stopTunnelRule(ruleId);
+
+      const bindOnPort = (port: number): Promise<{ ok: boolean; localPort?: number; error?: string }> =>
+        new Promise((resolve) => {
+          const server = net.createServer((sock) => {
+            sock.setNoDelay(true);
+            sock.pause();
+            const streamId = nextTunnelStreamId++;
+            tunnelStreams.set(streamId, { socket: sock, ruleId, sender });
+
+            if (!sender.isDestroyed()) {
+              sender.send('wangcontrol:tunnel-event', {
+                type: 'open',
+                ruleId,
+                streamId,
+                target,
+              });
+            }
+
+            sock.on('data', (chunk: Buffer) => {
+              if (sender.isDestroyed()) {
+                sock.destroy();
+                return;
+              }
+              // Slice into <= 32KB binary frames matching Go tunnel buffer size
+              const maxChunk = 32 * 1024;
+              for (let off = 0; off < chunk.length; off += maxChunk) {
+                const sub = chunk.subarray(off, Math.min(off + maxChunk, chunk.length));
+                const copy = new Uint8Array(sub.byteLength);
+                copy.set(sub);
+                sender.send('wangcontrol:tunnel-event', {
+                  type: 'data',
+                  ruleId,
+                  streamId,
+                  binary: copy,
+                });
+              }
+            });
+
+            const onEnd = () => {
+              if (!tunnelStreams.has(streamId)) return;
+              tunnelStreams.delete(streamId);
+              if (!sender.isDestroyed()) {
+                sender.send('wangcontrol:tunnel-event', {
+                  type: 'close',
+                  ruleId,
+                  streamId,
+                });
+              }
+            };
+            sock.on('close', onEnd);
+            sock.on('error', () => {
+              // close follows immediately
+            });
+          });
+
+          server.once('error', (err: NodeJS.ErrnoException) => {
+            try {
+              server.close();
+            } catch {
+              // ignore
+            }
+            resolve({ ok: false, error: err.message });
+          });
+
+          // Bind strictly to 127.0.0.1 loopback so only this local controller machine can reach the tunnel
+          server.listen(port, '127.0.0.1', () => {
+            const addr = server.address();
+            const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+            tunnelServers.set(ruleId, { server, target, localPort: boundPort, sender });
+            resolve({ ok: true, localPort: boundPort });
+          });
+        });
+
+      const pref =
+        opts.preferredLocalPort && opts.preferredLocalPort >= 1024 && opts.preferredLocalPort <= 65535
+          ? opts.preferredLocalPort
+          : 0;
+      return bindOnPort(pref).then((res) => (res.ok || pref === 0 ? res : bindOnPort(0)));
+    }
+  );
+
+  ipcMain.on('wangcontrol:tunnel-ready', (_ev, streamId: number, ok: boolean) => {
+    const st = tunnelStreams.get(streamId);
+    if (!st) return;
+    if (ok) {
+      st.socket.resume();
+    } else {
+      tunnelStreams.delete(streamId);
+      try {
+        st.socket.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  ipcMain.on('wangcontrol:tunnel-write', (_ev, streamId: number, data: Uint8Array) => {
+    const st = tunnelStreams.get(streamId);
+    if (!st || st.socket.destroyed) return;
+    try {
+      st.socket.write(Buffer.from(data));
+    } catch {
+      // ignore
+    }
+  });
+
+  ipcMain.on('wangcontrol:tunnel-close-stream', (_ev, streamId: number) => {
+    const st = tunnelStreams.get(streamId);
+    if (!st) return;
+    tunnelStreams.delete(streamId);
+    try {
+      st.socket.end();
+      setTimeout(() => {
+        if (!st.socket.destroyed) st.socket.destroy();
+      }, 250);
+    } catch {
+      // ignore
+    }
+  });
+
+  ipcMain.handle('wangcontrol:tunnel-stop', (_ev, ruleId: string) => {
+    stopTunnelRule(String(ruleId || ''));
+    return { ok: true };
+  });
+
+  ipcMain.handle('wangcontrol:open-local-url', async (_ev, rawUrl: string) => {
+    const u = String(rawUrl || '').trim();
+    if (!/^https?:\/\/127\.0\.0\.1:\d+(\/.*)?$/i.test(u)) {
+      return { ok: false, error: '仅允许打开本机 127.0.0.1 穿透地址' };
+    }
+    try {
+      await shell.openExternal(u);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   });
 

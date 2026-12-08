@@ -13,7 +13,7 @@ import {
   runHeadlessSetProbeTargets,
   TransportKind,
 } from './lib/connection';
-import { isHomeLanDevice } from './lib/regions';
+import { isHomeLanDevice, isUnraidDevice } from './lib/regions';
 import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { compareVersions, normalizeVersion } from './lib/version';
 import { AppSettings, LanProbeStatus, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
@@ -200,13 +200,13 @@ export const App: React.FC = () => {
   const [lanTelemetryById, setLanTelemetryById] = useState<Record<string, DeviceTelemetry>>({});
   const [lanProbesById, setLanProbesById] = useState<Record<string, LanProbeStatus>>({});
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
-  const [showAddManual, setShowAddManual] = useState(false);
+  const [addManualMode, setAddManualMode] = useState<'vps' | 'unraid' | 'lan' | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{
     device: DeviceInfo;
     routeMode: RouteMode;
     preferredRelayUrl?: string;
     preferredRelayName?: string;
-    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files';
+    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel';
     editOnly?: boolean;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceInfo | null>(null);
@@ -833,7 +833,7 @@ export const App: React.FC = () => {
       targets: ProbeTargetSpec[]
     ): Promise<{ succeeded: number; failed: number; error?: string }> => {
       const vpsNodes = allDevices.filter(
-        (d) => d.online && d.os === 'linux' && !isHomeLanDevice(d)
+        (d) => d.online && d.os === 'linux' && !isHomeLanDevice(d) && !isUnraidDevice(d)
       );
       if (vpsNodes.length === 0) {
         return { succeeded: 0, failed: 0 };
@@ -973,7 +973,7 @@ export const App: React.FC = () => {
     routeMode: RouteMode,
     secret: string,
     preferredRelay?: { url: string; name?: string },
-    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files'
+    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel'
   ) => {
     const relayUrlKey = preferredRelay?.url || '';
     const existing = tabs.find(
@@ -1010,7 +1010,7 @@ export const App: React.FC = () => {
     device: DeviceInfo,
     routeMode: RouteMode,
     preferredRelay?: { url: string; name?: string },
-    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files'
+    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel'
   ) => {
     const relayUrlKey = preferredRelay?.url || '';
     if (routeMode === 'auto' && !relayUrlKey) {
@@ -1490,7 +1490,7 @@ export const App: React.FC = () => {
     showScanHint('已断开全部主机连接', 2500);
   };
 
-  const changeTabView = (tabId: string, view: 'desktop' | 'traffic' | 'terminal' | 'files') => {
+  const changeTabView = (tabId: string, view: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel') => {
     setTabs((prev) => prev.map((t) => (t.tabId === tabId ? { ...t, activeView: view } : t)));
   };
 
@@ -1527,7 +1527,8 @@ export const App: React.FC = () => {
         onToggleFleet={() => setShowFleetDashboard((v) => !v)}
         onScanLan={() => void scanLan()}
         onOpenSettings={(tab = 'security') => setSettingsModalTab(tab)}
-        onOpenAddManual={() => setShowAddManual(true)}
+        onOpenAddManual={() => setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan')}
+        onOpenAddUnraid={() => setAddManualMode('unraid')}
         onConnect={handleConnect}
         onSwitchRoute={handleSwitchRoute}
         onDisconnectDevice={handleDisconnectDevice}
@@ -1672,7 +1673,7 @@ export const App: React.FC = () => {
               <button className="btn btn-primary" onClick={() => setSettingsModalTab('relay')}>
                 配置中转 VPS 与密钥
               </button>
-              <button className="btn" onClick={() => setShowAddManual(true)}>
+              <button className="btn" onClick={() => setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan')}>
                 添加主机
               </button>
             </div>
@@ -1723,18 +1724,19 @@ export const App: React.FC = () => {
         />
       )}
 
-      {showAddManual && (
+      {addManualMode && (
         <AddManualModal
           existingGroups={existingGroups}
           enabledRelays={enabledRelays}
           defaultAccessSecret={settings.defaultAccessSecret}
           githubRepo={settings.githubRepo}
+          initialMode={addManualMode}
           onOpenRelaySettings={() => {
-            setShowAddManual(false);
+            setAddManualMode(null);
             setSettingsModalTab('relay');
           }}
           onAdd={addManualDevice}
-          onClose={() => setShowAddManual(false)}
+          onClose={() => setAddManualMode(null)}
         />
       )}
 

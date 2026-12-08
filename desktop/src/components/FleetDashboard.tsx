@@ -36,6 +36,7 @@ import { formatBytesShort, meterTone } from '../lib/trafficFormat';
 import {
   inferDeviceRegion,
   isHomeLanDevice,
+  isUnraidDevice,
   REGION_CATALOG,
   RegionFlag,
 } from '../lib/regions';
@@ -119,7 +120,7 @@ const PROBE_PRESETS: Array<{ id: string; name: string; targets: ProbeTargetSpec[
 
 const DEFAULT_PROBE_TARGETS: ProbeTargetSpec[] = PROBE_PRESETS[0].targets;
 
-type GroupFilter = 'all' | 'lan' | 'relay' | 'vps';
+type GroupFilter = 'all' | 'lan' | 'unraid' | 'relay' | 'vps';
 type SortMode = 'default' | 'latency' | 'cpu' | 'mem' | 'speed' | 'traffic' | 'expiry';
 
 interface FleetDragState {
@@ -283,8 +284,9 @@ function formatRemoteNicSummary(tel?: DeviceTelemetry): string {
   return kind;
 }
 
-function classifyGroup(dev: DeviceInfo): 'lan' | 'relay' | 'vps' {
+function classifyGroup(dev: DeviceInfo): 'lan' | 'unraid' | 'relay' | 'vps' {
   if (dev.is_relay_host) return 'relay';
+  if (isUnraidDevice(dev)) return 'unraid';
   if (isHomeLanDevice(dev)) return 'lan';
   return 'vps';
 }
@@ -414,7 +416,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         if (valid.length > 0) {
           avgLatencyMs = valid.reduce((a, b) => a + b, 0) / valid.length;
         }
-      } else if (grp === 'lan' && lanProbe?.reachable && lanProbe.rttMs !== null) {
+      } else if ((grp === 'lan' || grp === 'unraid') && lanProbe?.reachable && lanProbe.rttMs !== null) {
         avgLatencyMs = lanProbe.rttMs;
       }
       return {
@@ -453,11 +455,13 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     let topCpuPct = -1;
     let nearestExpiry: { name: string; days: number; date: string } | null = null;
     let lanCount = 0;
+    let unraidCount = 0;
     let relayCount = 0;
     let vpsCount = 0;
 
     for (const n of enrichedNodes) {
       if (n.grp === 'lan') lanCount++;
+      else if (n.grp === 'unraid') unraidCount++;
       else if (n.grp === 'relay') relayCount++;
       else vpsCount++;
 
@@ -495,6 +499,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       topCpuPct: topCpuPct < 0 ? 0 : topCpuPct,
       nearestExpiry,
       lanCount,
+      unraidCount,
       relayCount,
       vpsCount,
     };
@@ -580,8 +585,8 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     const sorted = [...enrichedNodes];
     sorted.sort((a, b) => {
       if (sortMode === 'latency') {
-        const la = a.avgLatencyMs !== null ? a.avgLatencyMs : a.grp === 'lan' ? 900000 : 999999;
-        const lb = b.avgLatencyMs !== null ? b.avgLatencyMs : b.grp === 'lan' ? 900000 : 999999;
+        const la = a.avgLatencyMs !== null ? a.avgLatencyMs : a.grp === 'lan' || a.grp === 'unraid' ? 900000 : 999999;
+        const lb = b.avgLatencyMs !== null ? b.avgLatencyMs : b.grp === 'lan' || b.grp === 'unraid' ? 900000 : 999999;
         if (la !== lb) return la - lb;
       } else if (sortMode === 'cpu') {
         if (b.cpuPct !== a.cpuPct) return b.cpuPct - a.cpuPct;
@@ -604,9 +609,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         if (ia !== undefined) return -1;
         if (ib !== undefined) return 1;
       }
-      // default tie-breaker: online first, then Relay VPS -> Public VPS -> Home LAN, then name
+      // default tie-breaker: online first, then Relay VPS -> Public VPS -> Unraid -> Home LAN, then name
       if (a.dev.online !== b.dev.online) return a.dev.online ? -1 : 1;
-      const ord = { relay: 0, vps: 1, lan: 2 };
+      const ord = { relay: 0, vps: 1, unraid: 2, lan: 3 };
       if (ord[a.grp] !== ord[b.grp]) return ord[a.grp] - ord[b.grp];
       return a.dev.name.localeCompare(b.dev.name);
     });
@@ -1131,6 +1136,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     { id: 'all', label: '全部', count: fleetTotals.total },
                     { id: 'relay', label: '中转 VPS', count: fleetTotals.relayCount },
                     { id: 'vps', label: '公网 VPS', count: fleetTotals.vpsCount },
+                    { id: 'unraid', label: 'Unraid', count: fleetTotals.unraidCount },
                     { id: 'lan', label: '家庭局域网', count: fleetTotals.lanCount },
                   ] as const
                 ).map((g) => (
@@ -1243,7 +1249,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 const displayName = maskName(dev.name, n.index);
                 const osLabel = tel?.os_pretty || (dev.os === 'windows' ? 'Windows' : dev.os === 'linux' ? 'Linux' : dev.os);
                 const hasTelemetry = Boolean(tel);
-                const isLan = n.grp === 'lan';
+                const isLan = n.grp === 'lan' || n.grp === 'unraid';
                 const memTotal = tel?.mem_total || 0;
                 const memUsed = tel?.mem_used || 0;
                 const diskTotal = tel?.disk_total || 0;
@@ -1563,7 +1569,11 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                             ? `${localKind} · LAN`
                             : '局域网直连'
                           : isViaRelay
-                          ? '中转穿透'
+                          ? n.grp === 'unraid'
+                            ? 'Unraid 穿透'
+                            : '中转穿透'
+                          : n.grp === 'unraid'
+                          ? 'Unraid NAS'
                           : '家庭局域网';
                         const exactStr =
                           isReachable && lp?.exactMs !== null && lp?.exactMs !== undefined
@@ -1770,7 +1780,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                                 </span>
                               ))}
                             </div>
-                          ) : n.grp === 'lan' ? (() => {
+                          ) : n.grp === 'lan' || n.grp === 'unraid' ? (() => {
                             const lp = n.lanProbe;
                             const isReachable = Boolean(lp?.reachable && lp.rttMs !== null);
                             const isViaRelay = Boolean(lp && !lp.reachable && dev.online);

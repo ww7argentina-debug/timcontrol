@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Cloud,
   Globe,
+  HardDrive,
   Home,
   KeyRound,
   Laptop,
@@ -28,7 +29,7 @@ import {
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { TransportKind } from '../lib/connection';
-import { isHomeLanDevice } from '../lib/regions';
+import { isHomeLanDevice, isUnraidDevice } from '../lib/regions';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { RelayEntry, RouteMode } from '../types';
 import { SettingsTab } from './Modals';
@@ -73,6 +74,7 @@ interface SidebarProps {
   onScanLan: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onOpenAddManual: () => void;
+  onOpenAddUnraid?: () => void;
   onConnect: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
   onSwitchRoute?: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
   onDisconnectDevice?: (deviceId: string) => void;
@@ -212,7 +214,7 @@ type ActiveSidebarDrag =
       kind: 'group';
       groupName: string;
       label: string;
-      tone: 'lan' | 'relay' | 'vps' | 'vm' | 'custom';
+      tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom';
       countLabel: string;
       fromIndex: number;
       insertIndex: number | null;
@@ -248,7 +250,7 @@ type PendingSidebarDrag =
       kind: 'group';
       groupName: string;
       label: string;
-      tone: 'lan' | 'relay' | 'vps' | 'vm' | 'custom';
+      tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom';
       countLabel: string;
       fromIndex: number;
       startX: number;
@@ -262,23 +264,26 @@ type PendingSidebarDrag =
 function getGroupDisplayMeta(rawName: string): {
   label: string;
   tag: string;
-  tone: 'lan' | 'relay' | 'vps' | 'vm' | 'custom';
+  tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom';
   order: number;
 } {
   if (rawName === RELAY_VPS_GROUP_KEY) {
-    return { label: '中转 VPS', tag: '', tone: 'relay', order: 2 };
+    return { label: '中转 VPS', tag: '', tone: 'relay', order: 3 };
   }
   const norm = rawName.trim().toLowerCase();
   if (norm === 'home lan' || norm === '家庭局域网') {
     return { label: '家庭局域网', tag: 'LAN', tone: 'lan', order: 0 };
   }
+  if (norm === 'unraid' || norm === 'unraid 主机' || norm === 'unraid nas' || norm === 'unraid server') {
+    return { label: 'Unraid', tag: 'NAS', tone: 'unraid', order: 1 };
+  }
   if (norm === 'unraid vm' || norm === 'unraid 虚拟机') {
-    return { label: 'Unraid 虚拟机', tag: 'VM', tone: 'vm', order: 1 };
+    return { label: 'Unraid 虚拟机', tag: 'VM', tone: 'vm', order: 2 };
   }
   if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
-    return { label: '公网 VPS', tag: 'VPS', tone: 'vps', order: 3 };
+    return { label: '公网 VPS', tag: 'VPS', tone: 'vps', order: 4 };
   }
-  return { label: rawName.trim() || '默认分组', tag: '', tone: 'custom', order: 1 };
+  return { label: rawName.trim() || '默认分组', tag: '', tone: 'custom', order: 2 };
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -310,6 +315,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onScanLan,
   onOpenSettings,
   onOpenAddManual,
+  onOpenAddUnraid,
   onConnect,
   onSwitchRoute,
   onDisconnectDevice,
@@ -441,10 +447,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const grouped = useMemo(() => {
     const map = new Map<string, DeviceInfo[]>();
-    // Always keep the integrated Relay VPS group present so online status & Config stay one click away
+    // Always keep Unraid & Relay VPS groups visible so adding Unraid hosts & managing relays stay one click away
+    map.set('Unraid', []);
     map.set(RELAY_VPS_GROUP_KEY, []);
     for (const d of devices) {
-      const g = d.is_relay_host ? RELAY_VPS_GROUP_KEY : d.group || '默认分组';
+      const g = d.is_relay_host
+        ? RELAY_VPS_GROUP_KEY
+        : isUnraidDevice(d)
+        ? 'Unraid'
+        : d.group || '默认分组';
       const arr = map.get(g) || [];
       arr.push(d);
       map.set(g, arr);
@@ -914,6 +925,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className={`group-icon ${gm.tone}`}>
                     {gm.tone === 'lan' ? (
                       <Home size={11} />
+                    ) : gm.tone === 'unraid' ? (
+                      <HardDrive size={11} />
                     ) : gm.tone === 'relay' ? (
                       <Globe size={11} />
                     ) : gm.tone === 'vps' ? (
@@ -955,6 +968,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       配置
                     </button>
+                  ) : gm.tone === 'unraid' && onOpenAddUnraid ? (
+                    <>
+                      <button
+                        type="button"
+                        className="group-config-btn"
+                        title="获取 Unraid 一键安装命令（添加家里或朋友家的 Unraid 主机）"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenAddUnraid();
+                        }}
+                      >
+                        + 添加
+                      </button>
+                      <span className="group-count">{items.length}</span>
+                    </>
                   ) : (
                     <span className="group-count">{items.length}</span>
                   )}
@@ -982,6 +1010,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ) : (
                     <span>{relayConnected ? '中转通道在线，暂无中转本机被控端' : '正在连接中转 VPS...'}</span>
                   )}
+                </div>
+              )}
+              {!isGroupCollapsed && gm.tone === 'unraid' && items.length === 0 && onOpenAddUnraid && (
+                <div className="group-relay-empty">
+                  <button
+                    type="button"
+                    className="group-relay-empty-link"
+                    onClick={onOpenAddUnraid}
+                  >
+                    暂未接入 Unraid，点击获取一键安装命令 →
+                  </button>
                 </div>
               )}
               {!isGroupCollapsed &&
@@ -1472,6 +1511,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
               {onSwitchRelayRole &&
                 (dev.os || '').toLowerCase() === 'linux' &&
+                !isUnraidDevice(dev) &&
                 (Boolean(dev.is_relay_host) || !isHomeLanDevice(dev)) && (
                   <button
                     className="card-menu-item"

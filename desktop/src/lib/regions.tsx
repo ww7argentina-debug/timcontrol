@@ -11,6 +11,7 @@ export interface RegionMeta {
 
 export const REGION_CATALOG: RegionMeta[] = [
   { code: 'LAN', name: '家庭局域网', enName: 'Home LAN', lat: 31.23, lon: 121.47 },
+  { code: 'UNRAID', name: 'Unraid NAS', enName: 'Unraid', lat: 31.23, lon: 121.47 },
   { code: 'TW', name: '中国台湾', enName: 'Taiwan, China', lat: 25.03, lon: 121.56 },
   { code: 'SG', name: '新加坡', enName: 'Singapore', lat: 1.35, lon: 103.82 },
   { code: 'US', name: '美国', enName: 'United States', lat: 37.39, lon: -122.08 },
@@ -51,8 +52,17 @@ export function getRegionMeta(code?: string): RegionMeta {
   );
 }
 
-export function isHomeLanDevice(dev: DeviceInfo): boolean {
+export function isUnraidDevice(dev: DeviceInfo): boolean {
   if (dev.is_relay_host) return false;
+  const g = (dev.group || '').trim().toLowerCase();
+  if (g === 'unraid' || g === 'unraid 主机' || g === 'unraid nas' || g === 'unraid server') return true;
+  const osPretty = (dev.telemetry?.os_pretty || '').trim().toLowerCase();
+  if (osPretty.startsWith('unraid')) return true;
+  return false;
+}
+
+export function isHomeLanDevice(dev: DeviceInfo): boolean {
+  if (dev.is_relay_host || isUnraidDevice(dev)) return false;
   const g = (dev.group || '').trim().toLowerCase();
   if (g === 'home lan' || g === '家庭局域网' || g === 'lan') return true;
   if (dev.source === 'lan' || dev.source === 'manual') return true;
@@ -67,6 +77,11 @@ export function inferDeviceRegion(
   if (manual && manual !== 'AUTO') {
     const m = getRegionMeta(manual);
     return { code: m.code, lat: m.lat, lon: m.lon, label: m.name };
+  }
+
+  if (isUnraidDevice(dev)) {
+    const m = getRegionMeta('UNRAID');
+    return { code: 'UNRAID', lat: m.lat, lon: m.lon, label: m.name };
   }
 
   if (isHomeLanDevice(dev)) {
@@ -131,6 +146,19 @@ export const RegionFlag: React.FC<{ code: string; width?: number; height?: numbe
       <svg {...baseProps}>
         <rect width="24" height="16" fill="#0f766e" />
         <path d="M12 3.2L5.5 8.5h1.8V13h3.2v-2.8h3V13h3.2V8.5h1.8L12 3.2z" fill="#ccfbf1" />
+      </svg>
+    );
+  }
+  if (c === 'UNRAID') {
+    return (
+      <svg {...baseProps}>
+        <rect width="24" height="16" fill="#2b140d" />
+        <rect x="4" y="5" width="1.6" height="6" rx="0.6" fill="#f97316" />
+        <rect x="7" y="7" width="1.6" height="4" rx="0.6" fill="#fb923c" />
+        <rect x="10" y="9" width="1.6" height="2" rx="0.6" fill="#fdba74" />
+        <rect x="12.4" y="5" width="1.6" height="2" rx="0.6" fill="#fdba74" />
+        <rect x="15.4" y="5" width="1.6" height="4" rx="0.6" fill="#fb923c" />
+        <rect x="18.4" y="5" width="1.6" height="6" rx="0.6" fill="#f97316" />
       </svg>
     );
   }

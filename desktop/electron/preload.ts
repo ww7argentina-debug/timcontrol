@@ -53,4 +53,30 @@ contextBridge.exposeInMainWorld('wangcontrol', {
       ipcRenderer.removeListener('wangcontrol:network-changed', handler);
     };
   },
+  tunnelListen: (opts: {
+    ruleId: string;
+    target: string;
+    preferredLocalPort?: number;
+  }): Promise<{ ok: boolean; localPort?: number; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:tunnel-listen', opts),
+  tunnelReady: (streamId: number, ok: boolean): void => {
+    ipcRenderer.send('wangcontrol:tunnel-ready', streamId, ok);
+  },
+  tunnelWrite: (streamId: number, data: Uint8Array): void => {
+    ipcRenderer.send('wangcontrol:tunnel-write', streamId, data);
+  },
+  tunnelCloseStream: (streamId: number): void => {
+    ipcRenderer.send('wangcontrol:tunnel-close-stream', streamId);
+  },
+  tunnelStop: (ruleId: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('wangcontrol:tunnel-stop', ruleId),
+  onTunnelEvent: (listener: (ev: unknown) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => listener(payload);
+    ipcRenderer.on('wangcontrol:tunnel-event', handler);
+    return () => {
+      ipcRenderer.removeListener('wangcontrol:tunnel-event', handler);
+    };
+  },
+  openLocalUrl: (url: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:open-local-url', url),
 });

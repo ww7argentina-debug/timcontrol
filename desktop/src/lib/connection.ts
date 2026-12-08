@@ -6,9 +6,11 @@ import {
   decodeFramePacket,
   decodeH264FramePacket,
   decodeJSONPayload,
+  decodeTunnelData,
   encodeFileChunkBin,
   encodeFrameAck,
   encodeJSONMessage,
+  encodeTunnelData,
   FileChunkAck,
   FileResp,
   FramePacket,
@@ -22,6 +24,8 @@ import {
   SessionConfig,
   DeviceInfo,
   TrafficConfigUpdate,
+  TunnelCloseMsg,
+  TunnelReadyMsg,
 } from './protocol';
 import { normalizeRelayKey } from './relayClient';
 import { compareVersions, normalizeVersion } from './version';
@@ -54,6 +58,9 @@ export interface SessionCallbacks {
   onFileResp?: (resp: FileResp) => void;
   onFileChunkAck?: (ack: FileChunkAck) => void;
   onControlResp?: (resp: ControlResp) => void;
+  onTunnelReady?: (msg: TunnelReadyMsg) => void;
+  onTunnelData?: (id: number, data: Uint8Array) => void;
+  onTunnelClose?: (msg: TunnelCloseMsg) => void;
   onLatency?: (ms: number, rawMs?: number) => void;
 }
 
@@ -1234,6 +1241,21 @@ export class WangControlSession {
         }
         break;
       }
+      case MsgType.TunnelReady: {
+        this.cb.onTunnelReady?.(decodeJSONPayload<TunnelReadyMsg>(payload));
+        break;
+      }
+      case MsgType.TunnelData: {
+        const decoded = decodeTunnelData(payload);
+        if (decoded) {
+          this.cb.onTunnelData?.(decoded.id, decoded.data);
+        }
+        break;
+      }
+      case MsgType.TunnelClose: {
+        this.cb.onTunnelClose?.(decodeJSONPayload<TunnelCloseMsg>(payload));
+        break;
+      }
     }
   }
 
@@ -1429,6 +1451,25 @@ export class WangControlSession {
       req_id: reqId,
       op: 'sys_stats',
     });
+  }
+
+  public requestLanNetworkInfo(reqId: string): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'lan_network_info',
+    });
+  }
+
+  public sendTunnelOpen(id: number, target: string): void {
+    this.sendJSON(MsgType.TunnelOpen, { id, target });
+  }
+
+  public sendTunnelData(id: number, data: Uint8Array): void {
+    this.sendRaw(encodeTunnelData(id, data));
+  }
+
+  public sendTunnelClose(id: number, reason = 'client_closed'): void {
+    this.sendJSON(MsgType.TunnelClose, { id, reason });
   }
 
   public requestSetTrafficConfig(reqId: string, cfg: TrafficConfigUpdate): void {

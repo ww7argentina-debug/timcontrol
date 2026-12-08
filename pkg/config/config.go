@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "1.0.13"
+	Version           = "1.1.0"
 	DefaultGitHubRepo = "wwintj/wangcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890

@@ -59,7 +59,8 @@ type Handler struct {
 	termMu    sync.Mutex
 	terminals map[string]terminal.Session
 
-	files *fileManager
+	files   *fileManager
+	tunnels *tunnelManager
 
 	clipMu       sync.Mutex
 	lastClipHash string
@@ -167,6 +168,7 @@ func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBac
 		},
 		terminals:     make(map[string]terminal.Session),
 		files:         newFileManager(),
+		tunnels:       newTunnelManager(),
 		inputQueue:    make(chan queuedInput, 128),
 		inputWake:     make(chan struct{}, 1),
 		h264SessionID: "s" + strconv.FormatUint(nextH264SessionSeq.Add(1), 10),
@@ -258,6 +260,9 @@ func (h *Handler) cleanup() {
 
 	if h.files != nil {
 		h.files.closeAll()
+	}
+	if h.tunnels != nil {
+		h.tunnels.closeAll()
 	}
 	if h.transport != nil {
 		_ = h.transport.Close()
@@ -725,6 +730,37 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 		if json.Unmarshal(payload, &req) == nil {
 			go h.handleControlReq(req)
 		}
+
+	case protocol.MsgTunnelOpen:
+		var req protocol.TunnelOpenMsg
+		if json.Unmarshal(payload, &req) == nil && req.ID > 0 && req.Target != "" && h.tunnels != nil {
+			go h.tunnels.open(
+				req.ID,
+				req.Target,
+				func(ready protocol.TunnelReadyMsg) {
+					_ = h.sendJSON(protocol.MsgTunnelReady, ready)
+				},
+				func(id uint32, data []byte) error {
+					return h.sendEncryptedRaw(protocol.EncodeTunnelData(id, data))
+				},
+				func(closed protocol.TunnelCloseMsg) {
+					_ = h.sendJSON(protocol.MsgTunnelClose, closed)
+				},
+			)
+		}
+
+	case protocol.MsgTunnelData:
+		if h.tunnels != nil {
+			if id, data, ok := protocol.DecodeTunnelData(payload); ok {
+				h.tunnels.write(id, data)
+			}
+		}
+
+	case protocol.MsgTunnelClose:
+		var req protocol.TunnelCloseMsg
+		if json.Unmarshal(payload, &req) == nil && req.ID > 0 && h.tunnels != nil {
+			h.tunnels.closeStream(req.ID)
+		}
 	}
 }
 
@@ -1149,6 +1185,15 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			RecommendedScale: scInfo.Recommended,
 			AvailableScales:  scInfo.Available,
 			Message:          "Windows 显示缩放已切换为 " + strconv.Itoa(scInfo.Current) + "%",
+		})
+
+	case "lan_network_info":
+		info := collectLanNetworkInfo()
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:      req.ReqID,
+			Op:         req.Op,
+			OK:         true,
+			LanNetwork: info,
 		})
 
 	case "sys_stats":

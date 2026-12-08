@@ -544,6 +544,12 @@ html, body, #root {
   color: #34d399;
 }
 
+.group-icon.unraid {
+  background: rgba(249, 115, 22, 0.16);
+  border-color: rgba(251, 146, 60, 0.42);
+  color: #fb923c;
+}
+
 .group-icon.relay {
   background: rgba(139, 92, 246, 0.18);
   border-color: rgba(167, 139, 250, 0.38);
@@ -590,6 +596,11 @@ html, body, #root {
 .group-tag.lan {
   background: rgba(16, 185, 129, 0.12);
   color: #6ee7b7;
+}
+
+.group-tag.unraid {
+  background: rgba(249, 115, 22, 0.15);
+  color: #fdba74;
 }
 
 .group-tag.vps {
@@ -7082,4 +7093,291 @@ body.fleet-reordering * {
   opacity: 0.72;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+
+/* ===== E2EE LAN Port-Forwarding / WebUI Tunnel Panel (Zero-Jitter Fixed Layout) ===== */
+.lan-tunnel-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.lan-tunnel-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px 28px;
+  max-width: 1080px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.lan-tunnel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.lan-tunnel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.lan-tunnel-sub {
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.lan-tunnel-sub code,
+.lan-tunnel-footnote code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.12);
+  color: #93c5fd;
+}
+
+.lan-tunnel-env-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.lan-tunnel-env-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+  padding-right: 16px;
+  border-right: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.lan-tunnel-env-item:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.lan-tunnel-env-label {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.lan-tunnel-env-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-primary);
+}
+
+.lan-tunnel-env-val.accent {
+  color: #34d399;
+}
+
+.lan-tunnel-env-val.unraid {
+  color: #fb923c;
+}
+
+.lan-tunnel-card {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.lan-tunnel-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
+
+.lan-tunnel-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lan-tunnel-form input {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(9, 13, 22, 0.75);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.lan-tunnel-form input:focus {
+  border-color: var(--accent);
+}
+
+.lan-tunnel-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.lan-tunnel-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.85);
+}
+
+.lan-tunnel-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  vertical-align: middle;
+  font-size: 12.5px;
+}
+
+.lan-tunnel-table tr:last-child td {
+  border-bottom: none;
+}
+
+.lan-tunnel-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lan-tunnel-row-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.lan-tunnel-row-ico.unraid {
+  background: rgba(249, 115, 22, 0.16);
+  border-color: rgba(251, 146, 60, 0.36);
+  color: #fb923c;
+}
+
+.lan-tunnel-row-ico.router {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.32);
+  color: #34d399;
+}
+
+.lan-tunnel-row-ico.custom {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(96, 165, 250, 0.32);
+  color: #60a5fa;
+}
+
+.lan-tunnel-name-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.lan-tunnel-name-text {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lan-tunnel-target-text {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lan-tunnel-local-addr {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  color: #6ee7b7;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.lan-tunnel-muted {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.lan-tunnel-status-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lan-tunnel-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.7);
+  flex-shrink: 0;
+}
+
+.lan-tunnel-status-num {
+  font-size: 11.5px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lan-tunnel-err-hint {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: #f87171;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lan-tunnel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.lan-tunnel-footnote {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  padding: 0 2px;
 }

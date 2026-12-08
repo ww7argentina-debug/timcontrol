@@ -53,7 +53,7 @@ export interface OpenTab {
   preferredRelayUrl?: string;
   preferredRelayName?: string;
   directEndpoint?: string;
-  activeView: 'desktop' | 'traffic' | 'terminal' | 'files';
+  activeView: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel';
 }
 
 export type NetMedium = 'wifi' | 'ethernet' | 'unknown';
@@ -93,6 +93,14 @@ export interface MainWSEvent {
   reason?: string;
 }
 
+export interface MainTunnelEvent {
+  type: 'open' | 'data' | 'close';
+  ruleId: string;
+  streamId: number;
+  target?: string;
+  binary?: Uint8Array;
+}
+
 declare global {
   interface Window {
     wangcontrol?: {
@@ -124,6 +132,17 @@ declare global {
       isFullscreen?: () => Promise<boolean>;
       onFullscreenChanged?: (listener: (isFs: boolean) => void) => () => void;
       onNetworkChanged?: (listener: () => void) => () => void;
+      tunnelListen?: (opts: {
+        ruleId: string;
+        target: string;
+        preferredLocalPort?: number;
+      }) => Promise<{ ok: boolean; localPort?: number; error?: string }>;
+      tunnelReady?: (streamId: number, ok: boolean) => void;
+      tunnelWrite?: (streamId: number, data: Uint8Array) => void;
+      tunnelCloseStream?: (streamId: number) => void;
+      tunnelStop?: (ruleId: string) => Promise<{ ok: boolean }>;
+      onTunnelEvent?: (listener: (ev: MainTunnelEvent) => void) => () => void;
+      openLocalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
     };
   }
 }

@@ -149,10 +149,19 @@ func (a *Agent) Run(ctx context.Context) error {
 	if cfgPath == "" {
 		cfgPath = config.DefaultAgentConfigPath()
 	}
-	hoststats.InitTrafficTracker(ctx, filepath.Join(filepath.Dir(cfgPath), "traffic.json"))
+	_, unraidErr := os.Stat("/etc/unraid-version")
+	isUnraid := runtime.GOOS == "linux" && (strings.HasPrefix(cfgPath, "/boot/") || unraidErr == nil)
+	trafficLedgerPath := filepath.Join(filepath.Dir(cfgPath), "traffic.json")
+	if isUnraid {
+		// Unraid boots from a USB flash drive (/boot): keep periodic traffic writes in RAM tmpfs
+		// so we NEVER wear out the user's Unraid USB boot stick!
+		_ = os.MkdirAll("/var/run/wangcontrol", 0755)
+		trafficLedgerPath = "/var/run/wangcontrol/traffic.json"
+	}
+	hoststats.InitTrafficTracker(ctx, trafficLedgerPath)
 
 	// Start lightweight background live telemetry (CPU, Mem, Disk, Net, Traffic, GeoIP & CT/CU/CM TCPing)
-	isWANVPS := runtime.GOOS == "linux" && (!a.cfg.EnableLAN || a.cfg.HasLoopbackRelay())
+	isWANVPS := runtime.GOOS == "linux" && !isUnraid && (!a.cfg.EnableLAN || a.cfg.HasLoopbackRelay())
 	rawProbes := a.cfg.GetProbeTargets()
 	probeSpecs := make([]protocol.ProbeTargetSpec, 0, len(rawProbes))
 	for _, pt := range rawProbes {

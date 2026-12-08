@@ -15,6 +15,8 @@ const (
 	winCreateNoWindow        = 0x08000000
 )
 
+func syncUnraidFlashBinary(_ string) {}
+
 func winSysPowerShellPath() string {
 	sysRoot := os.Getenv("SystemRoot")
 	if sysRoot == "" {

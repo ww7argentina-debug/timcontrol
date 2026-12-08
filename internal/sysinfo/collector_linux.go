@@ -43,14 +43,34 @@ func newCollector() *collector {
 	}
 }
 
+func parseUnraidVersion(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "version=") {
+			val := strings.Trim(strings.TrimPrefix(line, "version="), `"' `)
+			if val != "" {
+				return "Unraid " + val
+			}
+		}
+	}
+	return ""
+}
+
 func (c *collector) ensureStaticLocked() {
 	if c.staticLoaded {
 		return
 	}
 	c.staticLoaded = true
 
-	if b, err := os.ReadFile("/etc/os-release"); err == nil {
-		c.osPretty = parseOSRelease(string(b))
+	if b, err := os.ReadFile("/etc/unraid-version"); err == nil {
+		if uv := parseUnraidVersion(string(b)); uv != "" {
+			c.osPretty = uv
+		}
+	}
+	if c.osPretty == "" {
+		if b, err := os.ReadFile("/etc/os-release"); err == nil {
+			c.osPretty = parseOSRelease(string(b))
+		}
 	}
 	if c.osPretty == "" {
 		c.osPretty = "Linux"
@@ -276,7 +296,8 @@ func detectLinuxNICMedium(name string) (string, int) {
 
 func nicPriority(name string) int {
 	switch {
-	case strings.HasPrefix(name, "eth"), strings.HasPrefix(name, "ens"), strings.HasPrefix(name, "enp"), strings.HasPrefix(name, "eno"):
+	case name == "br0", strings.HasPrefix(name, "bond"),
+		strings.HasPrefix(name, "eth"), strings.HasPrefix(name, "ens"), strings.HasPrefix(name, "enp"), strings.HasPrefix(name, "eno"):
 		return 0
 	case strings.HasPrefix(name, "wlan"), strings.HasPrefix(name, "wlp"):
 		return 1
@@ -354,7 +375,7 @@ func collectDiskMounts() []protocol.SysDiskMount {
 		if ignoredFSTypes[fsType] {
 			continue
 		}
-		if strings.HasPrefix(mount, "/snap/") || strings.HasPrefix(mount, "/proc") || strings.HasPrefix(mount, "/sys") {
+		if strings.HasPrefix(mount, "/snap/") || strings.HasPrefix(mount, "/proc") || strings.HasPrefix(mount, "/sys") || mount == "/mnt/user0" {
 			continue
 		}
 		// Skip noisy per-user tmpfs mounts unless root/boot/shm/run
@@ -413,6 +434,18 @@ func collectDiskMounts() []protocol.SysDiskMount {
 }
 
 func diskRank(d protocol.SysDiskMount) int {
+	// On Unraid OS, "/" is RAM rootfs whereas "/mnt/user" is the real Storage Array!
+	if _, err := os.Stat("/etc/unraid-version"); err == nil {
+		if d.Mount == "/mnt/user" {
+			return 0
+		}
+		if d.Mount == "/mnt/cache" {
+			return 1
+		}
+		if d.Mount == "/boot" || strings.HasPrefix(d.Mount, "/mnt/disk") {
+			return 2
+		}
+	}
 	if d.Mount == "/" {
 		return 0
 	}

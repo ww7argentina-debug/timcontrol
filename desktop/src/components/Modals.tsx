@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  HardDrive,
   Keyboard,
   Laptop,
   Monitor,
@@ -141,6 +142,36 @@ function buildNewAgentDeployCommand(
   return `curl -fsSL https://github.com/${cleanRepo}/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh ${args.join(' ')}`;
 }
 
+function buildUnraidDeployCommand(
+  relays: RelayEntry[],
+  repo: string,
+  opts?: { name?: string; accessSecret?: string; group?: string }
+): string {
+  const cleanRepo = (repo || 'wwintj/wangcontrol').trim();
+  const active = relays.filter((r) => r.enabled && r.url.trim());
+  const groupName = (opts?.group || 'Unraid').trim() || 'Unraid';
+  const args: string[] = ['install', '--group', shellSafeArg(groupName)];
+  if (opts?.name && opts.name.trim()) {
+    args.push('--name', shellSafeArg(opts.name.trim()));
+  }
+  if (opts?.accessSecret && opts.accessSecret.trim()) {
+    args.push('--access-secret', shellSafeArg(opts.accessSecret.trim()));
+  }
+  if (active.length > 0) {
+    args.push('--relay', shellSafeArg(active[0].url.trim()));
+    const firstSec = active[0].secret.trim();
+    if (firstSec) {
+      args.push('--relay-secret', shellSafeArg(firstSec));
+    }
+    for (let i = 1; i < active.length; i++) {
+      const pair = `${active[i].url.trim()}|${active[i].secret.trim()}`;
+      args.push('--extra-relay', shellSafeArg(pair));
+    }
+  }
+  const rawUrl = `https://github.com/${cleanRepo}/releases/latest/download/wangcontrol-unraid.sh`;
+  return `(curl -fsSL --max-time 20 ${rawUrl} -o /tmp/wc-unraid.sh || curl -fsSL --max-time 60 https://gh-proxy.com/${rawUrl} -o /tmp/wc-unraid.sh) && bash /tmp/wc-unraid.sh ${args.join(' ')}`;
+}
+
 export interface HostRelayStatusSummary {
   id: string;
   name: string;
@@ -211,7 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('1.0.13');
+  const [appVersion, setAppVersion] = useState('1.1.0');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -1453,6 +1484,7 @@ interface AddManualModalProps {
   enabledRelays?: RelayEntry[];
   defaultAccessSecret?: string;
   githubRepo?: string;
+  initialMode?: 'vps' | 'unraid' | 'lan';
   onOpenRelaySettings?: () => void;
   onAdd: (dev: ManualDevice) => void;
   onClose: () => void;
@@ -1463,6 +1495,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
   enabledRelays = [],
   defaultAccessSecret = '',
   githubRepo = 'wwintj/wangcontrol',
+  initialMode,
   onOpenRelaySettings,
   onAdd,
   onClose,
@@ -1485,11 +1518,18 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
     [enabledRelays]
   );
 
-  const [mode, setMode] = useState<'vps' | 'lan'>(activeRelays.length > 0 ? 'vps' : 'lan');
+  const [mode, setMode] = useState<'vps' | 'unraid' | 'lan'>(
+    initialMode || (activeRelays.length > 0 ? 'vps' : 'lan')
+  );
   const [vpsName, setVpsName] = useState('');
   const [vpsSecret, setVpsSecret] = useState(defaultAccessSecret.trim());
   const [showVpsSec, setShowVpsSec] = useState(false);
   const [copiedVpsCmd, setCopiedVpsCmd] = useState(false);
+
+  const [unraidName, setUnraidName] = useState('');
+  const [unraidSecret, setUnraidSecret] = useState(defaultAccessSecret.trim());
+  const [showUnraidSec, setShowUnraidSec] = useState(false);
+  const [copiedUnraidCmd, setCopiedUnraidCmd] = useState(false);
 
   const [name, setName] = useState('家庭主机');
   const [group, setGroup] = useState(normalizedGroups[0] || 'Home LAN');
@@ -1511,6 +1551,30 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
       }),
     [activeRelays, githubRepo, vpsName, vpsSecret]
   );
+
+  const unraidJoinCommand = React.useMemo(
+    () =>
+      buildUnraidDeployCommand(activeRelays, githubRepo, {
+        name: unraidName,
+        accessSecret: unraidSecret,
+        group: 'Unraid',
+      }),
+    [activeRelays, githubRepo, unraidName, unraidSecret]
+  );
+
+  const handleCopyUnraidCmd = async () => {
+    try {
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(unraidJoinCommand);
+      } else {
+        await navigator.clipboard.writeText(unraidJoinCommand);
+      }
+      setCopiedUnraidCmd(true);
+      window.setTimeout(() => setCopiedUnraidCmd(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const handleCopyVpsCmd = async () => {
     if (activeRelays.length === 0) return;
@@ -1587,7 +1651,17 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
             onClick={() => setMode('vps')}
           >
             <Globe size={13} />
-            <span>公网 VPS（免开端口）</span>
+            <span>公网 VPS</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'unraid'}
+            className={`add-host-tab ${mode === 'unraid' ? 'active' : ''}`}
+            onClick={() => setMode('unraid')}
+          >
+            <HardDrive size={13} />
+            <span>Unraid 主机</span>
           </button>
           <button
             type="button"
@@ -1597,7 +1671,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
             onClick={() => setMode('lan')}
           >
             <Monitor size={13} />
-            <span>局域网直连主机</span>
+            <span>局域网直连</span>
           </button>
         </div>
 
@@ -1710,6 +1784,108 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
                 </button>
               ) : (
                 <span />
+              )}
+              <button type="button" className="btn" onClick={onClose}>
+                关闭
+              </button>
+            </div>
+          </>
+        ) : mode === 'unraid' ? (
+          <>
+            <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+              专用于自己或朋友家的 <b>Unraid OS</b>：持久化在 U 盘 <code>/boot/config/plugins/wangcontrol</code>，实时流量走内存<b>零 U 盘损耗</b>，阵列未启动也在线；连上后支持 Root 终端、文件管理、以及<b>一键穿透打开对方局域网 Unraid / 爱快 / 光猫后台</b>！
+            </div>
+
+            <div className="settings-group-card" style={{ marginBottom: 12 }}>
+              {activeRelays.length > 0 ? (
+                <div className="vps-relay-pill-list">
+                  <span className="vps-relay-pill-label">自动挂载中转（{activeRelays.length} 台穿透，免公网 IP）：</span>
+                  {activeRelays.map((r, i) => (
+                    <span key={r.id} className="badge badge-blue">
+                      {r.name.trim() || `中转 #${i + 1}`}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="field-hint" style={{ marginTop: 0, marginBottom: 8 }}>
+                  当前未配置中转 VPS，将仅启用局域网直连；如需远程连朋友家 Unraid，建议先配置 1 台中转节点。
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
+                <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                  <label>Unraid 备注名（如 我家-Unraid / 朋友家-Unraid）</label>
+                  <input
+                    value={unraidName}
+                    onChange={(e) => setUnraidName(e.target.value)}
+                    placeholder="留空自动使用 Unraid 主机名"
+                  />
+                </div>
+                <div className="field" style={{ flex: 1.25, marginBottom: 0 }}>
+                  <label>访问密钥（可选，留空自动生成）</label>
+                  <div className="secret-input-row">
+                    <input
+                      style={{
+                        flex: 1,
+                        fontFamily: showUnraidSec ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined,
+                      }}
+                      type={showUnraidSec ? 'text' : 'password'}
+                      value={unraidSecret}
+                      onChange={(e) => setUnraidSecret(e.target.value)}
+                      placeholder="留空由脚本随机生成"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title={showUnraidSec ? '隐藏' : '显示'}
+                      onClick={() => setShowUnraidSec((v) => !v)}
+                    >
+                      {showUnraidSec ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="随机生成 16 位密钥"
+                      onClick={() => {
+                        setUnraidSecret(generateRandomSecret(8));
+                        setShowUnraidSec(true);
+                      }}
+                    >
+                      <Sparkles size={12} color="#fb923c" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-group-card" style={{ marginBottom: 10 }}>
+              <div className="settings-card-header" style={{ marginBottom: 8 }}>
+                <div className="settings-card-title">Unraid 一键安装命令（国内自动加速）</div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm vps-copy-cmd-btn"
+                  onClick={() => void handleCopyUnraidCmd()}
+                >
+                  {copiedUnraidCmd ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{copiedUnraidCmd ? '已复制命令' : '一键复制安装命令'}</span>
+                </button>
+              </div>
+              <pre className="vps-cmd-preview">{unraidJoinCommand}</pre>
+              <div className="field-hint" style={{ marginTop: 6, marginBottom: 0 }}>
+                打开 Unraid 网页右上角 <code>&gt;_</code> 终端粘贴回车即可；装完 10 秒后自动出现在左侧「Unraid」分组，重启 Unraid 永不丢失，且支持在此客户端内一键远程升级。
+              </div>
+            </div>
+
+            <div className="modal-footer" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              {activeRelays.length === 0 && onOpenRelaySettings ? (
+                <button type="button" className="btn btn-sm" onClick={onOpenRelaySettings}>
+                  <Globe size={12} />
+                  去配置中转 VPS（穿透朋友家）
+                </button>
+              ) : (
+                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  支持 Unraid 6.x / 7.x（x86_64）· 随时可用 <code>wangcontrol-ctl</code> 管理
+                </span>
               )}
               <button type="button" className="btn" onClick={onClose}>
                 关闭

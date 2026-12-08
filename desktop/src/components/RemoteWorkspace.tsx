@@ -16,6 +16,7 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
@@ -52,14 +53,18 @@ import {
   FramePacket,
   H264FramePacket,
   HostInfo,
+  LanNetworkInfo,
   SysNetInterface,
   SysStats,
   SysTrafficReport,
   TrafficConfigUpdate,
+  TunnelCloseMsg,
+  TunnelReadyMsg,
 } from '../lib/protocol';
 import { AppSettings, LocalLanMediumInfo, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
+import { LanTunnelPanel } from './LanTunnelPanel';
 import { ServerMonitor } from './ServerMonitor';
 import { TrafficAnalytics } from './TrafficAnalytics';
 import { SettingsTab } from './Modals';
@@ -83,7 +88,7 @@ interface RemoteWorkspaceProps {
   settings: AppSettings;
   relayLatencyByUrl?: Record<string, number>;
   isLanReachable?: boolean;
-  onChangeView: (view: 'desktop' | 'traffic' | 'terminal' | 'files') => void;
+  onChangeView: (view: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel') => void;
   onConnectionChange?: (
     deviceId: string,
     connected: boolean,
@@ -351,6 +356,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const termCloseListenersRef = useRef<Set<(id: string, reason: string) => void>>(new Set());
   const fileListenersRef = useRef<Set<(resp: FileResp) => void>>(new Set());
   const fileChunkAckListenersRef = useRef<Set<(ack: FileChunkAck) => void>>(new Set());
+  const tunnelReadyListenersRef = useRef<Set<(msg: TunnelReadyMsg) => void>>(new Set());
+  const tunnelDataListenersRef = useRef<Set<(id: number, data: Uint8Array) => void>>(new Set());
+  const tunnelCloseListenersRef = useRef<Set<(msg: TunnelCloseMsg) => void>>(new Set());
 
   const registerTermData = useCallback((fn: (id: string, b64: string) => void) => {
     termDataListenersRef.current.add(fn);
@@ -378,6 +386,44 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     return () => {
       fileChunkAckListenersRef.current.delete(fn);
     };
+  }, []);
+
+  const registerTunnelReady = useCallback((fn: (msg: TunnelReadyMsg) => void) => {
+    tunnelReadyListenersRef.current.add(fn);
+    return () => {
+      tunnelReadyListenersRef.current.delete(fn);
+    };
+  }, []);
+
+  const registerTunnelData = useCallback((fn: (id: number, data: Uint8Array) => void) => {
+    tunnelDataListenersRef.current.add(fn);
+    return () => {
+      tunnelDataListenersRef.current.delete(fn);
+    };
+  }, []);
+
+  const registerTunnelClose = useCallback((fn: (msg: TunnelCloseMsg) => void) => {
+    tunnelCloseListenersRef.current.add(fn);
+    return () => {
+      tunnelCloseListenersRef.current.delete(fn);
+    };
+  }, []);
+
+  const requestLanNetworkInfo = useCallback((): Promise<LanNetworkInfo | null> => {
+    const sess = sessionRef.current;
+    if (!sess) return Promise.resolve(null);
+    const reqId = `laninfo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingControlRef.current.delete(reqId);
+        resolve(null);
+      }, 8000);
+      pendingControlRef.current.set(reqId, (resp) => {
+        clearTimeout(timer);
+        resolve(resp.ok && resp.lan_network ? resp.lan_network : null);
+      });
+      sess.requestLanNetworkInfo(reqId);
+    });
   }, []);
 
   const paintFrame = useCallback((pkt: FramePacket) => {
@@ -604,6 +650,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         onFileChunkAck: (ack) => {
           fileChunkAckListenersRef.current.forEach((fn) => fn(ack));
+        },
+        onTunnelReady: (msg) => {
+          tunnelReadyListenersRef.current.forEach((fn) => fn(msg));
+        },
+        onTunnelData: (id, data) => {
+          tunnelDataListenersRef.current.forEach((fn) => fn(id, data));
+        },
+        onTunnelClose: (msg) => {
+          tunnelCloseListenersRef.current.forEach((fn) => fn(msg));
         },
         onControlResp: (resp) => {
           const pending = pendingControlRef.current.get(resp.req_id);
@@ -2153,6 +2208,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               <FolderOpen size={12} />
               文件
             </button>
+            <button
+              className={`seg-btn ${tab.activeView === 'tunnel' ? 'active' : ''}`}
+              title="内网端口穿透（一键打开对方局域网 Unraid / 爱快路由器 / 光猫后台网页）"
+              onClick={() => onChangeView('tunnel')}
+            >
+              <Network size={12} />
+              穿透
+            </button>
           </div>
 
           {transport && (() => {
@@ -2792,6 +2855,18 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         agentVersion={hostInfo?.agent_version}
         registerFileListener={registerFileListener}
         registerFileChunkAck={registerFileChunkAck}
+      />
+
+      {/* E2EE LAN TCP Port-Forwarding / WebUI Tunnel View */}
+      <LanTunnelPanel
+        session={sessionRef.current}
+        connected={status === 'connected'}
+        active={tab.activeView === 'tunnel'}
+        device={tab.device}
+        registerTunnelReady={registerTunnelReady}
+        registerTunnelData={registerTunnelData}
+        registerTunnelClose={registerTunnelClose}
+        requestLanNetworkInfo={requestLanNetworkInfo}
       />
 
       {status !== 'connected' && (() => {

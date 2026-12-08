@@ -43,6 +43,7 @@ jobs:
           cp deploy/ubuntu/wangcontrol-linux.sh release-assets/
           cp deploy/ubuntu/install-agent.sh release-assets/
           cp deploy/ubuntu/setup-headless-desktop.sh release-assets/
+          cp deploy/unraid/wangcontrol-unraid.sh release-assets/
           cp deploy/relay/install-relay.sh release-assets/
           cp deploy/mac/wangcontrol-mac.sh release-assets/
       - uses: actions/upload-artifact@v4
@@ -149,6 +150,13 @@ jobs:
               # 以后随时：wangcontrol-ctl status / upgrade / enable-tls / uninstall [--purge]
               ```
               > **新增被控 VPS（免开端口、免域名、支持 NAT / 动态 IP）**：直接点客户端左侧边栏 **「+ 添加主机 → 公网 VPS（免开端口）」**，一键复制命令粘进新 VPS，10 秒自动通过现有中转上线！
+
+            - **Unraid NAS / 软路由宿主机专用版**（零 `systemd` 依赖、持久化在 U 盘 `/boot/config/plugins/wangcontrol/`、零 U 盘高频写入损耗、重启及阵列未启动均在线，支持内网 WebUI 穿透与远程一键升级）：
+              ```bash
+              curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-unraid.sh -o /tmp/wc-unraid.sh && bash /tmp/wc-unraid.sh install
+              # 以后随时：wangcontrol-ctl status / upgrade / logs / uninstall [--purge]
+              ```
+              > 推荐直接在客户端点击 **「+ 添加主机 → Unraid 主机」**，自动带入你现有的全部中转节点并一键复制安装命令！
 
             - **家庭局域网 Ubuntu / Debian 桌面 / Unraid Ubuntu VM**（免手动 `sudo`，一行零参数自动配 X11 + 防火墙 + 随机密钥）：
               ```bash
