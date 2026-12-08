@@ -2224,7 +2224,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             {(isUnraidHost || Boolean(embeddedWeb) || tab.activeView === 'web') && (
               <button
                 className={`seg-btn ${tab.activeView === 'web' ? 'active' : ''}`}
-                title={isUnraidHost ? '直接在软件内打开 Unraid 管理网页（支持切换对方路由器）' : '内置查看已穿透的内网网页'}
+                title={isUnraidHost ? '直接在软件内打开 UNRAID 管理网页（支持切换对方路由器）' : '内置查看已穿透的内网网页'}
                 onClick={() => onChangeView('web')}
               >
                 <Globe size={12} />
@@ -2259,7 +2259,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             </button>
             <button
               className={`seg-btn ${tab.activeView === 'tunnel' ? 'active' : ''}`}
-              title="内网端口穿透（一键打开对方局域网 Unraid / 爱快路由器 / 光猫后台网页）"
+              title="内网端口穿透（一键打开对方局域网 UNRAID / 爱快路由器 / 光猫后台网页）"
               onClick={() => onChangeView('tunnel')}
             >
               <Network size={12} />

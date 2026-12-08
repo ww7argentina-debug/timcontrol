@@ -11,7 +11,7 @@ export interface RegionMeta {
 
 export const REGION_CATALOG: RegionMeta[] = [
   { code: 'LAN', name: '家庭局域网', enName: 'Home LAN', lat: 31.23, lon: 121.47 },
-  { code: 'UNRAID', name: 'Unraid NAS', enName: 'Unraid', lat: 31.23, lon: 121.47 },
+  { code: 'UNRAID', name: 'UNRAID NAS', enName: 'UNRAID', lat: 31.23, lon: 121.47 },
   { code: 'TW', name: '中国台湾', enName: 'Taiwan, China', lat: 25.03, lon: 121.56 },
   { code: 'SG', name: '新加坡', enName: 'Singapore', lat: 1.35, lon: 103.82 },
   { code: 'US', name: '美国', enName: 'United States', lat: 37.39, lon: -122.08 },

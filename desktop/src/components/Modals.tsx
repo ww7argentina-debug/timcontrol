@@ -242,7 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('1.1.1');
+  const [appVersion, setAppVersion] = useState('1.1.2');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -1661,7 +1661,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
             onClick={() => setMode('unraid')}
           >
             <HardDrive size={13} />
-            <span>Unraid 主机</span>
+            <span>UNRAID 主机</span>
           </button>
           <button
             type="button"
@@ -1793,7 +1793,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
         ) : mode === 'unraid' ? (
           <>
             <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
-              专用于自己或朋友家的 <b>Unraid OS</b>：持久化在 U 盘 <code>/boot/config/plugins/wangcontrol</code>，实时流量走内存<b>零 U 盘损耗</b>，阵列未启动也在线；连上后支持 Root 终端、文件管理、以及<b>一键穿透打开对方局域网 Unraid / 爱快 / 光猫后台</b>！
+              专用于自己或朋友家的 <b>UNRAID OS</b>：持久化在 U 盘 <code>/boot/config/plugins/wangcontrol</code>，实时流量走内存<b>零 U 盘损耗</b>，阵列未启动也在线；连上后支持 Root 终端、文件管理、以及<b>一键穿透打开对方局域网 UNRAID / 爱快 / 光猫后台</b>！
             </div>
 
             <div className="settings-group-card" style={{ marginBottom: 12 }}>
@@ -1808,17 +1808,17 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
                 </div>
               ) : (
                 <div className="field-hint" style={{ marginTop: 0, marginBottom: 8 }}>
-                  当前未配置中转 VPS，将仅启用局域网直连；如需远程连朋友家 Unraid，建议先配置 1 台中转节点。
+                  当前未配置中转 VPS，将仅启用局域网直连；如需远程连朋友家 UNRAID，建议先配置 1 台中转节点。
                 </div>
               )}
 
               <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
                 <div className="field" style={{ flex: 1, marginBottom: 0 }}>
-                  <label>Unraid 备注名（如 我家-Unraid / 朋友家-Unraid）</label>
+                  <label>UNRAID 备注名（如 我家-UNRAID / 朋友家-UNRAID）</label>
                   <input
                     value={unraidName}
                     onChange={(e) => setUnraidName(e.target.value)}
-                    placeholder="留空自动使用 Unraid 主机名"
+                    placeholder="留空自动使用 UNRAID 主机名"
                   />
                 </div>
                 <div className="field" style={{ flex: 1.25, marginBottom: 0 }}>
@@ -1860,7 +1860,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
             <div className="settings-group-card" style={{ marginBottom: 10 }}>
               <div className="settings-card-header" style={{ marginBottom: 8 }}>
-                <div className="settings-card-title">Unraid 一键安装命令（国内自动加速）</div>
+                <div className="settings-card-title">UNRAID 一键安装命令（国内自动加速）</div>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm vps-copy-cmd-btn"
@@ -1872,7 +1872,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
               </div>
               <pre className="vps-cmd-preview">{unraidJoinCommand}</pre>
               <div className="field-hint" style={{ marginTop: 6, marginBottom: 0 }}>
-                打开 Unraid 网页右上角 <code>&gt;_</code> 终端粘贴回车即可；装完 10 秒后自动出现在左侧「Unraid」分组，重启 Unraid 永不丢失，且支持在此客户端内一键远程升级。
+                打开 UNRAID 网页右上角 <code>&gt;_</code> 终端粘贴回车即可；装完 10 秒后自动出现在左侧「UNRAID」分组，重启 UNRAID 永不丢失，且支持在此客户端内一键远程升级。
               </div>
             </div>
 
@@ -1884,7 +1884,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
                 </button>
               ) : (
                 <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  支持 Unraid 6.x / 7.x（x86_64）· 随时可用 <code>wangcontrol-ctl</code> 管理
+                  支持 UNRAID 6.x / 7.x（x86_64）· 随时可用 <code>wangcontrol-ctl</code> 管理
                 </span>
               )}
               <button type="button" className="btn" onClick={onClose}>
@@ -1902,7 +1902,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
               <div style={{ display: 'flex', gap: 10 }}>
                 <div className="field" style={{ flex: 1 }}>
                   <label>设备备注名称</label>
-                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 Unraid-Win11 / 家庭主力机" />
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 UNRAID-Win11 / 家庭主力机" />
                 </div>
                 <div className="field" style={{ flex: 1 }}>
                   <label>设备分组（可选已有或输入新建）</label>

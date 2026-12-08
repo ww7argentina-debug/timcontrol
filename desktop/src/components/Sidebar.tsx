@@ -280,10 +280,10 @@ function getGroupDisplayMeta(rawName: string): {
     return { label: '家庭局域网', tag: 'LAN', tone: 'lan', order: 0 };
   }
   if (norm === 'unraid' || norm === 'unraid 主机' || norm === 'unraid nas' || norm === 'unraid server') {
-    return { label: 'Unraid', tag: 'NAS', tone: 'unraid', order: 1 };
+    return { label: 'UNRAID', tag: 'NAS', tone: 'unraid', order: 1 };
   }
   if (norm === 'unraid vm' || norm === 'unraid 虚拟机') {
-    return { label: 'Unraid 虚拟机', tag: 'VM', tone: 'vm', order: 2 };
+    return { label: 'UNRAID 虚拟机', tag: 'VM', tone: 'vm', order: 2 };
   }
   if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
     return { label: '公网 VPS', tag: 'VPS', tone: 'vps', order: 4 };
@@ -978,7 +978,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <button
                         type="button"
                         className="group-config-btn"
-                        title="获取 Unraid 一键安装命令（添加家里或朋友家的 Unraid 主机）"
+                        title="获取 UNRAID 一键安装命令（添加家里或朋友家的 UNRAID 主机）"
                         onClick={(e) => {
                           e.stopPropagation();
                           onOpenAddUnraid();
@@ -1024,7 +1024,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="group-relay-empty-link"
                     onClick={onOpenAddUnraid}
                   >
-                    暂未接入 Unraid，点击获取一键安装命令 →
+                    暂未接入 UNRAID，点击获取一键安装命令 →
                   </button>
                 </div>
               )}
@@ -1210,7 +1210,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <button
                             type="button"
                             className="device-web-quick-btn"
-                            title={`直接打开「${dev.name}」的 Unraid 管理网页`}
+                            title={`直接打开「${dev.name}」的 UNRAID 管理网页`}
                             aria-label={`打开${dev.name}网页`}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -1524,7 +1524,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                 >
                   <Globe size={13} color="#fb923c" />
-                  <span>打开 Unraid 管理网页</span>
+                  <span>打开 UNRAID 管理网页</span>
                 </button>
               )}
 

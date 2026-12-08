@@ -148,7 +148,7 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
         <div className="embedded-web-addr">
           <Lock size={11} color="#34d399" style={{ flexShrink: 0 }} />
           <span className="embedded-web-addr-title">
-            {webSession ? webSession.label : isUnraid ? `${device.name} · Unraid 管理网页` : `${device.name} · 内网网页`}
+            {webSession ? webSession.label : isUnraid ? `${device.name} · UNRAID 管理网页` : `${device.name} · 内网网页`}
           </span>
           {webSession && (
             <span className="embedded-web-addr-target">
@@ -221,7 +221,7 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
                 : error
                 ? '无法打开内网管理网页'
                 : isUnraid
-                ? `准备打开「${device.name}」的 Unraid 管理网页`
+                ? `准备打开「${device.name}」的 UNRAID 管理网页`
                 : '尚未选择要内置浏览的内网网页'}
             </div>
             <div className="embedded-web-placeholder-sub">
@@ -237,7 +237,7 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
                 onClick={onRetryStart}
               >
                 <RefreshCw size={12} className={starting ? 'spin' : ''} />
-                <span>{starting ? '正在连接...' : isUnraid ? '立即打开 Unraid 后台' : '打开默认内网网页'}</span>
+                <span>{starting ? '正在连接...' : isUnraid ? '立即打开 UNRAID 后台' : '打开默认内网网页'}</span>
               </button>
               <button type="button" className="btn btn-sm" onClick={onGoTunnelSettings}>
                 <Network size={12} />

@@ -1647,7 +1647,7 @@ export const App: React.FC = () => {
               />
               <h1>欢迎使用 WANG Control</h1>
               <p>
-                为你量身打造的私有全权限远程控制中心：在家自动局域网极速直连 Unraid 虚拟机与 Windows 主机，外出无缝通过你的海外 Ubuntu VPS 加密中转访问。
+                为你量身打造的私有全权限远程控制中心：在家自动局域网极速直连 UNRAID 虚拟机与 Windows 主机，外出无缝通过你的海外 Ubuntu VPS 加密中转访问。
               </p>
             </div>
 

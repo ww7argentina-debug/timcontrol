@@ -422,7 +422,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
         const forceSSL = info?.unraid_use_ssl === 'yes' || info?.unraid_use_ssl === 'strict';
         list.push({
           id: 'preset-unraid-ui',
-          label: `Unraid 管理后台${info?.unraid_version ? ` (v${info.unraid_version})` : ''}`,
+          label: `UNRAID 管理后台${info?.unraid_version ? ` (v${info.unraid_version})` : ''}`,
           host: '127.0.0.1',
           port: forceSSL ? httpsPort : httpPort,
           proto: forceSSL ? 'https' : 'http',
@@ -469,7 +469,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
       if (r.id === 'preset-unraid-ui') {
         items.push({
           id: r.id,
-          shortLabel: 'Unraid 后台',
+          shortLabel: 'UNRAID 后台',
           title: `${r.label} (${r.host}:${r.port})`,
           running: Boolean(activeTunnels[r.id]),
         });
@@ -567,7 +567,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
               )}
             </div>
             <div className="lan-tunnel-sub">
-              直接复用当前端到端加密通道，把「{device.name}」所在局域网的 Unraid WebUI、爱快/OpenWrt 路由器、光猫或 Docker 服务映射到本地 <code>127.0.0.1</code>，支持软件内嵌直看或外部浏览器打开。
+              直接复用当前端到端加密通道，把「{device.name}」所在局域网的 UNRAID WebUI、爱快/OpenWrt 路由器、光猫或 Docker 服务映射到本地 <code>127.0.0.1</code>，支持软件内嵌直看或外部浏览器打开。
             </div>
           </div>
           <button
@@ -575,7 +575,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
             className="btn btn-sm"
             disabled={!connected || loadingInfo}
             onClick={() => void refreshLanInfo()}
-            title="重新探测对方局域网网关与 Unraid 端口"
+            title="重新探测对方局域网网关与 UNRAID 端口"
           >
             <RefreshCw size={12} className={loadingInfo ? 'spin' : ''} />
             <span>探测内网环境</span>
@@ -596,9 +596,9 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
           </div>
           {lanInfo?.unraid_version && (
             <div className="lan-tunnel-env-item">
-              <span className="lan-tunnel-env-label">Unraid 版本</span>
+              <span className="lan-tunnel-env-label">UNRAID 版本</span>
               <span className="lan-tunnel-env-val unraid">
-                Unraid {lanInfo.unraid_version} (WebUI :{lanInfo.unraid_http_port || 80})
+                UNRAID {lanInfo.unraid_version} (WebUI :{lanInfo.unraid_http_port || 80})
               </span>
             </div>
           )}

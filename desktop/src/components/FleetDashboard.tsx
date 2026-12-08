@@ -1136,7 +1136,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     { id: 'all', label: '全部', count: fleetTotals.total },
                     { id: 'relay', label: '中转 VPS', count: fleetTotals.relayCount },
                     { id: 'vps', label: '公网 VPS', count: fleetTotals.vpsCount },
-                    { id: 'unraid', label: 'Unraid', count: fleetTotals.unraidCount },
+                    { id: 'unraid', label: 'UNRAID', count: fleetTotals.unraidCount },
                     { id: 'lan', label: '家庭局域网', count: fleetTotals.lanCount },
                   ] as const
                 ).map((g) => (
@@ -1310,7 +1310,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                             <button
                               type="button"
                               className="fleet-card-edit-btn"
-                              title={`直接打开「${dev.name}」Unraid 管理网页`}
+                              title={`直接打开「${dev.name}」UNRAID 管理网页`}
                               aria-label={`打开${dev.name}网页`}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1584,10 +1584,10 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                             : '局域网直连'
                           : isViaRelay
                           ? n.grp === 'unraid'
-                            ? 'Unraid 穿透'
+                            ? 'UNRAID 穿透'
                             : '中转穿透'
                           : n.grp === 'unraid'
-                          ? 'Unraid NAS'
+                          ? 'UNRAID NAS'
                           : '家庭局域网';
                         const exactStr =
                           isReachable && lp?.exactMs !== null && lp?.exactMs !== undefined
@@ -1857,7 +1857,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                               <button
                                 type="button"
                                 className="fleet-card-edit-btn"
-                                title={`内置打开「${dev.name}」Unraid 管理网页`}
+                                title={`内置打开「${dev.name}」UNRAID 管理网页`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSelectDevice(dev, 'web');
