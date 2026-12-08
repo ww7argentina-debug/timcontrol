@@ -31,7 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from '../lib/protocol';
-import { LanProbeStatus } from '../types';
+import { LanProbeStatus, TabViewKind } from '../types';
 import { formatBytesShort, meterTone } from '../lib/trafficFormat';
 import {
   inferDeviceRegion,
@@ -56,7 +56,7 @@ export interface FleetDashboardProps {
   isMac: boolean;
   isWindowFullscreen: boolean;
   onExpandSidebar: () => void;
-  onSelectDevice: (device: DeviceInfo, initialView?: 'desktop' | 'traffic' | 'terminal' | 'files') => void;
+  onSelectDevice: (device: DeviceInfo, initialView?: TabViewKind) => void;
   onOpenUpdateSettings: () => void;
   onPushProbeTargets?: (
     targets: ProbeTargetSpec[]
@@ -1306,6 +1306,20 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                           {dev.online ? formatUptimeDays(tel?.uptime_sec) : '离线'}
                         </span>
                         <div className="fleet-card-actions">
+                          {n.grp === 'unraid' && (
+                            <button
+                              type="button"
+                              className="fleet-card-edit-btn"
+                              title={`直接打开「${dev.name}」Unraid 管理网页`}
+                              aria-label={`打开${dev.name}网页`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectDevice(dev, 'web');
+                              }}
+                            >
+                              <Globe size={11} color="#fb923c" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="fleet-card-edit-btn"
@@ -1691,7 +1705,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     <th style={{ width: 96, textAlign: 'right' }}>本月流量</th>
                     <th>三网延迟 (CT / CU / CM)</th>
                     <th style={{ width: 72, textAlign: 'right' }}>到期</th>
-                    <th style={{ width: 82, textAlign: 'right' }}>快捷</th>
+                    <th style={{ width: 104, textAlign: 'right' }}>快捷</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1839,6 +1853,19 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           <div className="fleet-list-actions">
+                            {n.grp === 'unraid' && (
+                              <button
+                                type="button"
+                                className="fleet-card-edit-btn"
+                                title={`内置打开「${dev.name}」Unraid 管理网页`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectDevice(dev, 'web');
+                                }}
+                              >
+                                <Globe size={11} color="#fb923c" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="fleet-card-edit-btn"

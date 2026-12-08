@@ -61,10 +61,12 @@ import {
   TunnelCloseMsg,
   TunnelReadyMsg,
 } from '../lib/protocol';
-import { AppSettings, LocalLanMediumInfo, OpenTab } from '../types';
+import { AppSettings, LocalLanMediumInfo, OpenTab, TabViewKind } from '../types';
+import { isUnraidDevice } from '../lib/regions';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
-import { LanTunnelPanel } from './LanTunnelPanel';
+import { LanTunnelPanel, LanTunnelPanelHandle } from './LanTunnelPanel';
+import { EmbeddedWebSession, EmbeddedWebView, QuickWebTargetItem } from './EmbeddedWebView';
 import { ServerMonitor } from './ServerMonitor';
 import { TrafficAnalytics } from './TrafficAnalytics';
 import { SettingsTab } from './Modals';
@@ -88,7 +90,7 @@ interface RemoteWorkspaceProps {
   settings: AppSettings;
   relayLatencyByUrl?: Record<string, number>;
   isLanReachable?: boolean;
-  onChangeView: (view: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel') => void;
+  onChangeView: (view: TabViewKind) => void;
   onConnectionChange?: (
     deviceId: string,
     connected: boolean,
@@ -255,6 +257,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [winRecScalePct, setWinRecScalePct] = useState<number>(0);
   const [winAvailScales, setWinAvailScales] = useState<number[]>([]);
   const [applyingScale, setApplyingScale] = useState(false);
+  const tunnelPanelRef = useRef<LanTunnelPanelHandle | null>(null);
+  const [embeddedWeb, setEmbeddedWeb] = useState<EmbeddedWebSession | null>(null);
+  const [webStarting, setWebStarting] = useState(false);
+  const [webError, setWebError] = useState<string | undefined>(undefined);
+  const [quickWebTargets, setQuickWebTargets] = useState<QuickWebTargetItem[]>([]);
+  const isUnraidHost = isUnraidDevice(tab.device);
   const [showScaleMenu, setShowScaleMenu] = useState(false);
   const [scaleMenuPos, setScaleMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [dragOverDesktop, setDragOverDesktop] = useState(false);
@@ -359,6 +367,37 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const tunnelReadyListenersRef = useRef<Set<(msg: TunnelReadyMsg) => void>>(new Set());
   const tunnelDataListenersRef = useRef<Set<(id: number, data: Uint8Array) => void>>(new Set());
   const tunnelCloseListenersRef = useRef<Set<(msg: TunnelCloseMsg) => void>>(new Set());
+
+  // Auto-open Unraid / default LAN WebUI tunnel whenever the user switches to the 'web' view
+  useEffect(() => {
+    if (status !== 'connected') {
+      setEmbeddedWeb(null);
+      setWebStarting(false);
+      return;
+    }
+    if (tab.activeView === 'web' && !embeddedWeb && !webStarting) {
+      void tunnelPanelRef.current?.openDefaultWeb();
+    }
+  }, [tab.activeView, status, embeddedWeb, webStarting]);
+
+  const handleOpenEmbeddedWeb = useCallback(
+    (sess: EmbeddedWebSession) => {
+      setEmbeddedWeb(sess);
+      setWebError(undefined);
+      onChangeView('web');
+    },
+    [onChangeView]
+  );
+
+  const handleWebStartingChange = useCallback((starting: boolean, err?: string) => {
+    setWebStarting(starting);
+    if (err !== undefined) setWebError(err);
+    else if (starting) setWebError(undefined);
+  }, []);
+
+  const handleTunnelStopped = useCallback((ruleId: string) => {
+    setEmbeddedWeb((prev) => (prev && prev.ruleId === ruleId ? null : prev));
+  }, []);
 
   const registerTermData = useCallback((fn: (id: string, b64: string) => void) => {
     termDataListenersRef.current.add(fn);
@@ -2182,6 +2221,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               {isHeadlessHost ? <Activity size={12} /> : <Monitor size={12} />}
               {isHeadlessHost ? '概览' : '桌面'}
             </button>
+            {(isUnraidHost || Boolean(embeddedWeb) || tab.activeView === 'web') && (
+              <button
+                className={`seg-btn ${tab.activeView === 'web' ? 'active' : ''}`}
+                title={isUnraidHost ? '直接在软件内打开 Unraid 管理网页（支持切换对方路由器）' : '内置查看已穿透的内网网页'}
+                onClick={() => onChangeView('web')}
+              >
+                <Globe size={12} />
+                网页
+              </button>
+            )}
             {isHeadlessHost && (
               <button
                 className={`seg-btn ${tab.activeView === 'traffic' ? 'active' : ''}`}
@@ -2857,8 +2906,29 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         registerFileChunkAck={registerFileChunkAck}
       />
 
+      {/* Embedded Isolated LAN WebUI View (Unraid WebUI / Friend's Router / Docker WebUI) */}
+      <EmbeddedWebView
+        active={tab.activeView === 'web'}
+        connected={status === 'connected'}
+        device={tab.device}
+        isUnraid={isUnraidHost}
+        webSession={embeddedWeb}
+        quickTargets={quickWebTargets}
+        starting={webStarting}
+        error={webError}
+        onSelectQuickTarget={(ruleId) => void tunnelPanelRef.current?.openRuleInWeb(ruleId)}
+        onRetryStart={() => void tunnelPanelRef.current?.openDefaultWeb()}
+        onOpenExternal={() => {
+          if (embeddedWeb) {
+            void window.wangcontrol?.openLocalUrl?.(embeddedWeb.localUrl);
+          }
+        }}
+        onGoTunnelSettings={() => onChangeView('tunnel')}
+      />
+
       {/* E2EE LAN TCP Port-Forwarding / WebUI Tunnel View */}
       <LanTunnelPanel
+        ref={tunnelPanelRef}
         session={sessionRef.current}
         connected={status === 'connected'}
         active={tab.activeView === 'tunnel'}
@@ -2867,6 +2937,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         registerTunnelData={registerTunnelData}
         registerTunnelClose={registerTunnelClose}
         requestLanNetworkInfo={requestLanNetworkInfo}
+        onOpenEmbedded={handleOpenEmbeddedWeb}
+        onWebStartingChange={handleWebStartingChange}
+        onQuickWebTargetsChange={setQuickWebTargets}
+        onTunnelStopped={handleTunnelStopped}
       />
 
       {status !== 'connected' && (() => {

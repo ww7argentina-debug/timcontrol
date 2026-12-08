@@ -16,7 +16,7 @@ import {
 import { isHomeLanDevice, isUnraidDevice } from './lib/regions';
 import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { compareVersions, normalizeVersion } from './lib/version';
-import { AppSettings, LanProbeStatus, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
+import { AppSettings, LanProbeStatus, ManualDevice, OpenTab, RelayEntry, RouteMode, TabViewKind } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
 import { FleetDashboard } from './components/FleetDashboard';
@@ -206,7 +206,7 @@ export const App: React.FC = () => {
     routeMode: RouteMode;
     preferredRelayUrl?: string;
     preferredRelayName?: string;
-    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel';
+    initialView?: TabViewKind;
     editOnly?: boolean;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceInfo | null>(null);
@@ -973,7 +973,7 @@ export const App: React.FC = () => {
     routeMode: RouteMode,
     secret: string,
     preferredRelay?: { url: string; name?: string },
-    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel'
+    initialView?: TabViewKind
   ) => {
     const relayUrlKey = preferredRelay?.url || '';
     const existing = tabs.find(
@@ -1010,7 +1010,7 @@ export const App: React.FC = () => {
     device: DeviceInfo,
     routeMode: RouteMode,
     preferredRelay?: { url: string; name?: string },
-    initialView?: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel'
+    initialView?: TabViewKind
   ) => {
     const relayUrlKey = preferredRelay?.url || '';
     if (routeMode === 'auto' && !relayUrlKey) {
@@ -1490,7 +1490,7 @@ export const App: React.FC = () => {
     showScanHint('已断开全部主机连接', 2500);
   };
 
-  const changeTabView = (tabId: string, view: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel') => {
+  const changeTabView = (tabId: string, view: TabViewKind) => {
     setTabs((prev) => prev.map((t) => (t.tabId === tabId ? { ...t, activeView: view } : t)));
   };
 

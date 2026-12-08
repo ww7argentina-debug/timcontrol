@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, session, shell } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
@@ -139,6 +139,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
   });
 
@@ -152,6 +153,23 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  // Harden embedded <webview> guests used for Unraid / Router LAN WebUI tunnels:
+  // enforce strict isolation (no preload, no Node.js) and bypass system proxy so 127.0.0.1
+  // loopback tunnels never get hijacked by Clash / Surge / Mihomo on macOS!
+  mainWindow.webContents.on('will-attach-webview', (_event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    if (params.partition && params.partition.startsWith('persist:webui-')) {
+      void session.fromPartition(params.partition).setProxy({ mode: 'direct' }).catch(() => {});
+    }
+    // Only allow loading our own local loopback E2EE tunnel addresses
+    if (params.src && !/^https?:\/\/127\.0\.0\.1:\d+(\/.*)?$/i.test(params.src)) {
+      params.src = 'about:blank';
+    }
   });
 
   mainWindow.webContents.on('did-start-navigation', (_ev, _url, isInPlace) => {
@@ -1373,6 +1391,30 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
     }
+  });
+});
+
+// Allow self-signed TLS certificates STRICTLY for local 127.0.0.1 E2EE tunnel ports
+// (so Unraid HTTPS / iKuai / OpenWrt / optical modem HTTPS pages load cleanly inside embedded webview).
+app.on('certificate-error', (event, _webContents, url, _error, _cert, callback) => {
+  if (/^https:\/\/127\.0\.0\.1:\d+(\/|$)/i.test(url)) {
+    event.preventDefault();
+    callback(true);
+    return;
+  }
+  callback(false);
+});
+
+app.on('web-contents-created', (_ev, contents) => {
+  if (contents.getType() !== 'webview') return;
+  void contents.session.setProxy({ mode: 'direct' }).catch(() => {});
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\/127\.0\.0\.1:\d+(\/|$)/i.test(url)) {
+      void contents.loadURL(url);
+    } else if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
   });
 });
 

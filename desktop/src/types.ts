@@ -45,6 +45,8 @@ export interface ManualDevice {
 
 export type RouteMode = 'auto' | 'lan' | 'p2p' | 'relay';
 
+export type TabViewKind = 'desktop' | 'web' | 'traffic' | 'terminal' | 'files' | 'tunnel';
+
 export interface OpenTab {
   tabId: string;
   device: DeviceInfo;
@@ -53,7 +55,7 @@ export interface OpenTab {
   preferredRelayUrl?: string;
   preferredRelayName?: string;
   directEndpoint?: string;
-  activeView: 'desktop' | 'traffic' | 'terminal' | 'files' | 'tunnel';
+  activeView: TabViewKind;
 }
 
 export type NetMedium = 'wifi' | 'ethernet' | 'unknown';
@@ -145,4 +147,15 @@ declare global {
       openLocalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
     };
   }
+}
+
+export interface ElectronWebviewElement extends HTMLElement {
+  src: string;
+  partition: string;
+  goBack: () => void;
+  goForward: () => void;
+  reload: () => void;
+  canGoBack: () => boolean;
+  canGoForward: () => boolean;
+  getURL: () => string;
 }

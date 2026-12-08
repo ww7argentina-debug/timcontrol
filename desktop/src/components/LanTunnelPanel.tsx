@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
   ExternalLink,
   Globe,
   HardDrive,
+  Layout,
   Network,
   Play,
   Plus,
@@ -16,6 +17,7 @@ import {
 import { WangControlSession } from '../lib/connection';
 import { DeviceInfo, LanNetworkInfo, TunnelCloseMsg, TunnelReadyMsg } from '../lib/protocol';
 import { isUnraidDevice } from '../lib/regions';
+import { EmbeddedWebSession, QuickWebTargetItem } from './EmbeddedWebView';
 
 export interface SavedTunnelRule {
   id: string;
@@ -33,6 +35,11 @@ interface ActiveTunnelState {
   lastError?: string;
 }
 
+export interface LanTunnelPanelHandle {
+  openDefaultWeb: () => Promise<void>;
+  openRuleInWeb: (ruleId: string) => Promise<void>;
+}
+
 interface LanTunnelPanelProps {
   session: WangControlSession | null;
   connected: boolean;
@@ -42,6 +49,10 @@ interface LanTunnelPanelProps {
   registerTunnelData: (fn: (id: number, data: Uint8Array) => void) => () => void;
   registerTunnelClose: (fn: (msg: TunnelCloseMsg) => void) => () => void;
   requestLanNetworkInfo: () => Promise<LanNetworkInfo | null>;
+  onOpenEmbedded?: (sess: EmbeddedWebSession) => void;
+  onWebStartingChange?: (starting: boolean, error?: string) => void;
+  onQuickWebTargetsChange?: (items: QuickWebTargetItem[]) => void;
+  onTunnelStopped?: (ruleId: string) => void;
 }
 
 const STORAGE_KEY = 'wangcontrol_lan_tunnels_v1';
@@ -76,7 +87,7 @@ function formatTunnelBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
+export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelProps>(({
   session,
   connected,
   active,
@@ -85,7 +96,11 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
   registerTunnelData,
   registerTunnelClose,
   requestLanNetworkInfo,
-}) => {
+  onOpenEmbedded,
+  onWebStartingChange,
+  onQuickWebTargetsChange,
+  onTunnelStopped,
+}, ref) => {
   const [lanInfo, setLanInfo] = useState<LanNetworkInfo | null>(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [savedRules, setSavedRules] = useState<SavedTunnelRule[]>(() => loadSavedRules(device.id));
@@ -102,6 +117,10 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
   sessionRef.current = session;
   const connectedRef = useRef<boolean>(connected);
   connectedRef.current = connected;
+  const lanInfoRef = useRef<LanNetworkInfo | null>(lanInfo);
+  lanInfoRef.current = lanInfo;
+  const activeTunnelsRef = useRef<Record<string, ActiveTunnelState>>(activeTunnels);
+  activeTunnelsRef.current = activeTunnels;
 
   // Map ruleKey -> ruleId and streamId -> ruleId so Electron IPC events route cleanly per workspace tab
   const ruleKeyToIdRef = useRef<Map<string, string>>(new Map());
@@ -115,23 +134,24 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
     }, 4500);
   }, []);
 
-  const refreshLanInfo = useCallback(async () => {
-    if (!connectedRef.current) return;
+  const refreshLanInfo = useCallback(async (): Promise<LanNetworkInfo | null> => {
+    if (!connectedRef.current) return lanInfoRef.current;
     setLoadingInfo(true);
     try {
       const info = await requestLanNetworkInfo();
       if (info) {
         setLanInfo(info);
-        if (!formHost && info.gateway_ip) {
-          setFormHost(info.gateway_ip);
-        }
+        lanInfoRef.current = info;
+        setFormHost((cur) => (cur ? cur : info.gateway_ip || ''));
+        return info;
       }
+      return lanInfoRef.current;
     } finally {
       setLoadingInfo(false);
     }
-  }, [requestLanNetworkInfo, formHost]);
+  }, [requestLanNetworkInfo]);
 
-  // Auto-discover remote gateway & Unraid WebUI ports when opened and connected
+  // Auto-discover remote gateway & Unraid WebUI ports when connected
   useEffect(() => {
     if (connected && (active || !lanInfo)) {
       void refreshLanInfo();
@@ -278,31 +298,56 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
   }, [stopAllTunnels]);
 
   const startTunnel = useCallback(
-    async (rule: SavedTunnelRule, openBrowser = false) => {
-      if (!connected) {
-        showToast('err', '当前未连接到远程主机，请先等待会话连通');
-        return;
+    async (
+      rule: SavedTunnelRule,
+      openMode: 'none' | 'embedded' | 'external' = 'none'
+    ): Promise<EmbeddedWebSession | null> => {
+      if (!connectedRef.current) {
+        const msg = '当前未连接到远程主机，请先等待会话连通';
+        showToast('err', msg);
+        if (openMode === 'embedded') onWebStartingChange?.(false, msg);
+        return null;
       }
       if (!window.wangcontrol?.tunnelListen) {
-        showToast('err', '当前客户端版本不支持本地端口穿透，请升级到最新版客户端');
-        return;
+        const msg = '当前客户端版本不支持本地端口穿透，请升级到最新版客户端';
+        showToast('err', msg);
+        if (openMode === 'embedded') onWebStartingChange?.(false, msg);
+        return null;
       }
 
-      const existing = activeTunnels[rule.id];
-      if (existing) {
-        if (openBrowser && rule.proto !== 'tcp') {
-          const url = `${rule.proto}://127.0.0.1:${existing.localPort}`;
-          await window.wangcontrol.openLocalUrl?.(url);
-        }
-        return;
-      }
-
-      const ruleKey = `${device.id}::${rule.id}`;
       const target = `${rule.host}:${rule.port}`;
-      const res = await window.wangcontrol.tunnelListen({ ruleId: ruleKey, target });
+      const existing = activeTunnelsRef.current[rule.id];
+      if (existing) {
+        const localUrl =
+          rule.proto === 'tcp'
+            ? `127.0.0.1:${existing.localPort}`
+            : `${rule.proto}://127.0.0.1:${existing.localPort}`;
+        const webSess: EmbeddedWebSession = { ruleId: rule.id, label: rule.label, target, localUrl };
+        if (openMode === 'embedded' && rule.proto !== 'tcp') {
+          onWebStartingChange?.(false);
+          onOpenEmbedded?.(webSess);
+        } else if (openMode === 'external' && rule.proto !== 'tcp') {
+          await window.wangcontrol.openLocalUrl?.(localUrl);
+        }
+        return webSess;
+      }
+
+      if (openMode === 'embedded') onWebStartingChange?.(true);
+      const ruleKey = `${device.id}::${rule.id}`;
+      // Deterministic preferred loopback port per (device, rule) so cookies, localStorage &
+      // UI preferences remain consistent across reconnects (falls back to ephemeral if busy).
+      let hash = 2166136261;
+      for (let i = 0; i < ruleKey.length; i++) {
+        hash ^= ruleKey.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      const preferredLocalPort = 38000 + ((hash >>> 0) % 10000);
+      const res = await window.wangcontrol.tunnelListen({ ruleId: ruleKey, target, preferredLocalPort });
       if (!res.ok || !res.localPort) {
-        showToast('err', `启动本地监听失败：${res.error || '端口不可用'}`);
-        return;
+        const errText = `启动本地监听失败：${res.error || '端口不可用'}`;
+        showToast('err', errText);
+        if (openMode === 'embedded') onWebStartingChange?.(false, errText);
+        return null;
       }
 
       ruleKeyToIdRef.current.set(ruleKey, rule.id);
@@ -317,29 +362,40 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
         },
       }));
 
-      if (openBrowser && rule.proto !== 'tcp') {
-        const url = `${rule.proto}://127.0.0.1:${res.localPort}`;
-        await window.wangcontrol.openLocalUrl?.(url);
-        showToast('ok', `已打通「${rule.label}」→ ${url}，正在系统浏览器中打开...`);
+      const localUrl =
+        rule.proto === 'tcp' ? `127.0.0.1:${res.localPort}` : `${rule.proto}://127.0.0.1:${res.localPort}`;
+      const webSess: EmbeddedWebSession = { ruleId: rule.id, label: rule.label, target, localUrl };
+
+      if (openMode === 'embedded' && rule.proto !== 'tcp') {
+        onWebStartingChange?.(false);
+        onOpenEmbedded?.(webSess);
+      } else if (openMode === 'external' && rule.proto !== 'tcp') {
+        await window.wangcontrol.openLocalUrl?.(localUrl);
+        showToast('ok', `已打通「${rule.label}」→ ${localUrl}，正在系统浏览器中打开...`);
       } else {
         showToast('ok', `已开启穿透「${rule.label}」→ 127.0.0.1:${res.localPort}`);
       }
+      return webSess;
     },
-    [connected, activeTunnels, device.id, showToast]
+    [device.id, onOpenEmbedded, onWebStartingChange, showToast]
   );
 
-  const stopTunnel = useCallback(async (ruleId: string) => {
-    const cur = activeTunnels[ruleId];
-    if (!cur) return;
-    activeRuleKeysRef.current.delete(cur.ruleKey);
-    ruleKeyToIdRef.current.delete(cur.ruleKey);
-    await window.wangcontrol?.tunnelStop?.(cur.ruleKey);
-    setActiveTunnels((prev) => {
-      const next = { ...prev };
-      delete next[ruleId];
-      return next;
-    });
-  }, [activeTunnels]);
+  const stopTunnel = useCallback(
+    async (ruleId: string) => {
+      const cur = activeTunnelsRef.current[ruleId];
+      if (!cur) return;
+      activeRuleKeysRef.current.delete(cur.ruleKey);
+      ruleKeyToIdRef.current.delete(cur.ruleKey);
+      await window.wangcontrol?.tunnelStop?.(cur.ruleKey);
+      setActiveTunnels((prev) => {
+        const next = { ...prev };
+        delete next[ruleId];
+        return next;
+      });
+      onTunnelStopped?.(ruleId);
+    },
+    [onTunnelStopped]
+  );
 
   const handleCopyLocal = useCallback(async (rule: SavedTunnelRule, localPort: number) => {
     const text = rule.proto === 'tcp' ? `127.0.0.1:${localPort}` : `${rule.proto}://127.0.0.1:${localPort}`;
@@ -356,47 +412,111 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
     }
   }, []);
 
-  const quickPresets = useMemo<SavedTunnelRule[]>(() => {
-    const list: SavedTunnelRule[] = [];
-    const isUnraid = Boolean(lanInfo?.unraid_version) || isUnraidDevice(device);
-    if (isUnraid) {
-      const httpPort = lanInfo?.unraid_http_port || 80;
-      const httpsPort = lanInfo?.unraid_https_port || 443;
-      const forceSSL = lanInfo?.unraid_use_ssl === 'yes' || lanInfo?.unraid_use_ssl === 'strict';
+  const buildPresets = useCallback(
+    (info: LanNetworkInfo | null): SavedTunnelRule[] => {
+      const list: SavedTunnelRule[] = [];
+      const isUnraid = Boolean(info?.unraid_version) || isUnraidDevice(device);
+      if (isUnraid) {
+        const httpPort = info?.unraid_http_port || 80;
+        const httpsPort = info?.unraid_https_port || 443;
+        const forceSSL = info?.unraid_use_ssl === 'yes' || info?.unraid_use_ssl === 'strict';
+        list.push({
+          id: 'preset-unraid-ui',
+          label: `Unraid 管理后台${info?.unraid_version ? ` (v${info.unraid_version})` : ''}`,
+          host: '127.0.0.1',
+          port: forceSSL ? httpsPort : httpPort,
+          proto: forceSSL ? 'https' : 'http',
+        });
+      }
+      const gw = info?.gateway_ip || '';
+      if (gw) {
+        list.push({
+          id: 'preset-gateway-http',
+          label: '对方路由器 / 爱快后台 (HTTP)',
+          host: gw,
+          port: 80,
+          proto: 'http',
+        });
+        list.push({
+          id: 'preset-gateway-https',
+          label: '对方路由器后台 (HTTPS)',
+          host: gw,
+          port: 443,
+          proto: 'https',
+        });
+      }
       list.push({
-        id: 'preset-unraid-ui',
-        label: `Unraid 管理后台${lanInfo?.unraid_version ? ` (v${lanInfo.unraid_version})` : ''}`,
-        host: '127.0.0.1',
-        port: forceSSL ? httpsPort : httpPort,
-        proto: forceSSL ? 'https' : 'http',
-      });
-    }
-    const gw = lanInfo?.gateway_ip || '';
-    if (gw) {
-      list.push({
-        id: 'preset-gateway-http',
-        label: '对方路由器 / 爱快后台 (HTTP)',
-        host: gw,
+        id: 'preset-ont',
+        label: '常见光猫后台 (192.168.100.1)',
+        host: '192.168.100.1',
         port: 80,
         proto: 'http',
       });
-      list.push({
-        id: 'preset-gateway-https',
-        label: '对方路由器后台 (HTTPS)',
-        host: gw,
-        port: 443,
-        proto: 'https',
-      });
+      return list;
+    },
+    [device]
+  );
+
+  const quickPresets = useMemo(() => buildPresets(lanInfo), [buildPresets, lanInfo]);
+  const allDisplayRules = useMemo(() => [...quickPresets, ...savedRules], [quickPresets, savedRules]);
+
+  // Publish quick-switcher targets for EmbeddedWebView's top pill bar
+  useEffect(() => {
+    if (!onQuickWebTargetsChange) return;
+    const items: QuickWebTargetItem[] = [];
+    for (const r of allDisplayRules) {
+      if (r.proto === 'tcp') continue;
+      if (r.id === 'preset-unraid-ui') {
+        items.push({
+          id: r.id,
+          shortLabel: 'Unraid 后台',
+          title: `${r.label} (${r.host}:${r.port})`,
+          running: Boolean(activeTunnels[r.id]),
+        });
+      } else if (r.id === 'preset-gateway-http') {
+        items.push({
+          id: r.id,
+          shortLabel: `主路由 ${r.host}`,
+          title: `${r.label} (${r.host}:${r.port})`,
+          running: Boolean(activeTunnels[r.id]),
+        });
+      } else if (!r.id.startsWith('preset-') || activeTunnels[r.id]) {
+        items.push({
+          id: r.id,
+          shortLabel: r.label,
+          title: `${r.label} (${r.host}:${r.port})`,
+          running: Boolean(activeTunnels[r.id]),
+        });
+      }
     }
-    list.push({
-      id: 'preset-ont',
-      label: '常见光猫后台 (192.168.100.1)',
-      host: '192.168.100.1',
-      port: 80,
-      proto: 'http',
-    });
-    return list;
-  }, [lanInfo, device]);
+    onQuickWebTargetsChange(items);
+  }, [allDisplayRules, activeTunnels, onQuickWebTargetsChange]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      openDefaultWeb: async () => {
+        onWebStartingChange?.(true);
+        const info = lanInfoRef.current || (await refreshLanInfo());
+        const presets = buildPresets(info);
+        const preferred =
+          presets.find((p) => p.id === 'preset-unraid-ui') ||
+          presets.find((p) => p.id === 'preset-gateway-http') ||
+          presets[0];
+        if (preferred) {
+          await startTunnel(preferred, 'embedded');
+        } else {
+          onWebStartingChange?.(false, '未找到默认内网网页目标，请在「穿透」页面添加');
+        }
+      },
+      openRuleInWeb: async (ruleId: string) => {
+        const rule = allDisplayRules.find((r) => r.id === ruleId);
+        if (!rule) return;
+        await startTunnel(rule, 'embedded');
+      },
+    }),
+    [allDisplayRules, buildPresets, onWebStartingChange, refreshLanInfo, startTunnel]
+  );
 
   const handleAddCustomRule = async () => {
     const host = formHost.trim();
@@ -420,7 +540,7 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
     setSavedRules(next);
     saveRulesForDevice(device.id, next);
     setFormLabel('');
-    await startTunnel(rule, formProto !== 'tcp');
+    await startTunnel(rule, formProto !== 'tcp' ? 'embedded' : 'none');
   };
 
   const handleDeleteRule = async (ruleId: string) => {
@@ -430,7 +550,6 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
     saveRulesForDevice(device.id, next);
   };
 
-  const allDisplayRules = useMemo(() => [...quickPresets, ...savedRules], [quickPresets, savedRules]);
   const activeCount = Object.keys(activeTunnels).length;
 
   return (
@@ -448,7 +567,7 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
               )}
             </div>
             <div className="lan-tunnel-sub">
-              直接复用当前端到端加密通道，把「{device.name}」所在局域网的 Unraid WebUI、爱快/OpenWrt 路由器、光猫或 Docker 服务映射到本地 <code>127.0.0.1</code>，无需公网 IP 或 Tailscale。
+              直接复用当前端到端加密通道，把「{device.name}」所在局域网的 Unraid WebUI、爱快/OpenWrt 路由器、光猫或 Docker 服务映射到本地 <code>127.0.0.1</code>，支持软件内嵌直看或外部浏览器打开。
             </div>
           </div>
           <button
@@ -537,7 +656,7 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
               style={{ height: 34, padding: '0 14px', flexShrink: 0 }}
             >
               <Plus size={13} />
-              <span>添加并开启</span>
+              <span>添加并打开</span>
             </button>
           </div>
         </div>
@@ -548,9 +667,9 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
             <thead>
               <tr>
                 <th>服务名称与远端目标</th>
-                <th style={{ width: 178 }}>本机映射地址</th>
-                <th style={{ width: 146 }}>状态 / 流量</th>
-                <th style={{ width: 224, textAlign: 'right' }}>操作</th>
+                <th style={{ width: 172 }}>本机映射地址</th>
+                <th style={{ width: 144 }}>状态 / 流量</th>
+                <th style={{ width: 258, textAlign: 'right' }}>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -618,19 +737,29 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
                         {st ? (
                           <>
                             {rule.proto !== 'tcp' && (
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => void window.wangcontrol?.openLocalUrl?.(localUrl)}
-                                title={`在默认浏览器打开 ${localUrl}`}
-                              >
-                                <ExternalLink size={12} />
-                                <span>打开</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => void startTunnel(rule, 'embedded')}
+                                  title="直接在 WANG Control 内置网页标签页中查看"
+                                >
+                                  <Layout size={12} />
+                                  <span>内置看</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-icon"
+                                  onClick={() => void window.wangcontrol?.openLocalUrl?.(localUrl)}
+                                  title={`在系统默认浏览器打开 ${localUrl}`}
+                                >
+                                  <ExternalLink size={12} />
+                                </button>
+                              </>
                             )}
                             <button
                               type="button"
-                              className="btn btn-sm"
+                              className="btn btn-sm btn-icon"
                               onClick={() => void handleCopyLocal(rule, st.localPort)}
                               title="复制本机访问地址"
                             >
@@ -647,15 +776,37 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
                               <span>停止</span>
                             </button>
                           </>
+                        ) : rule.proto !== 'tcp' ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={!connected}
+                              onClick={() => void startTunnel(rule, 'embedded')}
+                              title="自动打通隧道并在软件内置「网页」页签直接打开"
+                            >
+                              <Layout size={12} />
+                              <span>内置打开</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-icon"
+                              disabled={!connected}
+                              onClick={() => void startTunnel(rule, 'external')}
+                              title="打通隧道并用系统默认浏览器打开"
+                            >
+                              <ExternalLink size={12} />
+                            </button>
+                          </>
                         ) : (
                           <button
                             type="button"
                             className="btn btn-primary btn-sm"
                             disabled={!connected}
-                            onClick={() => void startTunnel(rule, rule.proto !== 'tcp')}
+                            onClick={() => void startTunnel(rule, 'none')}
                           >
                             <Play size={11} />
-                            <span>{rule.proto !== 'tcp' ? '一键打开' : '开启转发'}</span>
+                            <span>开启转发</span>
                           </button>
                         )}
                         {!isPreset && (
@@ -678,9 +829,9 @@ export const LanTunnelPanel: React.FC<LanTunnelPanelProps> = ({
         </div>
 
         <div className="lan-tunnel-footnote">
-          安全说明：所有转发端口仅绑定本机回环地址 <code>127.0.0.1</code>（局域网其他设备无法访问），流量全程经由 ECDH + AES-256-GCM 端到端加密；切到「终端」或「文件」页签时穿透继续保持运行，断开主机后自动清理。
+          安全说明：所有转发端口仅绑定本机回环地址 <code>127.0.0.1</code>（局域网其他设备无法访问），流量全程经由 ECDH + AES-256-GCM 端到端加密；切到「网页」「终端」或「文件」页签时穿透继续保持运行，断开主机后自动清理。
         </div>
       </div>
     </div>
   );
-};
+});

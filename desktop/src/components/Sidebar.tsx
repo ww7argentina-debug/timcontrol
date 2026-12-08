@@ -31,7 +31,7 @@ import { DeviceInfo } from '../lib/protocol';
 import { TransportKind } from '../lib/connection';
 import { isHomeLanDevice, isUnraidDevice } from '../lib/regions';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
-import { RelayEntry, RouteMode } from '../types';
+import { RelayEntry, RouteMode, TabViewKind } from '../types';
 import { SettingsTab } from './Modals';
 
 export interface ActiveDeviceRoute {
@@ -75,7 +75,12 @@ interface SidebarProps {
   onOpenSettings: (tab?: SettingsTab) => void;
   onOpenAddManual: () => void;
   onOpenAddUnraid?: () => void;
-  onConnect: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
+  onConnect: (
+    device: DeviceInfo,
+    mode: RouteMode,
+    preferredRelay?: { url: string; name?: string },
+    initialView?: TabViewKind
+  ) => void;
   onSwitchRoute?: (device: DeviceInfo, mode: RouteMode, preferredRelay?: { url: string; name?: string }) => void;
   onDisconnectDevice?: (deviceId: string) => void;
   onDisconnectAll?: () => void;
@@ -1201,6 +1206,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
 
                       <div className="device-row-right">
+                        {isUnraidDevice(dev) && (
+                          <button
+                            type="button"
+                            className="device-web-quick-btn"
+                            title={`直接打开「${dev.name}」的 Unraid 管理网页`}
+                            aria-label={`打开${dev.name}网页`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onConnect(dev, 'auto', undefined, 'web');
+                            }}
+                          >
+                            <Globe size={11} />
+                          </button>
+                        )}
                         {routePillLabel &&
                           (canSwitchRoute ? (
                             <button
@@ -1494,6 +1513,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                   <div className="card-menu-divider" />
                 </>
+              )}
+
+              {isUnraidDevice(dev) && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    onConnect(dev, 'auto', undefined, 'web');
+                  }}
+                >
+                  <Globe size={13} color="#fb923c" />
+                  <span>打开 Unraid 管理网页</span>
+                </button>
               )}
 
               {onRenameDevice && (
