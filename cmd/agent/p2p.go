@@ -47,33 +47,37 @@ func (a *Agent) acceptWebRTCOffer(offerSDP string) (string, error) {
 		if dc.Label() != "wangcontrol" && dc.Label() != "timcontrol" {
 			return
 		}
-		var transport *session.DataChannelTransport
-		dc.OnOpen(func() {
-			select {
-			case <-dcOpened:
-			default:
-				close(dcOpened)
-			}
-			log.Printf("[agent] WebRTC P2P DataChannel opened! Starting E2EE session directly peer-to-peer.")
-			transport = session.NewDataChannelTransport(
-				func(b []byte) error { return dc.Send(b) },
-				func() error {
-					_ = dc.Close()
-					return pc.Close()
-				},
-			)
-			h := session.NewHandler(transport, a.cfg, a.backend, "P2P")
-			go h.Run()
-		})
+		// Allocate transport BEFORE registering OnMessage so an AuthInit packet arriving in the
+		// same SCTP burst as DCEP DATA_CHANNEL_OPEN can NEVER be dropped while waiting for OnOpen!
+		transport := session.NewDataChannelTransport(
+			func(b []byte) error { return dc.Send(b) },
+			func() error {
+				_ = dc.Close()
+				return pc.Close()
+			},
+		)
+		var startOnce sync.Once
+		startSession := func() {
+			startOnce.Do(func() {
+				select {
+				case <-dcOpened:
+				default:
+					close(dcOpened)
+				}
+				log.Printf("[agent] WebRTC P2P DataChannel opened! Starting E2EE session directly peer-to-peer.")
+				h := session.NewHandler(transport, a.cfg, a.backend, "P2P")
+				go h.Run()
+			})
+		}
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-			if transport != nil {
-				transport.FeedChunk(msg.Data)
-			}
+			startSession()
+			transport.FeedChunk(msg.Data)
+		})
+		dc.OnOpen(func() {
+			startSession()
 		})
 		dc.OnClose(func() {
-			if transport != nil {
-				transport.NotifyClosed()
-			}
+			transport.NotifyClosed()
 			_ = pc.Close()
 		})
 	})

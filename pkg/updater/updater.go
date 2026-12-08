@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -180,8 +181,38 @@ func UpgradeExecutableAt(component, targetExe, currentVer, repo, token string, f
 }
 
 func downloadAsset(url, token, dstPath string) error {
-	client := &http.Client{Timeout: 5 * time.Minute}
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	// For public GitHub release binaries (no private token), try direct download first with a 25s
+	// budget (overseas VPSs finish 13MB in 1~3s). If mainland China broadband stalls or errors,
+	// seamlessly switch to China mirror gh-proxy.com (~3~6s) with strict size/binary validation,
+	// falling back to a full 4-minute direct attempt if the mirror is unavailable.
+	if token == "" && strings.HasPrefix(url, "https://github.com/") {
+		if err := downloadAssetOnce(url, "", dstPath, 25*time.Second); err == nil {
+			return nil
+		} else {
+			log.Printf("[updater] direct download slow/failed (%v), switching to China accelerator mirror...", err)
+		}
+		mirrorURL := "https://gh-proxy.com/" + url
+		if err := downloadAssetOnce(mirrorURL, "", dstPath, 2*time.Minute); err == nil {
+			return nil
+		} else {
+			log.Printf("[updater] accelerator mirror failed (%v), retrying direct download...", err)
+		}
+		return downloadAssetOnce(url, "", dstPath, 4*time.Minute)
+	}
+	return downloadAssetOnce(url, token, dstPath, 5*time.Minute)
+}
+
+func downloadAssetOnce(url, token, dstPath string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ResponseHeaderTimeout: 18 * time.Second,
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -201,16 +232,31 @@ func downloadAsset(url, token, dstPath string) error {
 		return fmt.Errorf("下载失败 HTTP %d", resp.StatusCode)
 	}
 
+	_ = os.Remove(dstPath)
 	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(f, resp.Body)
+	written, copyErr := io.Copy(f, resp.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
+		_ = os.Remove(dstPath)
 		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		_ = os.Remove(dstPath)
+		return closeErr
+	}
+	// Integrity guard: ensure full Content-Length received and binary is not a tiny HTML error page.
+	if resp.ContentLength > 0 && written != resp.ContentLength {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("下载不完整 (%d/%d bytes)", written, resp.ContentLength)
+	}
+	if written < 1024*1024 {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("下载产物异常偏小 (%d bytes)", written)
+	}
+	return nil
 }
 
 func replaceBinary(exePath, tmpPath string) error {

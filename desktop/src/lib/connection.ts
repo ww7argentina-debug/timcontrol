@@ -715,27 +715,77 @@ export class WangControlSession {
     this.cb.onStatus?.('connecting', initMsg);
 
     try {
-      const { transport, kind, relayName, relayUrl } = await this.dialBestTransport();
+      let dialed = await this.dialBestTransport();
       if (this.closedByUser) {
-        transport.close();
+        dialed.transport.close();
         return;
       }
-      this.transportObj = transport;
-      this.transportKind = kind;
-      const connLabel = kind === 'Relay' && relayName ? `${this.kindLabel(kind)} (${relayName})` : this.kindLabel(kind);
-      this.cb.onStatus?.('authenticating', `${connLabel}已连通，正在进行端到端加密握手...`, kind, relayName, relayUrl);
+      this.transportObj = dialed.transport;
+      this.transportKind = dialed.kind;
+      let connLabel =
+        dialed.kind === 'Relay' && dialed.relayName
+          ? `${this.kindLabel(dialed.kind)} (${dialed.relayName})`
+          : this.kindLabel(dialed.kind);
+      this.cb.onStatus?.(
+        'authenticating',
+        `${connLabel}已连通，正在进行端到端加密握手...`,
+        dialed.kind,
+        dialed.relayName,
+        dialed.relayUrl
+      );
 
-      const { cipher, earlyPackets } = await this.performHandshake(transport);
+      let handshakeRes: { cipher: E2EECipher; earlyPackets: Uint8Array[] };
+      try {
+        handshakeRes = await this.performHandshake(dialed.transport, dialed.kind);
+      } catch (hsErr) {
+        const hsMsg = hsErr instanceof Error ? hsErr.message : String(hsErr);
+        const isAuthFail =
+          hsMsg.includes('invalid access secret') || hsMsg.includes('认证失败') || hsMsg.includes('访问密钥');
+        // If P2P / Direct / IPv6 opened a transport but E2EE handshake stalled or dropped
+        // (e.g. legacy agent P2P OnOpen race or asymmetric UDP drop), immediately fall back
+        // to VPS Relay inside this same connect() call instead of retrying the broken P2P path!
+        if (
+          !isAuthFail &&
+          !this.closedByUser &&
+          this.params.routeMode === 'auto' &&
+          dialed.kind !== 'Relay' &&
+          buildCandidateRelays(this.params).length > 0
+        ) {
+          console.warn(`[wangcontrol] ${dialed.kind} handshake failed (${hsMsg}), falling back to Relay...`);
+          dialed.transport.close();
+          dialed = await this.dialRelayTransport(buildCandidateRelays(this.params));
+          if (this.closedByUser) {
+            dialed.transport.close();
+            return;
+          }
+          this.transportObj = dialed.transport;
+          this.transportKind = dialed.kind;
+          connLabel =
+            dialed.relayName ? `${this.kindLabel(dialed.kind)} (${dialed.relayName})` : this.kindLabel(dialed.kind);
+          this.cb.onStatus?.(
+            'authenticating',
+            `${connLabel}已连通，正在进行端到端加密握手...`,
+            dialed.kind,
+            dialed.relayName,
+            dialed.relayUrl
+          );
+          handshakeRes = await this.performHandshake(dialed.transport, dialed.kind);
+        } else {
+          dialed.transport.close();
+          throw hsErr;
+        }
+      }
+
       if (this.closedByUser) {
-        transport.close();
+        dialed.transport.close();
         return;
       }
-      this.cipher = cipher;
+      this.cipher = handshakeRes.cipher;
       this.reconnectAttempts = 0;
       this.lastActivityAt = Date.now();
       this.missedPings = 0;
-      this.attachRuntimeHandlers(transport, earlyPackets);
-      this.cb.onStatus?.('connected', `${connLabel} (E2EE)`, kind, relayName, relayUrl);
+      this.attachRuntimeHandlers(dialed.transport, handshakeRes.earlyPackets);
+      this.cb.onStatus?.('connected', `${connLabel} (E2EE)`, dialed.kind, dialed.relayName, dialed.relayUrl);
       this.startPingLoop();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -929,6 +979,16 @@ export class WangControlSession {
     }
 
     // Stage 4: Guaranteed Overseas VPS Encrypted Relay Fallback with Multi-Relay Failover
+    return this.dialRelayTransport(candidateRelays);
+  }
+
+  private async dialRelayTransport(candidateRelays: RelayEndpointRef[]): Promise<{
+    transport: ClientTransport;
+    kind: TransportKind;
+    relayName?: string;
+    relayUrl?: string;
+  }> {
+    const { device } = this.params;
     const relayErrors: string[] = [];
     for (let i = 0; i < candidateRelays.length; i++) {
       const ep = candidateRelays[i];
@@ -976,18 +1036,22 @@ export class WangControlSession {
     throw new Error(`全部 ${candidateRelays.length} 台中转 VPS 均连接失败（${relayErrors.join('；')}）`);
   }
 
-  private performHandshake(transport: ClientTransport): Promise<{ cipher: E2EECipher; earlyPackets: Uint8Array[] }> {
+  private performHandshake(
+    transport: ClientTransport,
+    kind: TransportKind = 'Relay'
+  ): Promise<{ cipher: E2EECipher; earlyPackets: Uint8Array[] }> {
     return new Promise((resolve, reject) => {
       let done = false;
       let respReceived = false;
       const earlyPackets: Uint8Array[] = [];
+      const timeoutMs = kind === 'P2P' ? 6000 : 12000;
 
       const timer = window.setTimeout(() => {
         if (!done) {
           done = true;
           reject(new Error('E2EE 握手超时'));
         }
-      }, 12000);
+      }, timeoutMs);
 
       (async () => {
         try {
@@ -1024,6 +1088,11 @@ export class WangControlSession {
               reject(new Error('被控端在握手阶段断开了连接'));
             }
           });
+          // Brief 60ms grace on WebRTC P2P so legacy agents (< v1.0.13) finish dc.OnOpen before AuthInit arrives!
+          if (kind === 'P2P') {
+            await new Promise((r) => window.setTimeout(r, 60));
+            if (done || !transport.isOpen()) return;
+          }
           transport.sendText(JSON.stringify(initMsg));
         } catch (e) {
           if (!done) {
