@@ -124,3 +124,12 @@ func streamPlatformAudio(ctx context.Context, opts StreamOptions, onFrame FrameC
 	}
 	return ctx.Err()
 }
+
+func testDarwinAACEncode(pcm []byte) (emitted int, totalBytes int) {
+	if len(pcm) == 0 {
+		return 0, 0
+	}
+	var outBytes C.int
+	n := int(C.wc_darwin_test_aac_encode((*C.uint8_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)), &outBytes))
+	return n, int(outBytes)
+}
