@@ -170,6 +170,7 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 				}
 			}
 			c.prevNet[r.Name] = netPrev{rx: r.RxBytes, tx: r.TxBytes, at: now}
+			medium, linkMbps := detectLinuxNICMedium(r.Name)
 			netIfaces = append(netIfaces, protocol.SysNetInterface{
 				Name:        r.Name,
 				RxBytes:     r.RxBytes,
@@ -177,6 +178,8 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 				RxBytesRate: rxRate,
 				TxBytesRate: txRate,
 				IPs:         ifIPs[r.Name],
+				Medium:      medium,
+				LinkMbps:    linkMbps,
 			})
 		}
 		sort.Slice(netIfaces, func(i, j int) bool {
@@ -237,6 +240,38 @@ func readProcStatCPU() (cpuSample, bool) {
 		return cpuSample{}, false
 	}
 	return parseProcStatCPU(string(b))
+}
+
+func detectLinuxNICMedium(name string) (string, int) {
+	base := filepath.Join("/sys/class/net", name)
+	medium := ""
+	if _, err := os.Stat(filepath.Join(base, "wireless")); err == nil {
+		medium = "wifi"
+	} else if _, err := os.Stat(filepath.Join(base, "phy80211")); err == nil {
+		medium = "wifi"
+	} else if strings.HasPrefix(name, "wlan") || strings.HasPrefix(name, "wlp") {
+		medium = "wifi"
+	} else if !strings.HasPrefix(name, "wg") &&
+		!strings.HasPrefix(name, "tailscale") &&
+		!strings.HasPrefix(name, "tun") &&
+		!strings.HasPrefix(name, "docker") &&
+		!strings.HasPrefix(name, "br-") &&
+		!strings.HasPrefix(name, "virbr") &&
+		!strings.HasPrefix(name, "veth") {
+		if tb, err := os.ReadFile(filepath.Join(base, "type")); err == nil && strings.TrimSpace(string(tb)) == "1" {
+			medium = "ethernet"
+		} else if strings.HasPrefix(name, "eth") || strings.HasPrefix(name, "ens") || strings.HasPrefix(name, "enp") || strings.HasPrefix(name, "eno") {
+			medium = "ethernet"
+		}
+	}
+
+	var linkMbps int
+	if sb, err := os.ReadFile(filepath.Join(base, "speed")); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(string(sb))); err == nil && v > 0 && v < 1_000_000 {
+			linkMbps = v
+		}
+	}
+	return medium, linkMbps
 }
 
 func nicPriority(name string) int {

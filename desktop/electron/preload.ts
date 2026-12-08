@@ -5,6 +5,10 @@ contextBridge.exposeInMainWorld('wangcontrol', {
   getVersion: (): Promise<string> => ipcRenderer.invoke('wangcontrol:version'),
   discoverLAN: (knownTargets?: Array<{ ip: string; port?: number }>): Promise<unknown> =>
     ipcRenderer.invoke('wangcontrol:discover-lan', knownTargets),
+  probeLanHost: (ip: string, port = 17890, timeoutMs = 1800): Promise<unknown> =>
+    ipcRenderer.invoke('wangcontrol:probe-lan-host', ip, port, timeoutMs),
+  getLanMedium: (targetIp?: string): Promise<unknown> =>
+    ipcRenderer.invoke('wangcontrol:get-lan-medium', targetIp),
   openRDP: (host: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('wangcontrol:open-rdp', host),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('wangcontrol:clipboard-read'),
   writeClipboard: (text: string): Promise<void> => ipcRenderer.invoke('wangcontrol:clipboard-write', text),

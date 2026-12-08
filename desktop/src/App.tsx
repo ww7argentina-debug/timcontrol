@@ -16,7 +16,7 @@ import {
 import { isHomeLanDevice } from './lib/regions';
 import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
 import { normalizeVersion } from './lib/version';
-import { AppSettings, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
+import { AppSettings, LanProbeStatus, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
 import { FleetDashboard } from './components/FleetDashboard';
@@ -175,6 +175,7 @@ export const App: React.FC = () => {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [showFleetDashboard, setShowFleetDashboard] = useState(false);
   const [lanTelemetryById, setLanTelemetryById] = useState<Record<string, DeviceTelemetry>>({});
+  const [lanProbesById, setLanProbesById] = useState<Record<string, LanProbeStatus>>({});
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
   const [showAddManual, setShowAddManual] = useState(false);
   const [pendingConnect, setPendingConnect] = useState<{
@@ -670,7 +671,7 @@ export const App: React.FC = () => {
     });
   }, [relayDevices, lanDevices, manualDevices, lanTelemetryById]);
 
-  // Keep live LAN /health telemetry polling every 3.5s ONLY while Fleet Dashboard is visible
+  // Keep live LAN TCP RTT + /health telemetry polling every 3.5s ONLY while Fleet Dashboard is visible
   const lanPollDevicesRef = useRef<DeviceInfo[]>([]);
   lanPollDevicesRef.current = allDevices;
   useEffect(() => {
@@ -681,29 +682,104 @@ export const App: React.FC = () => {
         (d) => d.lan_ips && d.lan_ips.length > 0 && d.lan_port !== 0 && !d.is_relay_host
       );
       if (targets.length === 0) return;
-      const updates: Record<string, DeviceTelemetry> = {};
+      const telemetryUpdates: Record<string, DeviceTelemetry> = {};
+      const probeSamples: Record<
+        string,
+        {
+          reachable: boolean;
+          rttMs: number | null;
+          exactMs: number | null;
+          localMedium: 'wifi' | 'ethernet' | 'unknown';
+          localIface?: string;
+          localPortName?: string;
+        }
+      > = {};
+
       await Promise.all(
         targets.map(async (dev) => {
           const ip = dev.lan_ips[0];
           const port = dev.lan_port || 17890;
+          if (window.wangcontrol?.probeLanHost) {
+            try {
+              const res = await window.wangcontrol.probeLanHost(ip, port, 1800);
+              probeSamples[dev.id] = {
+                reachable: Boolean(res?.reachable),
+                rttMs: res?.reachable && typeof res.rttMs === 'number' ? res.rttMs : null,
+                exactMs: res?.reachable && typeof res.exactMs === 'number' ? res.exactMs : null,
+                localMedium: res?.localMedium || 'unknown',
+                localIface: res?.localIface || undefined,
+                localPortName: res?.localPortName || undefined,
+              };
+              if (res?.telemetry) {
+                telemetryUpdates[dev.id] = res.telemetry;
+              }
+              return;
+            } catch {
+              // fall through to unreachable
+              probeSamples[dev.id] = {
+                reachable: false,
+                rttMs: null,
+                exactMs: null,
+                localMedium: 'unknown',
+              };
+              return;
+            }
+          }
+
+          // Browser fallback when running outside Electron
           const ctrl = new AbortController();
           const timer = window.setTimeout(() => ctrl.abort(), 2000);
+          const t0 = performance.now();
           try {
             const resp = await fetch(`http://${ip}:${port}/health`, { signal: ctrl.signal });
-            if (!resp.ok) return;
+            if (!resp.ok) {
+              probeSamples[dev.id] = { reachable: false, rttMs: null, exactMs: null, localMedium: 'unknown' };
+              return;
+            }
+            const elapsed = performance.now() - t0;
             const info = (await resp.json()) as DeviceInfo;
+            probeSamples[dev.id] = {
+              reachable: true,
+              rttMs: Math.max(1, Math.round(elapsed)),
+              exactMs: Math.round(elapsed * 10) / 10,
+              localMedium: 'unknown',
+            };
             if (info?.telemetry) {
-              updates[dev.id] = info.telemetry;
+              telemetryUpdates[dev.id] = info.telemetry;
             }
           } catch {
-            // unreachable on current network; relay heartbeat still serves remote telemetry
+            probeSamples[dev.id] = { reachable: false, rttMs: null, exactMs: null, localMedium: 'unknown' };
           } finally {
             window.clearTimeout(timer);
           }
         })
       );
-      if (!cancelled && Object.keys(updates).length > 0) {
-        setLanTelemetryById((prev) => ({ ...prev, ...updates }));
+
+      if (cancelled) return;
+      if (Object.keys(telemetryUpdates).length > 0) {
+        setLanTelemetryById((prev) => ({ ...prev, ...telemetryUpdates }));
+      }
+      if (Object.keys(probeSamples).length > 0) {
+        const now = Date.now();
+        setLanProbesById((prev) => {
+          const next: Record<string, LanProbeStatus> = { ...prev };
+          for (const [id, sample] of Object.entries(probeSamples)) {
+            const oldHist = prev[id]?.history || [];
+            const val = sample.reachable && sample.rttMs !== null ? sample.rttMs : -1;
+            const hist = [...oldHist, val].slice(-20);
+            next[id] = {
+              reachable: sample.reachable,
+              rttMs: sample.rttMs,
+              exactMs: sample.exactMs,
+              history: hist,
+              localMedium: sample.localMedium,
+              localIface: sample.localIface,
+              localPortName: sample.localPortName,
+              updatedAt: now,
+            };
+          }
+          return next;
+        });
       }
     };
     void pollLanHealthOnce();
@@ -1413,6 +1489,7 @@ export const App: React.FC = () => {
           <FleetDashboard
             visible={showFleetDashboard}
             devices={allDevices}
+            lanProbesById={lanProbesById}
             sidebarHidden={sidebarHidden}
             isMac={isMac}
             isWindowFullscreen={windowFullscreen}

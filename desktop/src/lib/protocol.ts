@@ -73,6 +73,8 @@ export interface DeviceTelemetry {
   disk_pct: number;
   net_tx_rate: number;
   net_rx_rate: number;
+  net_medium?: 'ethernet' | 'wifi' | '';
+  net_link_mbps?: number;
   boot_tx_bytes?: number;
   boot_rx_bytes?: number;
   cycle_tx_bytes?: number;

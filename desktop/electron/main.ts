@@ -2,6 +2,8 @@ import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, shell } from
 import { execFile, spawn } from 'node:child_process';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -412,6 +414,311 @@ async function discoverLANDevices(
   };
 }
 
+interface LocalLanMediumInfo {
+  medium: 'wifi' | 'ethernet' | 'unknown';
+  iface: string;
+  portName: string;
+}
+
+interface LanHostProbeResult {
+  reachable: boolean;
+  rttMs: number | null;
+  exactMs: number | null;
+  localMedium: 'wifi' | 'ethernet' | 'unknown';
+  localIface: string;
+  localPortName: string;
+  telemetry?: unknown;
+}
+
+let macHardwarePortsCache: { map: Map<string, string>; expiresAt: number } | null = null;
+
+async function getMacHardwarePortMap(): Promise<Map<string, string>> {
+  const now = Date.now();
+  if (macHardwarePortsCache && now < macHardwarePortsCache.expiresAt) {
+    return macHardwarePortsCache.map;
+  }
+  const map = new Map<string, string>();
+  try {
+    const { stdout } = await execFileAsync('networksetup', ['-listallhardwareports'], { timeout: 2500 });
+    let currentPort = '';
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      const pm = line.match(/^Hardware Port:\s*(.+)$/i);
+      if (pm) {
+        currentPort = pm[1].trim();
+        continue;
+      }
+      const dm = line.match(/^Device:\s*(\S+)$/i);
+      if (dm && currentPort) {
+        map.set(dm[1].trim(), currentPort);
+        currentPort = '';
+      }
+    }
+  } catch {
+    // ignore
+  }
+  macHardwarePortsCache = { map, expiresAt: now + 15000 };
+  return map;
+}
+
+function ipv4ToUint32(ip: string): number | null {
+  const parts = ip.trim().split('.');
+  if (parts.length !== 4) return null;
+  let acc = 0;
+  for (const p of parts) {
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    acc = ((acc << 8) | n) >>> 0;
+  }
+  return acc;
+}
+
+// Ask the OS kernel routing table (via zero-packet UDP connect) which local IPv4 source address
+// reaches targetIp. Works identically on macOS, Windows, and Linux even when both Wi-Fi & Ethernet are active.
+function resolveLocalSourceIPv4(targetIp: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const clean = (targetIp || '').trim();
+    if (!clean || ipv4ToUint32(clean) === null) {
+      resolve(null);
+      return;
+    }
+    let done = false;
+    const finish = (ip: string | null) => {
+      if (done) return;
+      done = true;
+      resolve(ip);
+    };
+    try {
+      const sock = dgram.createSocket('udp4');
+      sock.once('error', () => {
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
+        finish(null);
+      });
+      sock.connect(17890, clean, () => {
+        let localIp: string | null = null;
+        try {
+          const addr = sock.address();
+          if (addr && typeof addr.address === 'string' && addr.address !== '0.0.0.0') {
+            localIp = addr.address;
+          }
+        } catch {
+          // ignore
+        }
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
+        finish(localIp);
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function classifyAdapterName(name: string): 'wifi' | 'ethernet' | 'unknown' {
+  const low = (name || '').toLowerCase();
+  if (!low) return 'unknown';
+  if (/wi-?fi|airport|wlan|wireless|无线|802\.11/.test(low)) return 'wifi';
+  if (/ethernet|以太网|本地连接|\blan\b|thunderbolt|usb.*(?:10\/|100|1000|2\.5|5g|net|lan|eth)|ax88|realtek|asix|r815|gbe|bridge/.test(low)) {
+    return 'ethernet';
+  }
+  return 'unknown';
+}
+
+async function detectLocalLanMedium(targetIp?: string): Promise<LocalLanMediumInfo> {
+  const ifaces = os.networkInterfaces();
+  let chosenIface = '';
+
+  // 1. Kernel route lookup (most accurate when dual-homed Wi-Fi + Ethernet are both connected)
+  if (targetIp) {
+    const localIp = await resolveLocalSourceIPv4(targetIp);
+    if (localIp) {
+      for (const [name, addrs] of Object.entries(ifaces)) {
+        if (!addrs || isVirtualInterfaceName(name)) continue;
+        if (addrs.some((a) => !a.internal && a.family === 'IPv4' && a.address === localIp)) {
+          chosenIface = name;
+          break;
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: exact CIDR subnet match against targetIp
+  if (!chosenIface && targetIp) {
+    const targetInt = ipv4ToUint32(targetIp);
+    if (targetInt !== null) {
+      let bestMask = -1;
+      for (const [name, addrs] of Object.entries(ifaces)) {
+        if (!addrs || isVirtualInterfaceName(name)) continue;
+        for (const a of addrs) {
+          if (a.internal || a.family !== 'IPv4') continue;
+          const ipInt = ipv4ToUint32(a.address);
+          const maskInt = ipv4ToUint32(a.netmask);
+          if (ipInt !== null && maskInt !== null && (ipInt & maskInt) === (targetInt & maskInt)) {
+            if (maskInt > bestMask) {
+              bestMask = maskInt;
+              chosenIface = name;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Fallback: highest-priority active private IPv4 interface
+  if (!chosenIface) {
+    const sorted = Object.entries(ifaces).sort(([a], [b]) => interfacePriority(a) - interfacePriority(b));
+    for (const [name, addrs] of sorted) {
+      if (!addrs || isVirtualInterfaceName(name)) continue;
+      if (addrs.some((a) => !a.internal && a.family === 'IPv4' && isPrivateIPv4(a.address))) {
+        chosenIface = name;
+        break;
+      }
+    }
+  }
+
+  if (!chosenIface) {
+    return { medium: 'unknown', iface: '', portName: '' };
+  }
+
+  if (process.platform === 'darwin') {
+    const portMap = await getMacHardwarePortMap();
+    const portName = portMap.get(chosenIface) || '';
+    const medium = classifyAdapterName(portName);
+    return { medium, iface: chosenIface, portName: portName || chosenIface };
+  }
+
+  if (process.platform === 'win32') {
+    const medium = classifyAdapterName(chosenIface);
+    return { medium, iface: chosenIface, portName: chosenIface };
+  }
+
+  // Linux
+  const sysBase = path.join('/sys/class/net', chosenIface);
+  let medium: 'wifi' | 'ethernet' | 'unknown' = 'unknown';
+  if (fs.existsSync(path.join(sysBase, 'wireless')) || fs.existsSync(path.join(sysBase, 'phy80211'))) {
+    medium = 'wifi';
+  } else if (/^(wlan|wlp)/i.test(chosenIface)) {
+    medium = 'wifi';
+  } else if (/^(eth|enp|ens|eno|em)/i.test(chosenIface)) {
+    medium = 'ethernet';
+  }
+  return { medium, iface: chosenIface, portName: chosenIface };
+}
+
+function measureTcp4Rtt(ip: string, port: number, timeoutMs: number): Promise<number | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ms: number | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(ms);
+    };
+    const startNs = process.hrtime.bigint();
+    const sock = net.createConnection({ host: ip, port, family: 4 });
+    const timer = setTimeout(() => {
+      sock.destroy();
+      finish(null);
+    }, timeoutMs);
+    sock.once('connect', () => {
+      clearTimeout(timer);
+      const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+      sock.destroy();
+      finish(elapsedMs);
+    });
+    sock.once('error', () => {
+      clearTimeout(timer);
+      sock.destroy();
+      finish(null);
+    });
+  });
+}
+
+function fetchLanHealthDirect(ip: string, port: number, timeoutMs: number): Promise<unknown | undefined> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: unknown | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const req = http.request(
+      {
+        host: ip,
+        port,
+        path: '/health',
+        method: 'GET',
+        family: 4,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          finish(undefined);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let totalLen = 0;
+        res.on('data', (c: Buffer) => {
+          totalLen += c.length;
+          if (totalLen <= 512 * 1024) chunks.push(c);
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { telemetry?: unknown };
+            finish(parsed?.telemetry);
+          } catch {
+            finish(undefined);
+          }
+        });
+        res.on('error', () => finish(undefined));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      finish(undefined);
+    });
+    req.on('error', () => finish(undefined));
+    req.end();
+  });
+}
+
+async function probeLanHost(ip: string, port = 17890, timeoutMs = 1800): Promise<LanHostProbeResult> {
+  const cleanIp = (ip || '').trim();
+  const safePort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 17890;
+  const safeTimeout = Math.max(400, Math.min(5000, Number(timeoutMs) || 1800));
+  const [mediumInfo, rawMs] = await Promise.all([
+    detectLocalLanMedium(cleanIp),
+    cleanIp ? measureTcp4Rtt(cleanIp, safePort, safeTimeout) : Promise.resolve(null),
+  ]);
+  if (rawMs === null) {
+    return {
+      reachable: false,
+      rttMs: null,
+      exactMs: null,
+      localMedium: mediumInfo.medium,
+      localIface: mediumInfo.iface,
+      localPortName: mediumInfo.portName,
+    };
+  }
+  const telemetry = await fetchLanHealthDirect(cleanIp, safePort, safeTimeout);
+  return {
+    reachable: true,
+    rttMs: Math.max(1, Math.round(rawMs)),
+    exactMs: Math.round(rawMs * 10) / 10,
+    localMedium: mediumInfo.medium,
+    localIface: mediumInfo.iface,
+    localPortName: mediumInfo.portName,
+    telemetry,
+  };
+}
+
 app.whenReady().then(() => {
   if (process.platform === 'darwin') {
     const template: Electron.MenuItemConstructorOptions[] = [
@@ -460,6 +767,15 @@ app.whenReady().then(() => {
 
   ipcMain.handle('wangcontrol:discover-lan', async (_ev, knownTargets?: KnownLanTarget[]) =>
     discoverLANDevices(Array.isArray(knownTargets) ? knownTargets : [])
+  );
+
+  ipcMain.handle(
+    'wangcontrol:probe-lan-host',
+    async (_ev, ip: string, port = 17890, timeoutMs = 1800) => probeLanHost(ip, port, timeoutMs)
+  );
+
+  ipcMain.handle('wangcontrol:get-lan-medium', async (_ev, targetIp?: string) =>
+    detectLocalLanMedium(targetIp)
   );
 
   // Direct Node.js WebSocket bridge in Main Process:

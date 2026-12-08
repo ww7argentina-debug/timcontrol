@@ -87,6 +87,8 @@ type DeviceTelemetry struct {
 	DiskPct        float64     `json:"disk_pct"`
 	NetTxRate      float64     `json:"net_tx_rate"`
 	NetRxRate      float64     `json:"net_rx_rate"`
+	NetMedium      string      `json:"net_medium,omitempty"`    // "ethernet" | "wifi"
+	NetLinkMbps    int         `json:"net_link_mbps,omitempty"` // link speed in Mbps if known (e.g. 1000, 2500)
 	BootTxBytes    uint64      `json:"boot_tx_bytes,omitempty"`
 	BootRxBytes    uint64      `json:"boot_rx_bytes,omitempty"`
 	CycleTxBytes   uint64      `json:"cycle_tx_bytes,omitempty"`
@@ -294,6 +296,8 @@ type SysNetInterface struct {
 	RxBytesRate float64  `json:"rx_bytes_rate"`
 	TxBytesRate float64  `json:"tx_bytes_rate"`
 	IPs         []string `json:"ips,omitempty"`
+	Medium      string   `json:"medium,omitempty"`    // "ethernet" | "wifi"
+	LinkMbps    int      `json:"link_mbps,omitempty"` // link speed in Mbps if known
 }
 
 type SysDiskMount struct {

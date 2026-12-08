@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardCopy,
+  EthernetPort,
   FolderOpen,
   Globe,
   KeyRound,
@@ -56,7 +57,7 @@ import {
   SysTrafficReport,
   TrafficConfigUpdate,
 } from '../lib/protocol';
-import { AppSettings, OpenTab } from '../types';
+import { AppSettings, LocalLanMediumInfo, OpenTab } from '../types';
 import { RemoteTerminal } from './RemoteTerminal';
 import { FileManager } from './FileManager';
 import { ServerMonitor } from './ServerMonitor';
@@ -225,6 +226,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [domFullscreen, setDomFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
   const [probingPing, setProbingPing] = useState(false);
+  const [localLanInfo, setLocalLanInfo] = useState<LocalLanMediumInfo | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const confirmDisconnectTimerRef = useRef<number | null>(null);
   const [upgradingAgent, setUpgradingAgent] = useState(false);
@@ -1413,11 +1415,38 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (transport !== 'LAN' || !window.wangcontrol?.getLanMedium) {
+      setLocalLanInfo(null);
+      return;
+    }
+    let cancelled = false;
+    void window.wangcontrol
+      .getLanMedium(tab.device.lan_ips?.[0])
+      .then((info) => {
+        if (!cancelled && info) setLocalLanInfo(info);
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [transport, status, tab.device.lan_ips]);
+
   const handlePingNow = async () => {
     const sess = sessionRef.current;
     if (!sess || status !== 'connected' || probingPing) return;
     setProbingPing(true);
     refocusDesktop();
+    if (transport === 'LAN' && window.wangcontrol?.getLanMedium) {
+      void window.wangcontrol
+        .getLanMedium(tab.device.lan_ips?.[0])
+        .then((info) => {
+          if (info) setLocalLanInfo(info);
+        })
+        .catch(() => {});
+    }
     try {
       const res = await sess.measureLatencyBurst(3);
       if (!res) {
@@ -1974,18 +2003,48 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
           {transport && (() => {
             const showFpsInPill = !isHeadlessHost && tab.activeView === 'desktop';
+            const localMediumLabel =
+              localLanInfo?.medium === 'ethernet'
+                ? '有线'
+                : localLanInfo?.medium === 'wifi'
+                ? 'Wi-Fi'
+                : '';
+            const localPortSuffix =
+              localLanInfo?.portName && localLanInfo.portName !== localLanInfo.iface
+                ? ` (${localLanInfo.portName} · ${localLanInfo.iface})`
+                : localLanInfo?.iface
+                ? ` (${localLanInfo.iface})`
+                : '';
+            const remoteMed = tab.device.telemetry?.net_medium;
+            const remoteMbps = tab.device.telemetry?.net_link_mbps || 0;
+            const remoteNicText = remoteMed
+              ? ` · 远端 ${remoteMed === 'wifi' ? 'Wi-Fi' : '有线'}${
+                  remoteMbps >= 1000
+                    ? ` ${remoteMbps % 1000 === 0 ? `${remoteMbps / 1000}G` : `${(remoteMbps / 1000).toFixed(1)}G`}`
+                    : remoteMbps > 0
+                    ? ` ${remoteMbps}M`
+                    : ''
+                }`
+              : '';
+            const lanDesc = localMediumLabel
+              ? `本机 ${localMediumLabel}${localPortSuffix} 局域网直连${remoteNicText}`
+              : `局域网直连${remoteNicText}`;
             return (
               <button
                 type="button"
                 className={`badge badge-btn badge-net-pill ${showFpsInPill ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
                 disabled={status !== 'connected' || probingPing}
                 onClick={() => void handlePingNow()}
-                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? '局域网直连' : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? lanDesc : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
               >
                 {probingPing ? (
                   <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />
                 ) : transport === 'LAN' ? (
-                  <Wifi size={11} style={{ flexShrink: 0 }} />
+                  localLanInfo?.medium === 'ethernet' ? (
+                    <EthernetPort size={11} style={{ flexShrink: 0 }} />
+                  ) : (
+                    <Wifi size={11} style={{ flexShrink: 0 }} />
+                  )
                 ) : (
                   <Globe size={11} style={{ flexShrink: 0 }} />
                 )}

@@ -135,6 +135,8 @@ func BuildTelemetrySummary(st *protocol.SysStats, probes []protocol.ProbeLine, g
 		}
 		out.NetTxRate = math.Round(primary.TxBytesRate*10) / 10
 		out.NetRxRate = math.Round(primary.RxBytesRate*10) / 10
+		out.NetMedium = primary.Medium
+		out.NetLinkMbps = primary.LinkMbps
 		out.BootTxBytes = primary.TxBytes
 		out.BootRxBytes = primary.RxBytes
 	}

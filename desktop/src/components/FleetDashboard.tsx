@@ -9,9 +9,11 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  EthernetPort,
   Eye,
   EyeOff,
   FolderOpen,
+  Globe,
   Home,
   LayoutGrid,
   List,
@@ -25,9 +27,11 @@ import {
   SlidersHorizontal,
   Sun,
   Terminal,
+  Wifi,
   X,
 } from 'lucide-react';
-import { DeviceInfo, ProbeTargetSpec } from '../lib/protocol';
+import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from '../lib/protocol';
+import { LanProbeStatus } from '../types';
 import { formatBytesShort, meterTone } from '../lib/trafficFormat';
 import {
   inferDeviceRegion,
@@ -46,6 +50,7 @@ export interface NodeLocalMeta {
 export interface FleetDashboardProps {
   visible: boolean;
   devices: DeviceInfo[];
+  lanProbesById?: Record<string, LanProbeStatus>;
   sidebarHidden: boolean;
   isMac: boolean;
   isWindowFullscreen: boolean;
@@ -249,6 +254,35 @@ function probeBarHeightPx(ms: number): number {
   return Math.round((3 + ratio * 8) * 10) / 10;
 }
 
+function lanProbeBarTone(ms: number): 'empty' | 'fast' | 'good' | 'fair' | 'warn' | 'crit' {
+  if (ms === -2) return 'empty';
+  if (ms < 0 || ms >= 80) return 'crit';
+  if (ms >= 30) return 'warn';
+  if (ms >= 12) return 'fair';
+  if (ms >= 4) return 'good';
+  return 'fast';
+}
+
+function lanProbeBarHeightPx(ms: number): number {
+  if (ms === -2) return 2;
+  if (ms < 0) return 11;
+  const clamped = Math.max(1, Math.min(80, ms));
+  const ratio = (clamped - 1) / (80 - 1);
+  return Math.round((3 + ratio * 8) * 10) / 10;
+}
+
+function formatRemoteNicSummary(tel?: DeviceTelemetry): string {
+  if (!tel?.net_medium) return '';
+  const kind = tel.net_medium === 'wifi' ? 'Wi-Fi' : '有线';
+  const mbps = tel.net_link_mbps || 0;
+  if (mbps >= 1000) {
+    const gbps = mbps % 1000 === 0 ? `${mbps / 1000}G` : `${(mbps / 1000).toFixed(1)}G`;
+    return `${kind} ${gbps}`;
+  }
+  if (mbps > 0) return `${kind} ${mbps}M`;
+  return kind;
+}
+
 function classifyGroup(dev: DeviceInfo): 'lan' | 'relay' | 'vps' {
   if (dev.is_relay_host) return 'relay';
   if (isHomeLanDevice(dev)) return 'lan';
@@ -258,6 +292,7 @@ function classifyGroup(dev: DeviceInfo): 'lan' | 'relay' | 'vps' {
 export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   visible,
   devices,
+  lanProbesById = {},
   sidebarHidden,
   isMac,
   isWindowFullscreen,
@@ -369,6 +404,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       const cycleBilled = tel?.cycle_billed ?? cycleRx + cycleTx;
       const yearRx = tel?.year_rx_bytes ?? cycleRx;
       const yearTx = tel?.year_tx_bytes ?? cycleTx;
+      const lanProbe = lanProbesById[dev.id];
       let avgLatencyMs: number | null = null;
       if (tel?.probes && tel.probes.length > 0) {
         const valid = tel.probes
@@ -378,6 +414,8 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         if (valid.length > 0) {
           avgLatencyMs = valid.reduce((a, b) => a + b, 0) / valid.length;
         }
+      } else if (grp === 'lan' && lanProbe?.reachable && lanProbe.rttMs !== null) {
+        avgLatencyMs = lanProbe.rttMs;
       }
       return {
         dev,
@@ -387,6 +425,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         grp,
         expDays,
         tel,
+        lanProbe,
         cpuPct,
         memPct,
         rxRate,
@@ -399,7 +438,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
         avgLatencyMs,
       };
     });
-  }, [devices, nodeMetaMap]);
+  }, [devices, nodeMetaMap, lanProbesById]);
 
   // Global fleet aggregate metrics
   const fleetTotals = useMemo(() => {
@@ -1496,17 +1535,111 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                             );
                           })}
                         </div>
-                      ) : isLan ? (
-                        <div className="fleet-lan-foot">
-                          <span className="fleet-lan-tag">
-                            <Home size={11} />
-                            家庭局域网直连
-                          </span>
-                          <span className="fleet-lan-ip">
-                            {privacyMode ? '192.168.x.x' : dev.lan_ips?.[0] || 'LAN'}
-                          </span>
-                        </div>
-                      ) : hasTelemetry ? (
+                      ) : isLan ? (() => {
+                        const lp = n.lanProbe;
+                        const rawHist = lp?.history || [];
+                        const lanPadded: number[] =
+                          rawHist.length >= 20
+                            ? rawHist.slice(-20)
+                            : [...Array(20 - rawHist.length).fill(-2), ...rawHist];
+                        const isReachable = Boolean(lp?.reachable);
+                        const isViaRelay = Boolean(lp && !lp.reachable && dev.online);
+                        const localKind =
+                          lp?.localMedium === 'ethernet'
+                            ? '有线'
+                            : lp?.localMedium === 'wifi'
+                            ? 'Wi-Fi'
+                            : '';
+                        const remoteNic = formatRemoteNicSummary(tel);
+                        const pillTone = isReachable
+                          ? lp?.localMedium === 'ethernet'
+                            ? 'is-eth'
+                            : 'is-wifi'
+                          : isViaRelay
+                          ? 'is-relay'
+                          : 'is-eth';
+                        const pillLabel = isReachable
+                          ? localKind
+                            ? `${localKind} · LAN`
+                            : '局域网直连'
+                          : isViaRelay
+                          ? '中转穿透'
+                          : '家庭局域网';
+                        const exactStr =
+                          isReachable && lp?.exactMs !== null && lp?.exactMs !== undefined
+                            ? lp.exactMs < 1
+                              ? '<1 ms'
+                              : `${lp.exactMs} ms`
+                            : '';
+                        const localDesc = localKind
+                          ? `本机 ${localKind}${lp?.localPortName && lp.localPortName !== lp.localIface ? ` (${lp.localPortName})` : lp?.localIface ? ` (${lp.localIface})` : ''}`
+                          : '本机局域网直连';
+                        const tipParts = [
+                          isReachable ? localDesc : isViaRelay ? '当前不在同一局域网，自动经中转穿透' : '正在探测局域网直连状态',
+                          remoteNic ? `远端 ${remoteNic}` : '',
+                          exactStr ? `TCP 延迟 ${exactStr}` : '',
+                          !privacyMode && dev.lan_ips?.[0] ? dev.lan_ips[0] : '',
+                        ].filter(Boolean);
+                        return (
+                          <div className="fleet-lan-stack">
+                            <div className="fleet-lan-foot">
+                              <span className={`fleet-lan-pill ${pillTone}`} title={tipParts.join(' · ')}>
+                                {isReachable ? (
+                                  lp?.localMedium === 'ethernet' ? (
+                                    <EthernetPort size={11} />
+                                  ) : lp?.localMedium === 'wifi' ? (
+                                    <Wifi size={11} />
+                                  ) : (
+                                    <Home size={11} />
+                                  )
+                                ) : isViaRelay ? (
+                                  <Globe size={11} />
+                                ) : (
+                                  <Home size={11} />
+                                )}
+                                <span>{pillLabel}</span>
+                              </span>
+                              <span className="fleet-lan-ip">
+                                {privacyMode ? '192.168.x.x' : dev.lan_ips?.[0] || 'LAN'}
+                              </span>
+                            </div>
+                            <div className="fleet-probe-row">
+                              <span className="fleet-probe-key">LAN</span>
+                              <div className="fleet-probe-bars">
+                                {lanPadded.map((ms, bIdx) => (
+                                  <span
+                                    key={bIdx}
+                                    className={`fleet-pbar ${lanProbeBarTone(ms)}`}
+                                    style={{ height: `${lanProbeBarHeightPx(ms)}px` }}
+                                    title={
+                                      ms === -2
+                                        ? '局域网直连 · 待采样'
+                                        : ms < 0
+                                        ? '不在同一局域网 / 超时（经中转穿透）'
+                                        : `${localKind ? `${localKind} ` : ''}局域网直连 · ${ms} ms`
+                                    }
+                                  />
+                                ))}
+                              </div>
+                              <span
+                                className={`fleet-probe-ms ${
+                                  isReachable && lp?.rttMs !== null && lp?.rttMs !== undefined
+                                    ? lanProbeBarTone(lp.rttMs)
+                                    : ''
+                                }`}
+                              >
+                                {isReachable && lp?.rttMs !== null && lp?.rttMs !== undefined
+                                  ? `${lp.rttMs} ms`
+                                  : isViaRelay
+                                  ? '中转'
+                                  : dev.online
+                                  ? '测速中'
+                                  : '离线'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })() : hasTelemetry ? (
                         <div className="fleet-lan-foot">
                           <span className="fleet-lan-tag">三网 TCPing 初始化中...</span>
                           <span className="fleet-lan-ip">每 30 秒采样</span>
@@ -1637,9 +1770,57 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                                 </span>
                               ))}
                             </div>
-                          ) : n.grp === 'lan' ? (
-                            <span className="muted-cell">家庭局域网直连</span>
-                          ) : (
+                          ) : n.grp === 'lan' ? (() => {
+                            const lp = n.lanProbe;
+                            const isReachable = Boolean(lp?.reachable && lp.rttMs !== null);
+                            const isViaRelay = Boolean(lp && !lp.reachable && dev.online);
+                            const kindText =
+                              lp?.localMedium === 'ethernet'
+                                ? '有线'
+                                : lp?.localMedium === 'wifi'
+                                ? 'Wi-Fi'
+                                : 'LAN';
+                            const remoteNic = formatRemoteNicSummary(tel);
+                            const tip = [
+                              isReachable ? `本机 ${kindText}直连` : isViaRelay ? '经中转穿透' : '局域网检测中',
+                              remoteNic ? `远端 ${remoteNic}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ');
+                            return (
+                              <div className="fleet-list-probes">
+                                <span
+                                  className={`fleet-list-ppill fleet-list-lan-pill ${
+                                    isReachable && lp?.rttMs !== null && lp?.rttMs !== undefined
+                                      ? lanProbeBarTone(lp.rttMs)
+                                      : ''
+                                  }`}
+                                  title={tip}
+                                >
+                                  {isReachable ? (
+                                    lp?.localMedium === 'ethernet' ? (
+                                      <EthernetPort size={10} />
+                                    ) : lp?.localMedium === 'wifi' ? (
+                                      <Wifi size={10} />
+                                    ) : (
+                                      <Home size={10} />
+                                    )
+                                  ) : isViaRelay ? (
+                                    <Globe size={10} />
+                                  ) : (
+                                    <Home size={10} />
+                                  )}
+                                  <span>
+                                    {isReachable
+                                      ? `${kindText} ${lp?.rttMs}ms`
+                                      : isViaRelay
+                                      ? '中转穿透'
+                                      : '家庭局域网'}
+                                  </span>
+                                </span>
+                              </div>
+                            );
+                          })() : (
                             <span className="muted-cell">--</span>
                           )}
                         </td>

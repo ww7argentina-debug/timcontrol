@@ -55,6 +55,35 @@ export interface OpenTab {
   activeView: 'desktop' | 'traffic' | 'terminal' | 'files';
 }
 
+export type NetMedium = 'wifi' | 'ethernet' | 'unknown';
+
+export interface LocalLanMediumInfo {
+  medium: NetMedium;
+  iface: string;
+  portName: string;
+}
+
+export interface LanHostProbeResult {
+  reachable: boolean;
+  rttMs: number | null;
+  exactMs: number | null;
+  localMedium: NetMedium;
+  localIface: string;
+  localPortName: string;
+  telemetry?: DeviceInfo['telemetry'];
+}
+
+export interface LanProbeStatus {
+  reachable: boolean;
+  rttMs: number | null;
+  exactMs: number | null;
+  history: number[]; // up to 20 samples; -1 = timeout/unreachable
+  localMedium: NetMedium;
+  localIface?: string;
+  localPortName?: string;
+  updatedAt: number;
+}
+
 export interface MainWSEvent {
   id: number;
   type: 'text' | 'binary' | 'close';
@@ -71,6 +100,8 @@ declare global {
       discoverLAN: (
         knownTargets?: Array<{ ip: string; port?: number }>
       ) => Promise<{ devices: DeviceInfo[]; subnets: string[] } | DeviceInfo[]>;
+      probeLanHost?: (ip: string, port?: number, timeoutMs?: number) => Promise<LanHostProbeResult>;
+      getLanMedium?: (targetIp?: string) => Promise<LocalLanMediumInfo>;
       openRDP: (host: string) => Promise<{ ok: boolean; error?: string }>;
       readClipboard: () => Promise<string>;
       writeClipboard: (text: string) => Promise<void>;

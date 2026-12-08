@@ -6712,6 +6712,12 @@ select.select-sm {
   color: var(--fl-bar-crit);
 }
 
+.fleet-lan-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
 .fleet-lan-foot,
 .fleet-upgrade-foot {
   display: flex;
@@ -6720,6 +6726,63 @@ select.select-sm {
   gap: 8px;
   font-size: 11px;
   color: var(--fl-text-muted);
+  min-height: 20px;
+}
+
+.fleet-lan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.fleet-lan-pill.is-eth {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.3);
+  color: #34d399;
+}
+
+.fleet-lan-pill.is-wifi {
+  background: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.32);
+  color: #2dd4bf;
+}
+
+.fleet-lan-pill.is-relay {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(96, 165, 250, 0.32);
+  color: #93c5fd;
+}
+
+.fleet-root.fleet-theme-light .fleet-lan-pill.is-eth {
+  background: rgba(47, 133, 90, 0.11);
+  border-color: rgba(47, 133, 90, 0.28);
+  color: #2f855a;
+}
+
+.fleet-root.fleet-theme-light .fleet-lan-pill.is-wifi {
+  background: rgba(13, 148, 136, 0.11);
+  border-color: rgba(13, 148, 136, 0.28);
+  color: #0f766e;
+}
+
+.fleet-root.fleet-theme-light .fleet-lan-pill.is-relay {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.24);
+  color: #1d4ed8;
+}
+
+.fleet-list-lan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .fleet-lan-tag {

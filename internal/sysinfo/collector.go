@@ -246,9 +246,11 @@ func parseProcStatCPU(content string) (cpuSample, bool) {
 }
 
 type netRawCounters struct {
-	Name    string
-	RxBytes uint64
-	TxBytes uint64
+	Name     string
+	RxBytes  uint64
+	TxBytes  uint64
+	Medium   string
+	LinkMbps int
 }
 
 func parseProcNetDev(content string) []netRawCounters {

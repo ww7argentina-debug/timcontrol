@@ -251,10 +251,12 @@ func collectWinNetRaw() []netRawCounters {
 	rows := unsafe.Slice(&hdr.Table[0], count)
 
 	type candidate struct {
-		name  string
-		rx    uint64
-		tx    uint64
-		score int
+		name     string
+		rx       uint64
+		tx       uint64
+		medium   string
+		linkMbps int
+		score    int
 	}
 	var cands []candidate
 	for i := range rows {
@@ -282,14 +284,33 @@ func collectWinNetRaw() []netRawCounters {
 		if row.InOctets == 0 && row.OutOctets == 0 {
 			continue
 		}
+		medium := "ethernet"
+		if row.Type == 71 || row.PhysicalMediumType == 1 || row.PhysicalMediumType == 9 {
+			medium = "wifi"
+		}
+		var linkMbps int
+		speedBps := row.TransmitLinkSpeed
+		if speedBps == 0 || speedBps >= 1_000_000_000_000 {
+			speedBps = row.ReceiveLinkSpeed
+		}
+		if speedBps >= 1_000_000 && speedBps < 1_000_000_000_000 {
+			linkMbps = int(speedBps / 1_000_000)
+		}
 		score := 0
 		if (row.InterfaceAndOperStatusFlags & 0x01) != 0 {
 			score += 10 // HardwareInterface
 		}
-		if row.Type == 6 {
+		if medium == "ethernet" {
 			score += 5 // Ethernet over Wi-Fi
 		}
-		cands = append(cands, candidate{name: name, rx: row.InOctets, tx: row.OutOctets, score: score})
+		cands = append(cands, candidate{
+			name:     name,
+			rx:       row.InOctets,
+			tx:       row.OutOctets,
+			medium:   medium,
+			linkMbps: linkMbps,
+			score:    score,
+		})
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].score != cands[j].score {
@@ -304,7 +325,13 @@ func collectWinNetRaw() []netRawCounters {
 			continue
 		}
 		seen[c.name] = struct{}{}
-		out = append(out, netRawCounters{Name: c.name, RxBytes: c.rx, TxBytes: c.tx})
+		out = append(out, netRawCounters{
+			Name:     c.name,
+			RxBytes:  c.rx,
+			TxBytes:  c.tx,
+			Medium:   c.medium,
+			LinkMbps: c.linkMbps,
+		})
 	}
 	return out
 }
@@ -408,6 +435,8 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 			RxBytesRate: rxRate,
 			TxBytesRate: txRate,
 			IPs:         ipByName[r.Name],
+			Medium:      r.Medium,
+			LinkMbps:    r.LinkMbps,
 		})
 	}
 
