@@ -256,6 +256,8 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
   const routeLabel =
     transport === 'LAN'
       ? '局域网直连'
+      : transport === 'Direct'
+      ? '公网直连'
       : transport === 'IPv6'
       ? 'IPv6 直连'
       : transport === 'P2P'
@@ -420,7 +422,14 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                       style={{ width: `${Math.min(100, Math.max(0, stats?.mem_pct || 0))}%` }}
                     />
                   </div>
-                  <span className="srv-meter-val srv-num">
+                  <span
+                    className="srv-meter-val srv-num"
+                    title={
+                      stats
+                        ? `${stats.mem_pct.toFixed(1)}% · ${formatBytesShort(stats.mem_used)} / ${formatBytesShort(stats.mem_total)}`
+                        : undefined
+                    }
+                  >
                     {stats
                       ? `${stats.mem_pct.toFixed(1)}% · ${formatBytesShort(stats.mem_used)}/${formatBytesShort(stats.mem_total)}`
                       : '--'}
@@ -435,7 +444,14 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                       style={{ width: `${Math.min(100, Math.max(0, stats?.swap_pct || 0))}%` }}
                     />
                   </div>
-                  <span className="srv-meter-val srv-num">
+                  <span
+                    className="srv-meter-val srv-num"
+                    title={
+                      stats && stats.swap_total > 0
+                        ? `${stats.swap_pct.toFixed(1)}% · ${formatBytesShort(stats.swap_used)} / ${formatBytesShort(stats.swap_total)}`
+                        : undefined
+                    }
+                  >
                     {stats
                       ? stats.swap_total > 0
                         ? `${stats.swap_pct.toFixed(1)}% · ${formatBytesShort(stats.swap_used)}/${formatBytesShort(stats.swap_total)}`
@@ -900,8 +916,8 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                   <thead>
                     <tr>
                       <th>路径</th>
-                      <th style={{ width: 120, textAlign: 'right' }}>可用 / 大小</th>
-                      <th style={{ width: 82, textAlign: 'right' }}>已用</th>
+                      <th style={{ width: 148, textAlign: 'right' }}>可用 / 大小</th>
+                      <th style={{ width: 88, textAlign: 'right' }}>已用</th>
                     </tr>
                   </thead>
                   <tbody>

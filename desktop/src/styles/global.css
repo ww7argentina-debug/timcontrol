@@ -4298,7 +4298,7 @@ select.select-sm {
 
 .srv-meter-row {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) 152px;
+  grid-template-columns: 34px minmax(0, 1fr) 196px;
   align-items: center;
   gap: 10px;
 }
@@ -4567,7 +4567,7 @@ select.select-sm {
 }
 
 .srv-disk-pct {
-  width: 28px;
+  width: 34px;
   text-align: right;
   font-weight: 600;
   color: var(--text-primary);
