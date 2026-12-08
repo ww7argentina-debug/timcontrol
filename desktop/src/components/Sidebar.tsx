@@ -28,7 +28,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
-import { TransportKind } from '../lib/connection';
+import { canAutoPublicDirect, isPublicIPv4, TransportKind } from '../lib/connection';
 import { isHomeLanDevice, isUnraidDevice } from '../lib/regions';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { RelayEntry, RouteMode, TabViewKind } from '../types';
@@ -840,7 +840,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           className="btn btn-primary"
           style={{ flex: 1, justifyContent: 'center', padding: '6px 8px' }}
-          title="添加公网 VPS（免开端口一键接入）或手动添加局域网直连主机"
+          title="添加公网 VPS（默认公网直连优先、中转容灾）或手动添加局域网直连主机"
           onClick={onOpenAddManual}
         >
           <Plus size={13} />
@@ -1052,16 +1052,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return Boolean(!activeRelayUrlKey && activeRoute.relayName && r.name === activeRoute.relayName);
                   };
                   const mountedRelays = getOrderedMountedRelays(dev, enabledRelays);
+                  const selfRelayKey =
+                    dev.is_relay_host && dev.self_relay_url ? normalizeRelayUrlKey(dev.self_relay_url) : '';
+                  const selfRelayEntry = selfRelayKey
+                    ? mountedRelays.find((r) => normalizeRelayUrlKey(r.url) === selfRelayKey)
+                    : undefined;
+                  const externalRelays = selfRelayKey
+                    ? mountedRelays.filter((r) => normalizeRelayUrlKey(r.url) !== selfRelayKey)
+                    : mountedRelays;
                   const isLanReachable = lanReachableIds.includes(dev.id);
                   const hasDirectEndpoint = Boolean(directEndpoints[dev.id]);
-                  const hasLanOption = Boolean(isLanReachable || hasDirectEndpoint || (dev.lan_ips && dev.lan_ips.length > 0));
-                  const totalRouteOptions = (hasLanOption ? 1 : 0) + mountedRelays.length;
+                  const isAutoPublicDirect = canAutoPublicDirect(dev);
+                  const isRelaySelfDirect = Boolean(dev.is_relay_host && selfRelayKey);
+                  const hasDirectOption = Boolean(
+                    isLanReachable ||
+                      hasDirectEndpoint ||
+                      isAutoPublicDirect ||
+                      isRelaySelfDirect ||
+                      (dev.lan_ips && dev.lan_ips.length > 0)
+                  );
+                  const totalRouteOptions = (hasDirectOption ? 1 : 0) + externalRelays.length;
                   const canSwitchRoute = totalRouteOptions > 1;
                   const activeMountedRelay = mountedRelays.find((r) => isRelayActive(r));
 
                   let routePillLabel = '';
                   let routePillKind: 'active' | 'idle-lan' | 'idle' = 'idle';
-                  let routePillIcon: 'dot' | 'wifi' | 'globe' = 'globe';
+                  let routePillIcon: 'dot' | 'wifi' | 'zap' | 'globe' = 'globe';
                   let routePillTip = '';
                   if (isConnected && activeRoute?.transport) {
                     routePillKind = 'active';
@@ -1073,9 +1089,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : `当前通过中转「${routePillLabel}」连接`;
                     } else if (activeRoute.transport === 'Direct') {
                       routePillLabel = '直连';
-                      routePillTip = canSwitchRoute
-                        ? `当前通过公网 IPv4/DDNS 直连${directEndpoints[dev.id] ? ` (${directEndpoints[dev.id]})` : ''} · 点击切换其他线路`
-                        : `当前通过公网 IPv4/DDNS 直连`;
+                      if (dev.is_relay_host) {
+                        const selfName = selfRelayEntry?.name || activeRoute.relayName || dev.name;
+                        routePillTip = canSwitchRoute
+                          ? `当前直连本机节点（${selfName}）· 点击可借道其他中转`
+                          : `当前直连本机节点（${selfName}）`;
+                      } else {
+                        const targetAddr =
+                          directEndpoints[dev.id] ||
+                          (dev.public_ip && dev.lan_port ? `${dev.public_ip}:${dev.lan_port}` : '');
+                        routePillTip = canSwitchRoute
+                          ? `当前通过公网直连${targetAddr ? ` (${targetAddr})` : ''} · 点击切换其他线路`
+                          : `当前通过公网直连${targetAddr ? ` (${targetAddr})` : ''}`;
+                      }
                     } else {
                       routePillLabel = activeRoute.transport;
                       routePillTip = canSwitchRoute
@@ -1091,6 +1117,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       mountedRelays.length > 0
                         ? `已在当前局域网发现${lanIpHint}，点击将优先局域网直连 · 也可切换中转（${mountedRelays.map((r) => r.name).join('、')}）`
                         : `已在当前局域网发现${lanIpHint}，点击将局域网直连`;
+                  } else if (isRelaySelfDirect) {
+                    routePillKind = 'idle-lan';
+                    routePillIcon = 'zap';
+                    routePillLabel = '直连';
+                    const selfName = selfRelayEntry?.name || dev.name;
+                    routePillTip =
+                      externalRelays.length > 0
+                        ? `默认直连本机节点（${selfName}），不通时自动容灾 · 点击可借道其他中转（${externalRelays.map((r) => r.name).join('、')}）`
+                        : `默认直连本机节点（${selfName}）`;
+                  } else if (isAutoPublicDirect || hasDirectEndpoint) {
+                    routePillKind = 'idle-lan';
+                    routePillIcon = 'zap';
+                    routePillLabel = '直连';
+                    const directHint =
+                      directEndpoints[dev.id] ||
+                      (dev.public_ip && dev.lan_port ? `${dev.public_ip}:${dev.lan_port}` : '公网 IP');
+                    routePillTip =
+                      mountedRelays.length > 0
+                        ? `默认公网直连优先（${directHint}），不通时自动回退中转（${mountedRelays.map((r) => r.name).join('、')}）· 点击可指定线路`
+                        : `默认公网直连（${directHint}）`;
                   } else if (mountedRelays.length > 0) {
                     routePillKind = 'idle';
                     routePillIcon = 'globe';
@@ -1117,10 +1163,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       ? 'badge-lan-idle'
                       : 'badge-blue';
 
+                  const hoverIpHint =
+                    dev.lan_ips && dev.lan_ips[0]
+                      ? dev.lan_ips[0]
+                      : isPublicIPv4(dev.public_ip)
+                      ? `${dev.public_ip}${dev.lan_port ? `:${dev.lan_port}` : ''}`
+                      : isHeadless
+                      ? '无桌面终端'
+                      : '';
                   const hoverDetails = [
                     dev.name,
                     `${dev.os}/${dev.arch}`,
-                    dev.lan_ips && dev.lan_ips[0] ? dev.lan_ips[0] : isHeadless ? '无桌面终端' : '',
+                    hoverIpHint,
                     dev.privilege_label || '',
                     agentVer ? `v${agentVer}${agentOutdated ? `（可升 v${compareTarget}）` : ''}` : '',
                     hasDeviceKey ? '已存密钥' : '待填密钥',
@@ -1248,6 +1302,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 <span className="dot online" style={{ width: 5, height: 5, flexShrink: 0 }} />
                               ) : routePillIcon === 'wifi' ? (
                                 <Wifi size={9.5} style={{ flexShrink: 0 }} />
+                              ) : routePillIcon === 'zap' ? (
+                                <Zap size={9.5} style={{ flexShrink: 0 }} />
                               ) : (
                                 <Globe size={9.5} style={{ flexShrink: 0 }} />
                               )}
@@ -1263,6 +1319,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 <span className="dot online" style={{ width: 5, height: 5, flexShrink: 0 }} />
                               ) : routePillIcon === 'wifi' ? (
                                 <Wifi size={9.5} style={{ flexShrink: 0 }} />
+                              ) : routePillIcon === 'zap' ? (
+                                <Zap size={9.5} style={{ flexShrink: 0 }} />
                               ) : (
                                 <Globe size={9.5} style={{ flexShrink: 0 }} />
                               )}
@@ -1391,6 +1449,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             activeMenuRoute?.routeMode !== 'lan';
           const isLanPinnedNow = isConnected && activeMenuRoute?.routeMode === 'lan';
           const hasDevDirect = Boolean(directEndpoints[dev.id]);
+          const isMenuAutoPublicDirect = canAutoPublicDirect(dev);
+          const menuSelfRelayKey =
+            dev.is_relay_host && dev.self_relay_url ? normalizeRelayUrlKey(dev.self_relay_url) : '';
           let menuRelays = getOrderedMountedRelays(dev, enabledRelays);
           if (menuRelays.length === 0 && hasRelay && dev.source !== 'manual') {
             menuRelays = enabledRelays
@@ -1400,6 +1461,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 name: r.name.trim() || `中转 #${i + 1}`,
               }));
           }
+          const switchableMenuRelays = menuSelfRelayKey
+            ? menuRelays.filter((r) => normalizeRelayUrlKey(r.url) !== menuSelfRelayKey)
+            : menuRelays;
 
           if (menuState.kind === 'route') {
             const hasRelays = menuRelays.length > 0;
@@ -1421,51 +1485,67 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="route-switcher-header">
                   {isConnected ? '切换当前线路' : '选择连接线路'}
                 </div>
-                {((dev.lan_ips && dev.lan_ips.length > 0) || hasDevDirect || hasRelays) && (
+                {((dev.lan_ips && dev.lan_ips.length > 0) ||
+                  hasDevDirect ||
+                  isMenuAutoPublicDirect ||
+                  Boolean(menuSelfRelayKey) ||
+                  hasRelays) && (
                   <button
                     className={`card-menu-item ${isSmartDirectActive ? 'active' : ''}`}
                     title={
-                      hasRelays
-                        ? '自动按 局域网 LAN → 公网直连 (IPv4/DDNS) → IPv6 → 国内 P2P → 最低延迟中转 择优连接'
+                      menuSelfRelayKey
+                        ? '默认 1 跳直连本机节点，故障时自动切换其他备用中转'
+                        : isMenuAutoPublicDirect || hasDevDirect
+                        ? '默认优先公网直连，不通时自动回退 P2P 或最低延迟中转'
+                        : hasRelays
+                        ? '自动按 局域网 LAN → 公网直连 → IPv6 → 国内 P2P → 最低延迟中转 择优连接'
                         : '局域网直连'
                     }
                     onClick={() => {
                       setMenuState(null);
                       if (!isSmartDirectActive) {
-                        switchRoute(dev, hasRelays || hasDevDirect ? 'auto' : 'lan');
+                        switchRoute(dev, hasRelays || hasDevDirect || isMenuAutoPublicDirect ? 'auto' : 'lan');
                       }
                     }}
                   >
                     <Zap size={13} />
                     <span>
-                      {hasDevDirect
-                        ? '智能优选 (LAN / 公网直连 / P2P)'
+                      {menuSelfRelayKey
+                        ? '智能优选（直连本机）'
+                        : isMenuAutoPublicDirect || hasDevDirect
+                        ? '智能优选（公网直连优先）'
                         : hasRelays
-                        ? '智能优选 (直连 / P2P / 中转)'
+                        ? '智能优选（直连 / P2P / 中转）'
                         : '局域网直连 (LAN)'}
                     </span>
                     {isSmartDirectActive && <Check size={13} className="route-switcher-check" />}
                   </button>
                 )}
-                {menuRelays.map((r) => {
-                  const isThisActive =
+                {switchableMenuRelays.map((r) => {
+                  const matchesThisRelay =
                     activeMenuRoute?.transport === 'Relay' &&
                     ((activeMenuRelayUrlKey && normalizeRelayUrlKey(r.url) === activeMenuRelayUrlKey) ||
                       (!activeMenuRelayUrlKey && activeMenuRoute.relayName === r.name));
+                  const isPinnedActive = isConnected && activeMenuRoute?.routeMode === 'relay' && matchesThisRelay;
+                  const isAutoFallbackHere = isConnected && activeMenuRoute?.routeMode !== 'relay' && matchesThisRelay;
                   return (
                     <button
                       key={r.url}
-                      className={`card-menu-item ${isThisActive ? 'active' : ''}`}
+                      className={`card-menu-item ${isPinnedActive ? 'active' : ''}`}
                       onClick={() => {
                         setMenuState(null);
-                        if (!isThisActive) {
+                        if (!isPinnedActive) {
                           switchRoute(dev, 'relay', { url: r.url, name: r.name });
                         }
                       }}
                     >
                       <Globe size={13} />
-                      <span>中转：{r.name}</span>
-                      {isThisActive && <Check size={13} className="route-switcher-check" />}
+                      <span>{menuSelfRelayKey ? `借道中转：${r.name}` : `中转：${r.name}`}</span>
+                      {isPinnedActive ? (
+                        <Check size={13} className="route-switcher-check" />
+                      ) : isAutoFallbackHere ? (
+                        <span className="card-menu-active-tag">回退中</span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -1637,8 +1717,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
-              {menuRelays.length === 0 ? (
-                (hasRelay || dev.source === 'relay') && (
+              {switchableMenuRelays.length === 0 ? (
+                (hasRelay || dev.source === 'relay') && !menuSelfRelayKey && (
                   <button
                     className="card-menu-item"
                     onClick={() => {
@@ -1651,25 +1731,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 )
               ) : (
-                menuRelays.map((r) => {
-                  const isThisActive =
+                switchableMenuRelays.map((r) => {
+                  const matchesThisRelay =
                     activeMenuRoute?.transport === 'Relay' &&
                     ((activeMenuRelayUrlKey && normalizeRelayUrlKey(r.url) === activeMenuRelayUrlKey) ||
                       (!activeMenuRelayUrlKey && activeMenuRoute.relayName === r.name));
+                  const isPinnedActive = isConnected && activeMenuRoute?.routeMode === 'relay' && matchesThisRelay;
                   return (
                     <button
                       key={r.url}
                       className="card-menu-item"
                       onClick={() => {
                         setMenuState(null);
-                        if (!isThisActive) {
+                        if (!isPinnedActive) {
                           switchRoute(dev, 'relay', { url: r.url, name: r.name });
                         }
                       }}
                     >
                       <Globe size={13} />
-                      <span>通过中转：{r.name}</span>
-                      {isThisActive && <span className="card-menu-active-tag">当前</span>}
+                      <span>{menuSelfRelayKey ? `借道中转：${r.name}` : `通过中转：${r.name}`}</span>
+                      {isPinnedActive && <span className="card-menu-active-tag">当前</span>}
                     </button>
                   );
                 })

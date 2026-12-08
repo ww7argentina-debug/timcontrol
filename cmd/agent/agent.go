@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -95,9 +96,17 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 	var ipv6s []string
 	lanPort := 0
 	if a.cfg.EnableLAN {
-		lanIPs = sysinfo.LocalIPv4s()
+		// On Home LAN / desktop / Unraid hosts (EnableBeacon=true), report private LAN IPv4s.
+		// On Public VPS hosts (EnableBeacon=false), omit unreachable VPC private IPs (e.g. 10.0.0.x)
+		// so clients connect directly via PublicIP:LANPort / IPv6:LANPort without wasting LAN dial timeouts!
+		if a.cfg.EnableBeacon {
+			lanIPs = sysinfo.LocalIPv4s()
+		}
 		ipv6s = sysinfo.LocalIPv6s()
 		lanPort = a.cfg.LANPort
+		if lanPort <= 0 {
+			lanPort = config.DefaultAgentPort
+		}
 	}
 	tel := hoststats.LatestTelemetry()
 	var cpuPct, memPct float64
@@ -161,7 +170,27 @@ func (a *Agent) Run(ctx context.Context) error {
 	hoststats.InitTrafficTracker(ctx, trafficLedgerPath)
 
 	// Start lightweight background live telemetry (CPU, Mem, Disk, Net, Traffic, GeoIP & CT/CU/CM TCPing)
-	isWANVPS := runtime.GOOS == "linux" && !isUnraid && (!a.cfg.EnableLAN || a.cfg.HasLoopbackRelay())
+	groupLower := strings.ToLower(strings.TrimSpace(a.cfg.Group))
+	isVPSGroup := strings.Contains(groupLower, "vps")
+	isWANVPS := runtime.GOOS == "linux" && !isUnraid && (!a.cfg.EnableLAN || !a.cfg.EnableBeacon || a.cfg.HasLoopbackRelay() || isVPSGroup)
+
+	// Seamless v1.2.2 upgrade for existing Public VPS agents (non-relay) previously installed with legacy --no-lan:
+	// enable direct E2EE TCP 17890 listener (keeping UDP beacon disabled) unless user explicitly set DirectPolicy="disabled".
+	if isWANVPS && !a.cfg.HasLoopbackRelay() && !a.cfg.EnableLAN && a.cfg.DirectPolicy == "" {
+		a.cfg.EnableLAN = true
+		a.cfg.EnableBeacon = false
+		a.cfg.DirectPolicy = "enabled"
+		if a.cfg.LANPort <= 0 {
+			a.cfg.LANPort = config.DefaultAgentPort
+		}
+		if err := a.cfg.Save(); err != nil {
+			log.Printf("[agent] failed to persist public VPS direct-first upgrade: %v", err)
+		} else {
+			log.Printf("[agent] enabled public VPS direct-first TCP :%d (E2EE, no LAN beacon)", a.cfg.LANPort)
+		}
+		go openLinuxDirectFirewallPort(a.cfg.LANPort)
+	}
+
 	rawProbes := a.cfg.GetProbeTargets()
 	probeSpecs := make([]protocol.ProbeTargetSpec, 0, len(rawProbes))
 	for _, pt := range rawProbes {
@@ -197,6 +226,29 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	<-ctx.Done()
 	return nil
+}
+
+// openLinuxDirectFirewallPort best-effort allows the direct E2EE TCP port in local UFW / firewalld
+// when a public VPS upgrades to direct-first mode. Fails silently if neither firewall manager is active.
+func openLinuxDirectFirewallPort(port int) {
+	if runtime.GOOS != "linux" || port <= 0 || port > 65535 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	portStr := strconv.Itoa(port)
+	if ufwPath, err := exec.LookPath("ufw"); err == nil {
+		if out, err := exec.CommandContext(ctx, ufwPath, "status").Output(); err == nil &&
+			strings.Contains(string(out), "Status: active") {
+			_ = exec.CommandContext(ctx, ufwPath, "allow", portStr+"/tcp").Run()
+		}
+	}
+	if fwPath, err := exec.LookPath("firewall-cmd"); err == nil {
+		if exec.CommandContext(ctx, fwPath, "--state").Run() == nil {
+			_ = exec.CommandContext(ctx, fwPath, "--permanent", "--add-port="+portStr+"/tcp").Run()
+			_ = exec.CommandContext(ctx, fwPath, "--reload").Run()
+		}
+	}
 }
 
 func (a *Agent) reconcileRelays() {
@@ -251,8 +303,12 @@ func (a *Agent) serveDirectLAN(ctx context.Context) {
 		}
 		tag := "LAN"
 		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			if ip := net.ParseIP(host); ip != nil && ip.To4() == nil && !ip.IsLoopback() {
-				tag = "IPv6"
+			if ip := net.ParseIP(host); ip != nil {
+				if ip.To4() == nil && !ip.IsLoopback() {
+					tag = "IPv6"
+				} else if !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() {
+					tag = "Direct"
+				}
 			}
 		}
 		log.Printf("[agent] direct %s connection from %s", tag, r.RemoteAddr)

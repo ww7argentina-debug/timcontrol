@@ -55,6 +55,7 @@ LAN_PORT="17890"
 LAN_PORT_SET="0"
 RELAY_PORT="17880"
 NO_LAN="0"
+NO_BEACON="0"
 NO_AGENT_TOUCH="0"
 WITH_DESKTOP="0"
 FORCE="0"
@@ -96,6 +97,7 @@ while [[ $# -gt 0 ]]; do
     --lan-port) LAN_PORT="$2"; LAN_PORT_SET="1"; shift 2 ;;
     --port) RELAY_PORT="$2"; shift 2 ;;
     --no-lan) NO_LAN="1"; shift ;;
+    --no-beacon) NO_BEACON="1"; shift ;;
     --no-agent-touch) NO_AGENT_TOUCH="1"; shift ;;
     --with-desktop) WITH_DESKTOP="1"; shift ;;
     --force) FORCE="1"; shift ;;
@@ -808,6 +810,7 @@ do_install_agent() {
   echo "[Agent 4/6] 生成并写入配置 ${CONFIG_DIR}/agent.json..."
   mkdir -p "$CONFIG_DIR"
   local args=(--config "${CONFIG_DIR}/agent.json" --name "$DEVICE_NAME" --group "$DEVICE_GROUP" --lan-port "$LAN_PORT" --github-repo "$REPO" --save --print-config)
+  [[ "$NO_BEACON" == "1" ]] && args+=(--no-beacon)
   [[ "$NO_LAN" == "1" ]] && args+=(--no-lan)
   [[ -n "$RELAY_URL" ]] && args+=(--relay "$RELAY_URL")
   [[ -n "$ADD_RELAY_URL" ]] && args+=(--add-relay "$ADD_RELAY_URL")
@@ -850,11 +853,14 @@ EOF
   systemctl enable --now wangcontrol-agent
 
   if [[ "$NO_LAN" == "1" ]]; then
-    echo "[Agent 6/6] 已禁用公网直连端口 17890（仅走加密中转，零额外端口暴露）..."
+    echo "[Agent 6/6] 已禁用公网直连端口 ${LAN_PORT}（仅走加密中转，零额外端口暴露）..."
+  elif [[ "$NO_BEACON" == "1" ]]; then
+    echo "[Agent 6/6] 已启用公网直连端口 ${LAN_PORT}/tcp（全程 E2EE 加密，已关闭局域网广播），正在放行防火墙..."
+    open_firewall_tcp_port "$LAN_PORT"
   else
-    echo "[Agent 6/6] 放行局域网防火墙端口（如启用 UFW）..."
+    echo "[Agent 6/6] 放行局域网防火墙端口（${LAN_PORT}/tcp 与 17891/udp）..."
+    open_firewall_tcp_port "$LAN_PORT"
     if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-      ufw allow "${LAN_PORT}/tcp" >/dev/null || true
       ufw allow 17891/udp >/dev/null || true
     fi
   fi
@@ -1014,8 +1020,8 @@ do_install_vps() {
   if [[ -n "$DOMAIN" && "$auto_tls_enabled" != "1" ]]; then
     join_relay_url="ws://${DOMAIN}:${RELAY_PORT}"
   fi
-  echo "  其他海外 VPS 接入本中转（一行命令，免开端口/免 sudo，直接复制运行）："
-  echo "    curl -fsSL https://github.com/${REPO}/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh install-agent --relay \"${join_relay_url}\" --relay-secret \"${RELAY_SECRET}\" --group \"Overseas VPS\" --no-lan"
+  echo "  其他海外 VPS 接入本中转（一行命令，默认公网直连优先、中转自动兜底）："
+  echo "    curl -fsSL https://github.com/${REPO}/releases/latest/download/wangcontrol-linux.sh -o /tmp/wc.sh && bash /tmp/wc.sh install-agent --relay \"${join_relay_url}\" --relay-secret \"${RELAY_SECRET}\" --group \"Overseas VPS\" --no-beacon"
   echo "----------------------------------------------------------------"
   echo "  下一步："
   echo "    1. 回到 Mac 端「偏好设置 → 中转 VPS」填写上方中转地址与密钥并保存，侧边栏自动出现「${final_name}」。"

@@ -77,6 +77,31 @@ export interface ConnectParams {
   routeMode: RouteMode;
 }
 
+export function isPublicIPv4(ip?: string): boolean {
+  const s = (ip || '').trim();
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return false;
+  const [a, b, c, d] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a >= 224) return false;
+  return true;
+}
+
+// Public VPS nodes with direct TCP enabled report lan_port > 0, no private LAN IPs (beacon off),
+// and a routable public IPv4 or IPv6 address — eligible for automatic Direct-First connections.
+export function canAutoPublicDirect(device: DeviceInfo): boolean {
+  if (device.is_relay_host) return false;
+  const port = device.lan_port === 0 ? 0 : device.lan_port || 0;
+  if (port <= 0) return false;
+  if ((device.lan_ips || []).some(Boolean)) return false;
+  return isPublicIPv4(device.public_ip) || (device.ipv6s || []).some(Boolean);
+}
+
 export function normalizeDirectWsUrl(raw?: string): string {
   const s = (raw || '').trim();
   if (!s) return '';
@@ -155,18 +180,32 @@ function buildCandidateRelays(params: ConnectParams): RelayEndpointRef[] {
     return [chosen, ...all.filter((_, i) => i !== idx)];
   }
 
-  // Smart auto-sort by live measured relay RTT so lowest-latency healthy relays (e.g. TW 65ms)
-  // beat distant/lossy relays (e.g. US 330ms) automatically in 'auto' mode.
+  // Smart auto-sort:
+  // 1. For a Relay VPS connecting to itself in 'auto' mode, ALWAYS put its own self_relay_url #1
+  //    (1-hop direct straight to its own public/TLS port instead of bouncing through another relay!).
+  // 2. Order remaining relays by live measured RTT so lowest-latency healthy relays win failover.
+  const selfKey =
+    params.routeMode === 'auto' && params.device.self_relay_url
+      ? normalizeRelayKey(params.device.self_relay_url)
+      : '';
   const rttMap = params.relayLatencyByUrl;
-  if (rttMap && Object.keys(rttMap).length > 0 && all.length > 1) {
+  if (all.length > 1 && (selfKey || (rttMap && Object.keys(rttMap).length > 0))) {
     return [...all].sort((a, b) => {
-      const ra = rttMap[normalizeRelayKey(a.url)];
-      const rb = rttMap[normalizeRelayKey(b.url)];
-      const hasA = typeof ra === 'number' && ra > 0;
-      const hasB = typeof rb === 'number' && rb > 0;
-      if (hasA && hasB && ra !== rb) return ra - rb;
-      if (hasA && !hasB) return -1;
-      if (!hasA && hasB) return 1;
+      if (selfKey) {
+        const aSelf = normalizeRelayKey(a.url) === selfKey;
+        const bSelf = normalizeRelayKey(b.url) === selfKey;
+        if (aSelf && !bSelf) return -1;
+        if (!aSelf && bSelf) return 1;
+      }
+      if (rttMap) {
+        const ra = rttMap[normalizeRelayKey(a.url)];
+        const rb = rttMap[normalizeRelayKey(b.url)];
+        const hasA = typeof ra === 'number' && ra > 0;
+        const hasB = typeof rb === 'number' && rb > 0;
+        if (hasA && hasB && ra !== rb) return ra - rb;
+        if (hasA && !hasB) return -1;
+        if (!hasA && hasB) return 1;
+      }
       return 0;
     });
   }
@@ -755,28 +794,36 @@ export class WangControlSession {
           !isAuthFail &&
           !this.closedByUser &&
           this.params.routeMode === 'auto' &&
-          dialed.kind !== 'Relay' &&
-          buildCandidateRelays(this.params).length > 0
+          dialed.kind !== 'Relay'
         ) {
-          console.warn(`[wangcontrol] ${dialed.kind} handshake failed (${hsMsg}), falling back to Relay...`);
-          dialed.transport.close();
-          dialed = await this.dialRelayTransport(buildCandidateRelays(this.params));
-          if (this.closedByUser) {
-            dialed.transport.close();
-            return;
-          }
-          this.transportObj = dialed.transport;
-          this.transportKind = dialed.kind;
-          connLabel =
-            dialed.relayName ? `${this.kindLabel(dialed.kind)} (${dialed.relayName})` : this.kindLabel(dialed.kind);
-          this.cb.onStatus?.(
-            'authenticating',
-            `${connLabel}已连通，正在进行端到端加密握手...`,
-            dialed.kind,
-            dialed.relayName,
-            dialed.relayUrl
+          const failedKey = dialed.relayUrl ? normalizeRelayKey(dialed.relayUrl) : '';
+          const fallbackRelays = buildCandidateRelays(this.params).filter(
+            (ep) => !failedKey || normalizeRelayKey(ep.url) !== failedKey
           );
-          handshakeRes = await this.performHandshake(dialed.transport, dialed.kind);
+          if (fallbackRelays.length > 0) {
+            console.warn(`[wangcontrol] ${dialed.kind} handshake failed (${hsMsg}), falling back to Relay...`);
+            dialed.transport.close();
+            dialed = await this.dialRelayTransport(fallbackRelays);
+            if (this.closedByUser) {
+              dialed.transport.close();
+              return;
+            }
+            this.transportObj = dialed.transport;
+            this.transportKind = dialed.kind;
+            connLabel =
+              dialed.relayName ? `${this.kindLabel(dialed.kind)} (${dialed.relayName})` : this.kindLabel(dialed.kind);
+            this.cb.onStatus?.(
+              'authenticating',
+              `${connLabel}已连通，正在进行端到端加密握手...`,
+              dialed.kind,
+              dialed.relayName,
+              dialed.relayUrl
+            );
+            handshakeRes = await this.performHandshake(dialed.transport, dialed.kind);
+          } else {
+            dialed.transport.close();
+            throw hsErr;
+          }
         } else {
           dialed.transport.close();
           throw hsErr;
@@ -899,11 +946,10 @@ export class WangControlSession {
     this.missedPings = 0;
   }
 
-  // Happy-Eyeballs 4-Stage Smart Multi-Path Racing (OpenUU-inspired!):
-  //   1. Home LAN IPv4 Direct (< 5ms, via Main-Process native WS bypassing System Proxy)
-  //   2. Public IPv6 Direct (10~30ms, skips overseas VPS when traveling!)
-  //   3. WebRTC P2P NAT Traversal Direct (15~40ms across IPv4 NAT!)
-  //   4. Overseas VPS Encrypted Relay Fallback (100% reliable anywhere!)
+  // Happy-Eyeballs Multi-Path Direct-First Racing:
+  //   - Relay VPS (self_relay_url): 1-hop direct straight to its own public/TLS port (other relays = backup)
+  //   - Public VPS (lan_port > 0, no LAN IPs): parallel Public IPv4 + IPv6 Direct race -> P2P -> Relay fallback
+  //   - Home LAN / Unraid: LAN IPv4 (<5ms) -> Manual DDNS -> IPv6 -> P2P -> Relay fallback
   private async dialBestTransport(): Promise<{
     transport: ClientTransport;
     kind: TransportKind;
@@ -915,7 +961,21 @@ export class WangControlSession {
     const lanIPs = port > 0 ? (device.lan_ips || []).filter(Boolean) : [];
     const ipv6s = port > 0 ? (device.ipv6s || []).filter(Boolean) : [];
     const candidateRelays = buildCandidateRelays(this.params);
+    const selfRelayKey = device.self_relay_url ? normalizeRelayKey(device.self_relay_url) : '';
     let lastDirectErr = '';
+
+    // Fast Path for Relay VPS in 'auto' mode: connect 1-hop straight to its own public/TLS port
+    // (skipping 4.8s P2P wait!) and fail over to backup relays automatically if unreachable.
+    if (
+      routeMode === 'auto' &&
+      !this.params.preferredRelayUrl &&
+      device.is_relay_host &&
+      selfRelayKey &&
+      !this.params.directEndpoint &&
+      candidateRelays.length > 0
+    ) {
+      return this.dialRelayTransport(candidateRelays);
+    }
 
     // Stage 1: Home LAN IPv4 Direct
     if ((routeMode === 'auto' || routeMode === 'lan') && lanIPs.length > 0) {
@@ -935,22 +995,41 @@ export class WangControlSession {
       }
     }
 
-    // Stage 1.5: User-configured Public IPv4 / DDNS Direct (e.g. home Telecom IPv4 + iKuai port forward -> ~20ms!)
+    // Stage 1.5: Public Direct IPv4 / DDNS (manual endpoint OR automatic Public VPS IPv4:port!)
     const directWsUrl = normalizeDirectWsUrl(this.params.directEndpoint);
-    if ((routeMode === 'auto' || routeMode === 'p2p') && directWsUrl) {
-      this.cb.onStatus?.('connecting', `尝试公网直连 (${this.params.directEndpoint?.trim()})...`);
-      try {
-        const transport = await openDirectWS(directWsUrl, 3000);
-        return { transport, kind: 'Direct' };
-      } catch (e) {
-        if (!lastDirectErr) {
-          lastDirectErr = e instanceof Error ? e.message : String(e);
+    const autoPublicV4 =
+      !device.is_relay_host && lanIPs.length === 0 && port > 0 && isPublicIPv4(device.public_ip)
+        ? `ws://${device.public_ip!.trim()}:${port}/ws/direct`
+        : '';
+
+    if (routeMode === 'auto' || routeMode === 'p2p') {
+      const publicDirectUrls: string[] = [];
+      if (directWsUrl) publicDirectUrls.push(directWsUrl);
+      if (autoPublicV4 && !publicDirectUrls.includes(autoPublicV4)) {
+        publicDirectUrls.push(autoPublicV4);
+      }
+      // On Public VPS (no LAN IPs), race IPv4 + IPv6 direct simultaneously for instant direct connect!
+      if (lanIPs.length === 0 && ipv6s.length > 0) {
+        for (const ip6 of ipv6s) {
+          publicDirectUrls.push(`ws://[${ip6}]:${port}/ws/direct`);
+        }
+      }
+      if (publicDirectUrls.length > 0) {
+        const labelHint = this.params.directEndpoint?.trim() || (autoPublicV4 ? `${device.public_ip}:${port}` : `[${ipv6s[0]}]:${port}`);
+        this.cb.onStatus?.('connecting', `尝试公网直连 (${labelHint})...`);
+        try {
+          const transport = await raceDirectWS(publicDirectUrls, directWsUrl ? 3000 : 2200);
+          return { transport, kind: !directWsUrl && !autoPublicV4 && ipv6s.length > 0 ? 'IPv6' : 'Direct' };
+        } catch (e) {
+          if (!lastDirectErr) {
+            lastDirectErr = e instanceof Error ? e.message : String(e);
+          }
         }
       }
     }
 
-    // Stage 2: Public IPv6 Direct (zero relay bandwidth!)
-    if ((routeMode === 'auto' || routeMode === 'p2p') && ipv6s.length > 0) {
+    // Stage 2: Public IPv6 Direct for Home LAN hosts when away from home
+    if ((routeMode === 'auto' || routeMode === 'p2p') && lanIPs.length > 0 && ipv6s.length > 0) {
       this.cb.onStatus?.('connecting', `[2/4] 尝试公网 IPv6 直连 ([${ipv6s[0]}]:${port})...`);
       try {
         const transport = await raceDirectWS(
@@ -966,13 +1045,20 @@ export class WangControlSession {
     }
 
     if (candidateRelays.length === 0) {
-      const hostHint = lanIPs[0] ? `${lanIPs[0]}:${port}` : ipv6s[0] ? `[${ipv6s[0]}]:${port}` : undefined;
+      const hostHint = lanIPs[0]
+        ? `${lanIPs[0]}:${port}`
+        : autoPublicV4
+        ? `${device.public_ip}:${port}`
+        : ipv6s[0]
+        ? `[${ipv6s[0]}]:${port}`
+        : undefined;
       throw new Error(formatDirectErrorFriendly(lastDirectErr, hostHint));
     }
 
     // Stage 3: WebRTC P2P NAT Traversal Direct (tries up to 2 lowest-RTT online relays for signaling)
     if (routeMode === 'auto' || routeMode === 'p2p') {
       const p2pTargets = routeMode === 'p2p' ? candidateRelays : candidateRelays.slice(0, 2);
+      const p2pTimeout = routeMode === 'p2p' ? 7000 : autoPublicV4 ? 3000 : 4800;
       let lastP2PErr = '';
       for (let i = 0; i < p2pTargets.length; i++) {
         const ep = p2pTargets[i];
@@ -984,7 +1070,7 @@ export class WangControlSession {
             : '[3/4] 正在尝试 WebRTC P2P 打洞直连...'
         );
         try {
-          const p2p = await dialWebRTCP2P(device.id, ep.url, ep.secret, routeMode === 'p2p' ? 7000 : 4800);
+          const p2p = await dialWebRTCP2P(device.id, ep.url, ep.secret, p2pTimeout);
           return { transport: p2p, kind: 'P2P' };
         } catch (e) {
           lastP2PErr = e instanceof Error ? e.message : String(e);
@@ -1005,14 +1091,18 @@ export class WangControlSession {
     relayName?: string;
     relayUrl?: string;
   }> {
-    const { device } = this.params;
+    const { device, routeMode } = this.params;
+    const selfRelayKey = device.self_relay_url ? normalizeRelayKey(device.self_relay_url) : '';
     const relayErrors: string[] = [];
     for (let i = 0; i < candidateRelays.length; i++) {
       const ep = candidateRelays[i];
       const label = ep.name?.trim() || ep.url.replace(/^wss?:\/\//i, '');
+      const isSelfDirect = Boolean(selfRelayKey && normalizeRelayKey(ep.url) === selfRelayKey && routeMode !== 'relay');
       this.cb.onStatus?.(
         'connecting',
-        candidateRelays.length > 1
+        isSelfDirect
+          ? `正在直连本机节点（${label}）...`
+          : candidateRelays.length > 1
           ? `[4/4] 尝试中转 VPS (${i + 1}/${candidateRelays.length} · ${label})...`
           : '[4/4] 切换至海外中转 VPS 加密保底通道...'
       );
@@ -1040,7 +1130,13 @@ export class WangControlSession {
           `${wsBase}/ws/tunnel?sid=${encodeURIComponent(session_id)}&role=client`,
           10000
         );
-        return { transport: new WSClientTransport(ws), kind: 'Relay', relayName: label, relayUrl: ep.url };
+        // Connecting to a Relay VPS's own public/TLS endpoint is a direct 1-hop connection (no external hop)!
+        return {
+          transport: new WSClientTransport(ws),
+          kind: isSelfDirect ? 'Direct' : 'Relay',
+          relayName: label,
+          relayUrl: ep.url,
+        };
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);
         relayErrors.push(candidateRelays.length > 1 ? `${label}: ${reason}` : `中转 VPS ${reason}`);

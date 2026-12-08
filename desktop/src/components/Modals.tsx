@@ -121,7 +121,9 @@ function buildNewAgentDeployCommand(
   const cleanRepo = (repo || 'wwintj/wangcontrol').trim();
   const active = relays.filter((r) => r.enabled && r.url.trim());
   const groupName = (opts?.group || 'Overseas VPS').trim() || 'Overseas VPS';
-  const args: string[] = ['install-agent', '--no-lan', '--group', shellSafeArg(groupName)];
+  // Public VPS defaults to direct-first TCP 17890 (E2EE mutual-auth, LAN UDP beacon disabled),
+  // with mounted relays as automatic fallback & manual acceleration routes.
+  const args: string[] = ['install-agent', '--no-beacon', '--group', shellSafeArg(groupName)];
   if (opts?.name && opts.name.trim()) {
     args.push('--name', shellSafeArg(opts.name.trim()));
   }
@@ -1195,7 +1197,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <span>接入新的普通被控 VPS</span>
                         </div>
                         <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
-                          免域名、免证书、免开端口：复制命令粘贴到新 Ubuntu / Debian VPS 执行，自动挂载上方全部 {enabledRelayCount} 台中转
+                          免域名、免证书：复制命令粘贴到新 Ubuntu / Debian VPS 执行，默认优先公网直连（TCP 17890 全程端到端加密），不通时自动通过上方 {enabledRelayCount} 台中转兜底
                         </div>
                       </div>
                       <button
@@ -1678,13 +1680,13 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
         {mode === 'vps' ? (
           <>
             <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
-              通过你现有的中转反向接入：<b>0 入站端口、免域名/证书/DDNS、支持动态 IP 与 NAT</b>，Debian / Ubuntu（有无 sudo 均可）粘贴回车 10 秒自动上线。
+              默认开启<b>公网直连优先（TCP 17890 端到端加密）</b>，遇安全组拦截或动态 IP 时自动无缝回退中转，免域名/证书，Debian / Ubuntu 粘贴回车 10 秒自动上线。
             </div>
 
             {activeRelays.length === 0 ? (
               <div className="settings-group-card" style={{ marginBottom: 12 }}>
                 <div className="modal-feedback err" style={{ marginTop: 0, marginBottom: 10 }}>
-                  当前尚未启用任何中转 VPS，请先配置至少 1 台中转节点，之后所有新 VPS 都可免开端口一键挂入。
+                  当前尚未启用任何中转 VPS，建议先配置至少 1 台中转节点用于发现上线与自动容灾兜底。
                 </div>
                 {onOpenRelaySettings && (
                   <button type="button" className="btn btn-primary btn-sm" onClick={onOpenRelaySettings}>

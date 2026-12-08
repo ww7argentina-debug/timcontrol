@@ -392,11 +392,27 @@ export class MultiRelayPool {
 
     const isLoopbackIP = (ip?: string) =>
       ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    const urlHostname = (raw?: string): string => {
+      const s = (raw || '').trim();
+      if (!s) return '';
+      try {
+        const u = new URL(/^[a-z]+:\/\//i.test(s) ? s : `wss://${s}`);
+        return u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      } catch {
+        return '';
+      }
+    };
 
     // Recompute live relay-host membership from current snapshots so promoting or demoting
     // a VPS immediately updates its sidebar group without requiring an app restart.
     const liveRelayIds = new Set<string>();
     const liveLoopbackUrlById = new Map<string, string>();
+    const relayUrlByHost = new Map<string, string>();
+    for (const entry of this.entries) {
+      const epKey = normalizeRelayKey(entry.url);
+      const h = urlHostname(entry.url);
+      if (h && epKey) relayUrlByHost.set(h, epKey);
+    }
     for (const entry of this.entries) {
       const devs = this.devicesByRelay.get(entry.id) || [];
       const epKey = normalizeRelayKey(entry.url);
@@ -406,6 +422,10 @@ export class MultiRelayPool {
           liveLoopbackUrlById.set(d.id, epKey);
         } else if (d.is_relay_host) {
           liveRelayIds.add(d.id);
+          const matchedSelf = d.public_ip ? relayUrlByHost.get(d.public_ip.toLowerCase()) : undefined;
+          if (matchedSelf && !liveLoopbackUrlById.has(d.id)) {
+            liveLoopbackUrlById.set(d.id, matchedSelf);
+          }
         }
       }
     }
@@ -458,8 +478,15 @@ export class MultiRelayPool {
             (!prev.telemetry || (d.telemetry.sampled_at || 0) >= (prev.telemetry.sampled_at || 0))
               ? d.telemetry
               : prev.telemetry;
+          const bestPublicIP =
+            d.public_ip && !isLoopbackIP(d.public_ip)
+              ? d.public_ip
+              : prev.public_ip && !isLoopbackIP(prev.public_ip)
+              ? prev.public_ip
+              : (preferNew ? d.public_ip : prev.public_ip);
           cur.dev = {
             ...(preferNew ? d : prev),
+            public_ip: bestPublicIP,
             lan_ips: mergedIPs,
             ipv6s: mergedIPv6s,
             online: Boolean(prev.online || d.online),

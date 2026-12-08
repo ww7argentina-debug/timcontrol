@@ -23,8 +23,9 @@ func main() {
 	accessSecret := flag.String("access-secret", "", "E2EE access secret for connecting from Mac")
 	deviceName := flag.String("name", "", "friendly device name")
 	group := flag.String("group", "", "device group (e.g. 'Unraid VM', 'Home LAN', 'Overseas VPS')")
-	lanPort := flag.Int("lan-port", 0, "local LAN direct port (default 17890)")
-	noLan := flag.Bool("no-lan", false, "disable direct LAN listener & UDP beacon (recommended for public VPS behind relay)")
+	lanPort := flag.Int("lan-port", 0, "local LAN/direct TCP port (default 17890)")
+	noLan := flag.Bool("no-lan", false, "disable direct TCP listener & UDP beacon (relay-only mode)")
+	noBeacon := flag.Bool("no-beacon", false, "disable LAN UDP beacon while keeping direct TCP port active (recommended for public VPS)")
 	githubRepo := flag.String("github-repo", "", "GitHub repository owner/name for one-click upgrades")
 	githubToken := flag.String("github-token", "", "GitHub token for private repo release upgrades")
 	forceUpgrade := flag.Bool("force", false, "force reinstall even if already on latest version")
@@ -110,9 +111,18 @@ func main() {
 	if *lanPort > 0 {
 		cfg.LANPort = *lanPort
 	}
+	if *noBeacon {
+		cfg.EnableLAN = true
+		cfg.EnableBeacon = false
+		cfg.DirectPolicy = "enabled"
+		if cfg.LANPort <= 0 {
+			cfg.LANPort = config.DefaultAgentPort
+		}
+	}
 	if *noLan {
 		cfg.EnableLAN = false
 		cfg.EnableBeacon = false
+		cfg.DirectPolicy = "disabled"
 	}
 	if *githubRepo != "" {
 		cfg.GitHubRepo = *githubRepo

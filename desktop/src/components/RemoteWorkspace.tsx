@@ -2410,13 +2410,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             const lanDesc = localMediumLabel
               ? `本机 ${localMediumLabel}${localPortSuffix} 局域网直连${remoteNicText}`
               : `局域网直连${remoteNicText}`;
+            const directDesc = tab.device.is_relay_host
+              ? `直连本机节点（${tab.device.name}）`
+              : tab.directEndpoint
+              ? `公网 IPv4 / DDNS 直连 (${tab.directEndpoint})`
+              : tab.device.public_ip
+              ? `公网 IPv4 直连 (${tab.device.public_ip}:${tab.device.lan_port || 17890})`
+              : '公网直连';
             return (
               <button
                 type="button"
                 className={`badge badge-btn badge-net-pill ${showFpsInPill ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
                 disabled={status !== 'connected' || probingPing}
                 onClick={() => void handlePingNow()}
-                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? lanDesc : transport === 'Direct' ? `公网 IPv4 / DDNS 直连 (${tab.directEndpoint || ''})` : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? lanDesc : transport === 'Direct' ? directDesc : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
               >
                 {probingPing ? (
                   <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />

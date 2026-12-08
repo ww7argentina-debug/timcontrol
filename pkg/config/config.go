@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "1.2.1"
+	Version           = "1.2.2"
 	DefaultGitHubRepo = "wwintj/wangcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -60,9 +60,10 @@ type AgentConfig struct {
 	RelaySecret  string          `json:"relay_secret"`     // primary/default relay secret
 	Relays       []RelayEndpoint `json:"relays,omitempty"` // optional additional relays for active-active multi-relay
 	AccessSecret string          `json:"access_secret"`    // E2EE secret shared only between your Mac and this Agent
-	LANPort      int             `json:"lan_port"`         // local direct-connect WebSocket port (default 17890)
-	EnableLAN    bool            `json:"enable_lan"`       // allow ultra-low-latency direct LAN connection
-	EnableBeacon bool            `json:"enable_beacon"`    // broadcast presence on local LAN UDP 17891
+	LANPort      int             `json:"lan_port"`                // direct-connect WebSocket port (default 17890)
+	EnableLAN    bool            `json:"enable_lan"`              // allow ultra-low-latency direct TCP connection
+	EnableBeacon bool            `json:"enable_beacon"`           // broadcast presence on local LAN UDP 17891
+	DirectPolicy string          `json:"direct_policy,omitempty"` // ""=auto, "enabled"=direct TCP on, "disabled"=relay-only (--no-lan)
 	GitHubRepo   string          `json:"github_repo,omitempty"`
 	GitHubToken  string          `json:"github_token,omitempty"`
 	ProbeTargets []ProbeTarget   `json:"probe_targets,omitempty"`
