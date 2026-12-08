@@ -63,12 +63,14 @@ type pendingTunnel struct {
 type Server struct {
 	secret string
 
-	mu      sync.RWMutex
-	devices map[string]*protocol.DeviceInfo
-	agents  map[string]*agentConn
-	clients map[*clientSub]struct{}
-	tunnels map[string]*pendingTunnel
-	p2pWait map[string]chan protocol.RelayEnvelope
+	mu        sync.RWMutex
+	devices   map[string]*protocol.DeviceInfo
+	agents    map[string]*agentConn
+	clients   map[*clientSub]struct{}
+	tunnels   map[string]*pendingTunnel
+	p2pWait   map[string]chan protocol.RelayEnvelope
+	vaultPath string
+	vault     *EncryptedVault
 }
 
 func NewServer(relaySecret string) *Server {
@@ -107,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/devices", s.withCORS(s.handleListDevices))
 	mux.HandleFunc("/api/tunnels", s.withCORS(s.handleCreateTunnel))
 	mux.HandleFunc("/api/p2p/offer", s.withCORS(s.handleP2POffer))
+	mux.HandleFunc("/api/vault", s.withCORS(s.handleVault))
 	mux.HandleFunc("/ws/agent", s.handleAgentWS)
 	mux.HandleFunc("/ws/client", s.handleClientWS)
 	mux.HandleFunc("/ws/tunnel", s.handleTunnelWS)
@@ -117,7 +120,7 @@ func (s *Server) withCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Relay-Secret")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -139,6 +142,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version":        config.Version,
 		"online_devices": online,
 		"total_devices":  total,
+		"vault_support":  true,
 	})
 }
 

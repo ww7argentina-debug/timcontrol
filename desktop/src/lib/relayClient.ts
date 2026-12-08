@@ -64,6 +64,13 @@ const RELAY_CONNECT_TIMEOUT_MS = 10_000;
 const RELAY_PING_INTERVAL_MS = 10_000;
 const RELAY_PONG_TIMEOUT_MS = 30_000;
 
+export interface VaultUpdateNotice {
+  rev: number;
+  updated_at: number;
+  updated_by?: string;
+  device_id?: string;
+}
+
 export class RelaySubscriber {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
@@ -77,7 +84,8 @@ export class RelaySubscriber {
     private relayUrl: string,
     private relaySecret: string,
     private onDevices: (devices: DeviceInfo[]) => void,
-    private onStatus: (connected: boolean, info: string, rttMs?: number) => void
+    private onStatus: (connected: boolean, info: string, rttMs?: number) => void,
+    private onVaultUpdated?: (notice: VaultUpdateNotice) => void
   ) {}
 
   public start(): void {
@@ -238,9 +246,12 @@ export class RelaySubscriber {
             type: string;
             devices?: DeviceInfo[];
             timestamp?: number;
+            vault_meta?: VaultUpdateNotice;
           };
           if (msg.type === 'device_list' && Array.isArray(msg.devices)) {
             this.onDevices(msg.devices.map((d) => ({ ...d, source: 'relay' })));
+          } else if (msg.type === 'vault_updated' && msg.vault_meta) {
+            this.onVaultUpdated?.(msg.vault_meta);
           } else if (msg.type === 'pong' && typeof msg.timestamp === 'number' && msg.timestamp > 0) {
             const sample = Math.max(1, Math.min(9999, Math.round(Date.now() - msg.timestamp)));
             this.rttMs =
@@ -288,7 +299,8 @@ export class MultiRelayPool {
       anyConnected: boolean,
       summary: string,
       byId: Record<string, RelayNodeStatus>
-    ) => void
+    ) => void,
+    private readonly onVaultUpdated?: (notice: VaultUpdateNotice) => void
   ) {}
 
   public start(): void {
@@ -328,6 +340,10 @@ export class MultiRelayPool {
             }
           }
           this.emitStatus();
+        },
+        (notice) => {
+          if (this.stopped) return;
+          this.onVaultUpdated?.(notice);
         }
       );
       this.subscribers.push({ entry, sub });

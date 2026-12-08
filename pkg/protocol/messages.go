@@ -139,6 +139,14 @@ type DeviceInfo struct {
 }
 
 // RelayEnvelope is used on the control WebSockets between Agent/Client and Relay.
+// VaultNotice carries non-sensitive metadata when an E2EE synced vault changes on a relay.
+type VaultNotice struct {
+	Rev       int64  `json:"rev"`
+	UpdatedAt int64  `json:"updated_at"`
+	UpdatedBy string `json:"updated_by,omitempty"`
+	DeviceID  string `json:"device_id,omitempty"`
+}
+
 type RelayEnvelope struct {
 	Type        string       `json:"type"`
 	RelaySecret string       `json:"relay_secret,omitempty"`
@@ -149,6 +157,7 @@ type RelayEnvelope struct {
 	SDP         string       `json:"sdp,omitempty"`
 	Error       string       `json:"error,omitempty"`
 	Timestamp   int64        `json:"timestamp,omitempty"`
+	VaultMeta   *VaultNotice `json:"vault_meta,omitempty"`
 }
 
 // AuthInit is sent in plaintext as the first tunnel message (Client -> Agent) to establish E2EE.

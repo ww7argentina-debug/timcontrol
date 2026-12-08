@@ -41,6 +41,7 @@ import {
   RegionFlag,
 } from '../lib/regions';
 import { DotGlobe, GlobeClusterPin } from './DotGlobe';
+import { notifyLocalVaultChanged, VAULT_APPLIED_EVENT } from '../lib/vault';
 
 export interface NodeLocalMeta {
   regionCode?: string; // "AUTO" | "" | ISO-2 | "LAN"
@@ -344,11 +345,24 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    const onVaultApplied = () => {
+      setCustomOrder(loadFleetOrder());
+      setHeroCollapsed(loadHeroCollapsed());
+      setTheme(loadFleetTheme());
+      setNodeMetaMap(loadNodeMetaMap());
+      setProbeTargets(loadSavedProbeTargets());
+    };
+    window.addEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
+    return () => window.removeEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
+  }, []);
+
   const toggleHeroCollapsed = () => {
     setHeroCollapsed((prev) => {
       const next = !prev;
       try {
         localStorage.setItem(FLEET_HERO_COLLAPSED_KEY, next ? '1' : '0');
+        notifyLocalVaultChanged();
       } catch {
         // ignore
       }
@@ -360,6 +374,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
     setCustomOrder([]);
     try {
       localStorage.removeItem(FLEET_ORDER_KEY);
+      notifyLocalVaultChanged();
     } catch {
       // ignore
     }
@@ -370,6 +385,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       const next = prev === 'dark' ? 'light' : 'dark';
       try {
         localStorage.setItem(FLEET_THEME_KEY, next);
+        notifyLocalVaultChanged();
       } catch {
         // ignore
       }
@@ -382,6 +398,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       const updated = { ...prev, [deviceId]: nextMeta };
       try {
         localStorage.setItem(NODE_META_KEY, JSON.stringify(updated));
+        notifyLocalVaultChanged();
       } catch {
         // ignore
       }
@@ -794,6 +811,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
             setCustomOrder(ids);
             try {
               localStorage.setItem(FLEET_ORDER_KEY, JSON.stringify(ids));
+              notifyLocalVaultChanged();
             } catch {
               // ignore
             }
@@ -1934,6 +1952,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
             setProbeTargets(nextTargets);
             try {
               localStorage.setItem(PROBE_TARGETS_KEY, JSON.stringify(nextTargets));
+              notifyLocalVaultChanged();
             } catch {
               // ignore
             }

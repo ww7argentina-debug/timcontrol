@@ -145,6 +145,49 @@ declare global {
       tunnelStop?: (ruleId: string) => Promise<{ ok: boolean }>;
       onTunnelEvent?: (listener: (ev: MainTunnelEvent) => void) => () => void;
       openLocalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+      openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+      getHostname?: () => Promise<string>;
+      vaultSecretSet?: (
+        key: string,
+        value: string
+      ) => Promise<{ ok: boolean; encrypted?: boolean; error?: string }>;
+      vaultSecretGet?: (key: string) => Promise<string>;
+      vaultSecretDel?: (key: string) => Promise<{ ok: boolean; error?: string }>;
+      vaultExportFile?: (
+        defaultName: string,
+        content: string
+      ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
+      vaultImportFile?: () => Promise<{
+        ok: boolean;
+        canceled?: boolean;
+        filePath?: string;
+        content?: string;
+        error?: string;
+      }>;
+      vaultPickMirrorDir?: () => Promise<{ ok: boolean; canceled?: boolean; dirPath?: string }>;
+      vaultWriteMirror?: (
+        dirPath: string,
+        content: string
+      ) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+      vaultReadMirror?: (
+        dirPath: string
+      ) => Promise<{ ok: boolean; exists?: boolean; filePath?: string; content?: string; error?: string }>;
+      gdriveStatus?: () => Promise<{ connected: boolean; email?: string; clientId?: string }>;
+      gdriveDisconnect?: () => Promise<{ ok: boolean }>;
+      gdriveAuth?: (opts: {
+        clientId: string;
+        clientSecret?: string;
+      }) => Promise<{ ok: boolean; email?: string; error?: string }>;
+      gdriveUploadVault?: (
+        content: string
+      ) => Promise<{ ok: boolean; fileId?: string; modifiedTime?: string; error?: string }>;
+      gdriveDownloadVault?: () => Promise<{
+        ok: boolean;
+        exists?: boolean;
+        content?: string;
+        modifiedTime?: string;
+        error?: string;
+      }>;
     };
   }
 }

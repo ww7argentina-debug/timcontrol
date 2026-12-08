@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Copy,
   Eye,
   EyeOff,
@@ -31,8 +32,10 @@ import { AgentRenameOutcome, AgentUpgradeOutcome, RelayEnvInspectOutcome, RelayR
 import { DetectedCert, DeviceInfo, RelayEnvInfo } from '../lib/protocol';
 import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
+import { VaultSyncApi } from '../lib/vault';
+import { SyncSettingsPane } from './SyncSettingsPane';
 
-export type SettingsTab = 'security' | 'relay' | 'update';
+export type SettingsTab = 'security' | 'relay' | 'sync' | 'update';
 
 function generateRandomSecret(bytesLen = 8): string {
   const bytes = new Uint8Array(bytesLen);
@@ -243,6 +246,7 @@ interface SettingsModalProps {
     relays: RelayEntry[],
     targetIds?: string[]
   ) => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }>;
+  vaultSync?: VaultSyncApi;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -271,6 +275,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   hostUpgradeTargets = [],
   onUpgradeHost,
   onSyncRelaysToHosts,
+  vaultSync,
   onSave,
   onClose,
 }) => {
@@ -693,6 +698,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ? '在家优先局域网零延迟直连，外出自动按下方优先级连接并故障切换'
           : '仅局域网使用时无需配置；添加 1 台或多台公网 VPS 即可外出穿透与自动容灾',
     },
+    sync: {
+      title: '端到端加密同步与备份',
+      subtitle: 'Mac ↔ Windows 自动秒级同步，支持多中转镜像、Google 云盘授权与本地云盘双写',
+    },
     update: {
       title: '软件更新',
       subtitle: '检查并一键安装最新版 WANG Control 客户端',
@@ -740,6 +749,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     title={`已启用 ${enabledRelayCount} 台中转 VPS`}
                   >
                     {enabledRelayCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className={`settings-nav-item ${activeTab === 'sync' ? 'active' : ''}`}
+                onClick={() => setActiveTab('sync')}
+              >
+                <span className="settings-nav-icon blue">
+                  <Cloud size={13} />
+                </span>
+                <span className="settings-nav-label">同步与备份</span>
+                {vaultSync?.meta.enabled && vaultSync.unlocked && (
+                  <span className="settings-nav-pill" title="端到端加密自动同步已开启">
+                    开
                   </span>
                 )}
               </button>
@@ -1259,6 +1284,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   提示：中转密钥仅用于节点认证，中转全程无法解密画面、键鼠与终端内容；新增或更换中转后，点上方按钮即可一键同步到所有在线被控端。
                 </div>
               </>
+            )}
+
+            {activeTab === 'sync' && vaultSync && (
+              <SyncSettingsPane vaultSync={vaultSync} enabledRelayCount={enabledRelayCount} />
             )}
 
             {activeTab === 'update' && (

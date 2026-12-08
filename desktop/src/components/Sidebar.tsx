@@ -30,6 +30,7 @@ import {
 import { DeviceInfo } from '../lib/protocol';
 import { canAutoPublicDirect, isPublicIPv4, TransportKind } from '../lib/connection';
 import { isHomeLanDevice, isUnraidDevice } from '../lib/regions';
+import { notifyLocalVaultChanged, VAULT_APPLIED_EVENT } from '../lib/vault';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { RelayEntry, RouteMode, TabViewKind } from '../types';
 import { SettingsTab } from './Modals';
@@ -366,12 +367,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       const next = { ...prev, [groupName]: !prev[groupName] };
       try {
         localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(next));
+        notifyLocalVaultChanged();
       } catch {
         // ignore
       }
       return next;
     });
   };
+  useEffect(() => {
+    const onVaultApplied = () => {
+      setCollapsedGroups(loadCollapsedGroups());
+      setDeviceOrder(loadDeviceOrder());
+      setGroupOrder(loadGroupOrder());
+    };
+    window.addEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
+    return () => window.removeEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
+  }, []);
   const [confirmDisconnectAll, setConfirmDisconnectAll] = useState(false);
   const confirmAllTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -651,6 +662,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     const next = { ...prev, [active.groupName]: ids };
                     try {
                       localStorage.setItem(DEVICE_ORDER_KEY, JSON.stringify(next));
+                      notifyLocalVaultChanged();
                     } catch {
                       // ignore
                     }
@@ -670,6 +682,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setGroupOrder(keys);
                 try {
                   localStorage.setItem(GROUP_ORDER_KEY, JSON.stringify(keys));
+                  notifyLocalVaultChanged();
                 } catch {
                   // ignore
                 }

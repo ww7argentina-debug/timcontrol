@@ -17,6 +17,7 @@ import {
 import { WangControlSession } from '../lib/connection';
 import { DeviceInfo, LanNetworkInfo, TunnelCloseMsg, TunnelReadyMsg } from '../lib/protocol';
 import { isUnraidDevice } from '../lib/regions';
+import { notifyLocalVaultChanged, VAULT_APPLIED_EVENT } from '../lib/vault';
 import { EmbeddedWebSession, QuickWebTargetItem } from './EmbeddedWebView';
 
 export interface SavedTunnelRule {
@@ -77,6 +78,7 @@ function saveRulesForDevice(deviceId: string, rules: SavedTunnelRule[]): void {
     const map = raw ? (JSON.parse(raw) as Record<string, SavedTunnelRule[]>) : {};
     map[deviceId] = rules;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    notifyLocalVaultChanged();
   } catch {
     // ignore
   }
@@ -106,6 +108,11 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
   const [lanInfo, setLanInfo] = useState<LanNetworkInfo | null>(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [savedRules, setSavedRules] = useState<SavedTunnelRule[]>(() => loadSavedRules(device.id));
+  useEffect(() => {
+    const onVaultApplied = () => setSavedRules(loadSavedRules(device.id));
+    window.addEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
+    return () => window.removeEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
+  }, [device.id]);
   const [activeTunnels, setActiveTunnels] = useState<Record<string, ActiveTunnelState>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);

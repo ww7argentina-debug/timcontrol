@@ -14,7 +14,27 @@ import {
   TransportKind,
 } from './lib/connection';
 import { isHomeLanDevice, isUnraidDevice } from './lib/regions';
-import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
+import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList, VaultUpdateNotice } from './lib/relayClient';
+import {
+  applyVaultPayload,
+  collectLocalVaultPayload,
+  decryptVault,
+  EncryptedVaultEnvelope,
+  encryptVault,
+  fetchVaultFromRelays,
+  loadSyncMeta,
+  mergeVaultPayloads,
+  parseEncryptedVaultEnvelope,
+  pushVaultToRelays,
+  RelayVaultNodeResult,
+  saveSyncMeta,
+  SyncMeta,
+  VAULT_LOCAL_CHANGE_EVENT,
+  VaultEnableResult,
+  VaultPayload,
+  VaultProbeRemoteInfo,
+  VaultSyncApi,
+} from './lib/vault';
 import { compareVersions, normalizeVersion } from './lib/version';
 import { AppSettings, LanProbeStatus, ManualDevice, OpenTab, RelayEntry, RouteMode, TabViewKind } from './types';
 import { Sidebar } from './components/Sidebar';
@@ -462,6 +482,7 @@ export const App: React.FC = () => {
     const normalized = normalizeSettings(next);
     setSettings(normalized);
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
+    scheduleVaultAutoPushRef.current();
   };
 
   const saveDeviceSecret = (deviceId: string, secret: string) => {
@@ -479,19 +500,692 @@ export const App: React.FC = () => {
     if (secret) {
       setTabs((prev) => prev.map((t) => (t.device.id === deviceId ? { ...t, accessSecret: secret } : t)));
     }
+    scheduleVaultAutoPushRef.current();
   };
 
   const addManualDevice = (dev: ManualDevice) => {
     const next = [...manualDevices, dev];
     setManualDevices(next);
     localStorage.setItem(MANUAL_KEY, JSON.stringify(next));
+    scheduleVaultAutoPushRef.current();
   };
 
   const removeManualDevice = (id: string) => {
     const next = manualDevices.filter((d) => d.id !== id);
     setManualDevices(next);
     localStorage.setItem(MANUAL_KEY, JSON.stringify(next));
+    scheduleVaultAutoPushRef.current();
   };
+
+  // --- Unified E2EE Config Sync Controller (Multi-Relay + Google Drive + Local Cloud Mirror + .wangvault) ---
+  const [syncMeta, setSyncMeta] = useState<SyncMeta>(loadSyncMeta);
+  const syncMetaRef = useRef<SyncMeta>(syncMeta);
+  syncMetaRef.current = syncMeta;
+  const [syncUnlocked, setSyncUnlocked] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncRelayResults, setSyncRelayResults] = useState<RelayVaultNodeResult[]>([]);
+  const [gdriveStatus, setGdriveStatus] = useState<{ connected: boolean; email: string }>({
+    connected: false,
+    email: '',
+  });
+  const syncPassphraseRef = useRef('');
+  const applyingVaultRef = useRef(false);
+  const pendingPushTimerRef = useRef<number | null>(null);
+  const initialVaultSyncDoneRef = useRef(false);
+  const scheduleVaultAutoPushRef = useRef<() => void>(() => {});
+  const handleVaultNoticeRef = useRef<(notice: VaultUpdateNotice) => void>(() => {});
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const deviceSecretsRef = useRef(deviceSecrets);
+  deviceSecretsRef.current = deviceSecrets;
+  const manualDevicesRef = useRef(manualDevices);
+  manualDevicesRef.current = manualDevices;
+  const directEndpointsRef = useRef(directEndpoints);
+  directEndpointsRef.current = directEndpoints;
+
+  const updateSyncMeta = useCallback((patch: Partial<SyncMeta>) => {
+    setSyncMeta((prev) => {
+      const next = { ...prev, ...patch };
+      syncMetaRef.current = next;
+      saveSyncMeta(next);
+      return next;
+    });
+  }, []);
+
+  const applyPayloadLocally = useCallback(
+    (payload: VaultPayload, newRev?: number, updatedBy?: string) => {
+      applyingVaultRef.current = true;
+      const applied = applyVaultPayload(payload, settingsRef.current);
+      setSettings(applied.nextSettings);
+      settingsRef.current = applied.nextSettings;
+      setDeviceSecrets(applied.nextDeviceSecrets);
+      deviceSecretsRef.current = applied.nextDeviceSecrets;
+      setManualDevices(applied.nextManualDevices);
+      manualDevicesRef.current = applied.nextManualDevices;
+      setDirectEndpoints(applied.nextDirectEndpoints);
+      directEndpointsRef.current = applied.nextDirectEndpoints;
+      setTabs((prev) =>
+        prev.map((t) => {
+          const sec = applied.nextDeviceSecrets[t.device.id];
+          const ep = applied.nextDirectEndpoints[t.device.id];
+          return {
+            ...t,
+            accessSecret: sec || t.accessSecret,
+            directEndpoint: ep || t.directEndpoint,
+          };
+        })
+      );
+      const metaPatch: Partial<SyncMeta> = {
+        lastSyncAt: Date.now(),
+      };
+      if (typeof newRev === 'number' && newRev > 0) metaPatch.lastRev = newRev;
+      if (updatedBy) metaPatch.lastUpdatedBy = updatedBy;
+      if (applied.updatedOAuth?.client_id && !syncMetaRef.current.gdriveClientId) {
+        metaPatch.gdriveClientId = applied.updatedOAuth.client_id;
+        if (applied.updatedOAuth.client_secret) {
+          metaPatch.gdriveClientSecret = applied.updatedOAuth.client_secret;
+        }
+      }
+      updateSyncMeta(metaPatch);
+      window.setTimeout(() => {
+        applyingVaultRef.current = false;
+      }, 250);
+    },
+    [updateSyncMeta]
+  );
+
+  const pushCurrentVaultEverywhere = useCallback(
+    async (opts?: { passphrase?: string; force?: boolean; silent?: boolean }) => {
+      const pass = (opts?.passphrase || syncPassphraseRef.current).trim();
+      if (!pass) {
+        return { ok: false, error: '尚未解锁同步主密码' };
+      }
+      const meta = syncMetaRef.current;
+      const payload = collectLocalVaultPayload(
+        settingsRef.current,
+        deviceSecretsRef.current,
+        manualDevicesRef.current,
+        directEndpointsRef.current,
+        meta
+      );
+      const nextRev = Math.max(1, (meta.lastRev || 0) + 1);
+      const envelope = await encryptVault(payload, pass, {
+        rev: nextRev,
+        updatedBy: meta.clientLabel,
+        deviceId: meta.clientDeviceId,
+      });
+
+      const activeRelays = getEnabledRelays(settingsRef.current);
+      let finalEnvelope = envelope;
+      let relayOk = 0;
+
+      if (meta.autoRelay && activeRelays.length > 0) {
+        const res = await pushVaultToRelays(activeRelays, envelope, {
+          expectedRev: meta.lastRev || 0,
+          force: opts?.force,
+        });
+        setSyncRelayResults(res.results);
+        if (res.conflictVault && !opts?.force) {
+          // Non-destructive conflict resolution: decrypt remote, smart-merge, bump rev, force-push!
+          try {
+            const remotePayload = await decryptVault(res.conflictVault, pass);
+            const merged = mergeVaultPayloads(payload, remotePayload);
+            const mergedRev = Math.max(res.conflictVault.rev, nextRev) + 1;
+            const mergedEnv = await encryptVault(merged, pass, {
+              rev: mergedRev,
+              updatedBy: meta.clientLabel,
+              deviceId: meta.clientDeviceId,
+            });
+            const res2 = await pushVaultToRelays(activeRelays, mergedEnv, { force: true });
+            setSyncRelayResults(res2.results);
+            relayOk = res2.succeededCount;
+            finalEnvelope = mergedEnv;
+            applyPayloadLocally(merged, mergedRev, meta.clientLabel);
+          } catch (mergeErr) {
+            return {
+              ok: false,
+              error: `检测到云端冲突且自动合并失败：${mergeErr instanceof Error ? mergeErr.message : String(mergeErr)}`,
+            };
+          }
+        } else {
+          relayOk = res.succeededCount;
+        }
+      }
+
+      const envelopeJson = JSON.stringify(finalEnvelope, null, 2);
+      const notes: string[] = [];
+      if (meta.autoRelay && activeRelays.length > 0) {
+        notes.push(`中转 ${relayOk}/${activeRelays.length}`);
+      }
+
+      if (meta.autoGDrive && window.wangcontrol?.gdriveUploadVault) {
+        const gd = await window.wangcontrol.gdriveUploadVault(envelopeJson);
+        if (gd.ok) {
+          notes.push('Google 云盘已备份');
+        } else if (!opts?.silent && gd.error) {
+          notes.push(`Google 云盘失败(${gd.error})`);
+        }
+      }
+
+      if (meta.autoMirrorDir && meta.mirrorDir && window.wangcontrol?.vaultWriteMirror) {
+        const mr = await window.wangcontrol.vaultWriteMirror(meta.mirrorDir, envelopeJson);
+        if (mr.ok) {
+          notes.push('本地网盘目录已双写');
+        }
+      }
+
+      updateSyncMeta({
+        lastRev: finalEnvelope.rev,
+        lastSyncAt: Date.now(),
+        lastUpdatedBy: meta.clientLabel,
+      });
+      return {
+        ok: true,
+        message: `已加密同步 rev #${finalEnvelope.rev}${notes.length ? `（${notes.join(' · ')}）` : ''}`,
+      };
+    },
+    [applyPayloadLocally, updateSyncMeta]
+  );
+
+  const pullAndMergeFromCloud = useCallback(
+    async (opts?: { passphrase?: string; preferMode?: 'merge' | 'replace'; silent?: boolean }) => {
+      const pass = (opts?.passphrase || syncPassphraseRef.current).trim();
+      if (!pass) return { ok: false, error: '尚未解锁同步主密码' };
+      const meta = syncMetaRef.current;
+      const activeRelays = getEnabledRelays(settingsRef.current);
+
+      let best: EncryptedVaultEnvelope | null = null;
+      let bestSource: 'relay' | 'gdrive' | 'mirror' = 'relay';
+      let relayResults: RelayVaultNodeResult[] = [];
+
+      if (activeRelays.length > 0) {
+        const fetched = await fetchVaultFromRelays(activeRelays);
+        relayResults = fetched.results;
+        setSyncRelayResults(relayResults);
+        if (fetched.best) {
+          best = fetched.best;
+          bestSource = 'relay';
+        }
+      }
+
+      if (meta.autoGDrive && window.wangcontrol?.gdriveDownloadVault) {
+        const gd = await window.wangcontrol.gdriveDownloadVault();
+        if (gd.ok && gd.exists && gd.content) {
+          try {
+            const gdEnv = parseEncryptedVaultEnvelope(gd.content);
+            if (!best || gdEnv.rev > best.rev || (gdEnv.rev === best.rev && gdEnv.updated_at > best.updated_at)) {
+              best = gdEnv;
+              bestSource = 'gdrive';
+            }
+          } catch {
+            // ignore malformed external file
+          }
+        }
+      }
+
+      if (!best) {
+        return { ok: true, updated: false, message: '云端暂无已保存的配置库' };
+      }
+
+      // Heal any relays that lagged behind the highest revision
+      if (bestSource === 'relay' && relayResults.some((r) => (r.status === 'empty' || (r.status === 'ok' && (r.rev || 0) < best!.rev)))) {
+        const lagging = activeRelays.filter((r) => {
+          const st = relayResults.find((x) => x.relayId === r.id);
+          return st && (st.status === 'empty' || (st.status === 'ok' && (st.rev || 0) < best!.rev));
+        });
+        if (lagging.length > 0) {
+          void pushVaultToRelays(lagging, best, { force: true });
+        }
+      }
+
+      if (best.rev <= (meta.lastRev || 0) && opts?.preferMode !== 'replace') {
+        updateSyncMeta({ lastSyncAt: Date.now() });
+        return { ok: true, updated: false, message: `当前已是最新同步版本 rev #${meta.lastRev}` };
+      }
+
+      const remotePayload = await decryptVault(best, pass);
+      const localPayload = collectLocalVaultPayload(
+        settingsRef.current,
+        deviceSecretsRef.current,
+        manualDevicesRef.current,
+        directEndpointsRef.current,
+        meta
+      );
+      const finalPayload = opts?.preferMode === 'replace' ? remotePayload : mergeVaultPayloads(localPayload, remotePayload);
+      applyPayloadLocally(finalPayload, best.rev, best.updated_by || '');
+
+      // Mirror the pulled envelope to local cloud folder if configured
+      if (meta.autoMirrorDir && meta.mirrorDir && window.wangcontrol?.vaultWriteMirror) {
+        void window.wangcontrol.vaultWriteMirror(meta.mirrorDir, JSON.stringify(best, null, 2));
+      }
+
+      return {
+        ok: true,
+        updated: true,
+        message: `已从${bestSource === 'gdrive' ? ' Google 云盘' : '中转云端'}同步 rev #${best.rev}（来源：${best.updated_by || '另一台设备'}）`,
+      };
+    },
+    [applyPayloadLocally, updateSyncMeta]
+  );
+
+  scheduleVaultAutoPushRef.current = () => {
+    if (applyingVaultRef.current) return;
+    const meta = syncMetaRef.current;
+    if (!meta.enabled || !syncPassphraseRef.current) return;
+    if (pendingPushTimerRef.current !== null) {
+      window.clearTimeout(pendingPushTimerRef.current);
+    }
+    pendingPushTimerRef.current = window.setTimeout(() => {
+      pendingPushTimerRef.current = null;
+      void pushCurrentVaultEverywhere({ silent: true });
+    }, 1500);
+  };
+
+  handleVaultNoticeRef.current = (notice: VaultUpdateNotice) => {
+    const meta = syncMetaRef.current;
+    if (!meta.enabled || !syncPassphraseRef.current) return;
+    if (notice.device_id && notice.device_id === meta.clientDeviceId) return;
+    if (notice.rev <= (meta.lastRev || 0)) return;
+    void pullAndMergeFromCloud({ silent: true }).then((res) => {
+      if (res.ok && res.updated && res.message) {
+        showScanHint(`☁️ ${res.message}`, 3600);
+      }
+    });
+  };
+
+  // Load saved Keychain/DPAPI sync passphrase, real hostname, and Google Drive auth status on startup
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [savedPass, hostName, gdSt] = await Promise.all([
+        window.wangcontrol?.vaultSecretGet?.('sync_passphrase').catch(() => '') ?? Promise.resolve(''),
+        window.wangcontrol?.getHostname?.().catch(() => '') ?? Promise.resolve(''),
+        window.wangcontrol?.gdriveStatus?.().catch(() => ({ connected: false, email: '' })) ??
+          Promise.resolve({ connected: false, email: '' }),
+      ]);
+      if (!active) return;
+      if (hostName && (!syncMetaRef.current.clientLabel || syncMetaRef.current.clientLabel.endsWith('主控端'))) {
+        const osTag = isMac ? 'macOS' : 'Windows';
+        updateSyncMeta({ clientLabel: `${hostName} (${osTag})` });
+      }
+      setGdriveStatus({ connected: Boolean(gdSt.connected), email: gdSt.email || '' });
+      if (gdSt.email && gdSt.email !== syncMetaRef.current.gdriveEmail) {
+        updateSyncMeta({ gdriveEmail: gdSt.email });
+      }
+      if (savedPass) {
+        syncPassphraseRef.current = savedPass;
+        setSyncUnlocked(true);
+      }
+    })();
+
+    const onLocalChange = () => scheduleVaultAutoPushRef.current();
+    window.addEventListener(VAULT_LOCAL_CHANGE_EVENT, onLocalChange);
+    return () => {
+      active = false;
+      window.removeEventListener(VAULT_LOCAL_CHANGE_EVENT, onLocalChange);
+      if (pendingPushTimerRef.current !== null) window.clearTimeout(pendingPushTimerRef.current);
+    };
+  }, [isMac, updateSyncMeta]);
+
+  // Run one-time silent sync on startup once relays connect and passphrase is unlocked
+  useEffect(() => {
+    if (!syncMeta.enabled || !syncUnlocked || !relayConnected || initialVaultSyncDoneRef.current) return;
+    initialVaultSyncDoneRef.current = true;
+    void pullAndMergeFromCloud({ silent: true }).then((res) => {
+      if (res.ok && res.updated && res.message) {
+        showScanHint(`☁️ ${res.message}`, 3600);
+      }
+    });
+  }, [syncMeta.enabled, syncUnlocked, relayConnected, pullAndMergeFromCloud]);
+
+  const vaultSyncApi: VaultSyncApi = useMemo(
+    () => ({
+      meta: syncMeta,
+      unlocked: syncUnlocked,
+      busy: syncBusy,
+      relayResults: syncRelayResults,
+      gdriveStatus,
+      enableOrUnlock: async (passphrase, strategy = 'auto'): Promise<VaultEnableResult> => {
+        const pass = passphrase.trim();
+        if (pass.length < 4) return { ok: false, error: '同步主密码至少需要 4 位字符' };
+        setSyncBusy(true);
+        try {
+          const activeRelays = getEnabledRelays(settingsRef.current);
+          let bestRemote: EncryptedVaultEnvelope | null = null;
+          let bestSource: 'relay' | 'gdrive' | 'mirror' = 'relay';
+
+          if (activeRelays.length > 0) {
+            const fetched = await fetchVaultFromRelays(activeRelays);
+            setSyncRelayResults(fetched.results);
+            if (fetched.best) {
+              bestRemote = fetched.best;
+              bestSource = 'relay';
+            }
+          }
+          if (gdriveStatus.connected && window.wangcontrol?.gdriveDownloadVault) {
+            const gd = await window.wangcontrol.gdriveDownloadVault();
+            if (gd.ok && gd.exists && gd.content) {
+              try {
+                const env = parseEncryptedVaultEnvelope(gd.content);
+                if (!bestRemote || env.rev > bestRemote.rev) {
+                  bestRemote = env;
+                  bestSource = 'gdrive';
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+
+          if (bestRemote && strategy === 'auto') {
+            // Verify passphrase can decrypt remote before asking how to merge/pull
+            await decryptVault(bestRemote, pass);
+            const remoteInfo: VaultProbeRemoteInfo = {
+              source: bestSource,
+              rev: bestRemote.rev,
+              updatedAt: bestRemote.updated_at,
+              updatedBy: bestRemote.updated_by || '另一台设备',
+              summary: bestRemote.summary,
+            };
+            return { ok: true, needsChoice: true, remote: remoteInfo };
+          }
+
+          await window.wangcontrol?.vaultSecretSet?.('sync_passphrase', pass);
+          syncPassphraseRef.current = pass;
+          setSyncUnlocked(true);
+          updateSyncMeta({ enabled: true });
+
+          if (bestRemote && (strategy === 'pull' || strategy === 'merge')) {
+            const remotePayload = await decryptVault(bestRemote, pass);
+            const localPayload = collectLocalVaultPayload(
+              settingsRef.current,
+              deviceSecretsRef.current,
+              manualDevicesRef.current,
+              directEndpointsRef.current,
+              syncMetaRef.current
+            );
+            const finalPayload = strategy === 'pull' ? remotePayload : mergeVaultPayloads(localPayload, remotePayload);
+            applyPayloadLocally(finalPayload, bestRemote.rev, bestRemote.updated_by);
+            if (strategy === 'merge') {
+              const pushRes = await pushCurrentVaultEverywhere({ passphrase: pass, force: true });
+              return { ok: pushRes.ok, message: pushRes.message || '已智能合并并开启自动同步', error: pushRes.error };
+            }
+            return { ok: true, message: `已从云端恢复 rev #${bestRemote.rev} 并开启自动同步` };
+          }
+
+          const pushRes = await pushCurrentVaultEverywhere({ passphrase: pass, force: strategy === 'push' });
+          return { ok: pushRes.ok, message: pushRes.message || '已开启端到端加密自动同步', error: pushRes.error };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      changePassphrase: async (newPassphrase) => {
+        const pass = newPassphrase.trim();
+        if (pass.length < 4) return { ok: false, error: '新同步主密码至少需要 4 位字符' };
+        setSyncBusy(true);
+        try {
+          await window.wangcontrol?.vaultSecretSet?.('sync_passphrase', pass);
+          syncPassphraseRef.current = pass;
+          setSyncUnlocked(true);
+          const res = await pushCurrentVaultEverywhere({ passphrase: pass, force: true });
+          return res.ok
+            ? { ok: true, message: `同步主密码已更新并重新加密推送（${res.message || ''}）` }
+            : { ok: false, error: res.error };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      lockSync: async (disableAuto = false) => {
+        await window.wangcontrol?.vaultSecretDel?.('sync_passphrase');
+        syncPassphraseRef.current = '';
+        setSyncUnlocked(false);
+        if (disableAuto) {
+          updateSyncMeta({ enabled: false });
+        }
+      },
+      updateMeta: updateSyncMeta,
+      syncNow: async () => {
+        if (!syncPassphraseRef.current) return { ok: false, error: '请先输入同步主密码解锁' };
+        setSyncBusy(true);
+        try {
+          const pullRes = await pullAndMergeFromCloud();
+          if (!pullRes.ok) return { ok: false, error: pullRes.error };
+          if (pullRes.updated) {
+            return { ok: true, message: pullRes.message };
+          }
+          const pushRes = await pushCurrentVaultEverywhere();
+          return pushRes;
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      exportVaultFile: async (overridePassphrase) => {
+        const pass = (overridePassphrase || syncPassphraseRef.current).trim();
+        if (pass.length < 4) return { ok: false, error: '请先输入至少 4 位加密密码' };
+        if (!window.wangcontrol?.vaultExportFile) return { ok: false, error: '当前环境不支持导出文件' };
+        setSyncBusy(true);
+        try {
+          const meta = syncMetaRef.current;
+          const payload = collectLocalVaultPayload(
+            settingsRef.current,
+            deviceSecretsRef.current,
+            manualDevicesRef.current,
+            directEndpointsRef.current,
+            meta
+          );
+          const env = await encryptVault(payload, pass, {
+            rev: Math.max(1, meta.lastRev || 1),
+            updatedBy: meta.clientLabel,
+            deviceId: meta.clientDeviceId,
+          });
+          const res = await window.wangcontrol.vaultExportFile(
+            `wangcontrol-backup-${new Date().toISOString().slice(0, 10)}.wangvault`,
+            JSON.stringify(env, null, 2)
+          );
+          if (res.canceled) return { ok: false, canceled: true };
+          if (!res.ok) return { ok: false, error: res.error || '导出失败' };
+          return { ok: true, message: `已导出加密备份：${res.filePath}` };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      importVaultFile: async (passphrase, mode, rawContent) => {
+        const pass = passphrase.trim();
+        if (!pass) return { ok: false, error: '请输入该备份文件的解密密码' };
+        setSyncBusy(true);
+        try {
+          let content = rawContent;
+          if (!content) {
+            if (!window.wangcontrol?.vaultImportFile) return { ok: false, error: '当前环境不支持导入文件' };
+            const picked = await window.wangcontrol.vaultImportFile();
+            if (picked.canceled) return { ok: false, canceled: true };
+            if (!picked.ok || !picked.content) return { ok: false, error: picked.error || '读取文件失败' };
+            content = picked.content;
+          }
+          const env = parseEncryptedVaultEnvelope(content);
+          const incoming = await decryptVault(env, pass);
+          const local = collectLocalVaultPayload(
+            settingsRef.current,
+            deviceSecretsRef.current,
+            manualDevicesRef.current,
+            directEndpointsRef.current,
+            syncMetaRef.current
+          );
+          const finalPayload = mode === 'replace' ? incoming : mergeVaultPayloads(local, incoming);
+          applyPayloadLocally(finalPayload, Math.max(syncMetaRef.current.lastRev || 0, env.rev), env.updated_by);
+          if (syncMetaRef.current.enabled && syncPassphraseRef.current) {
+            void pushCurrentVaultEverywhere({ silent: true, force: true });
+          }
+          return {
+            ok: true,
+            message: `已${mode === 'replace' ? '完整恢复' : '智能合并'}加密备份（${finalPayload.relays.length} 台中转 · ${Object.keys(finalPayload.device_secrets).length} 条主机密钥）`,
+          };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      pickMirrorDir: async () => {
+        if (!window.wangcontrol?.vaultPickMirrorDir) return { ok: false };
+        const res = await window.wangcontrol.vaultPickMirrorDir();
+        if (res.ok && res.dirPath) {
+          updateSyncMeta({ mirrorDir: res.dirPath, autoMirrorDir: true });
+          return { ok: true, dirPath: res.dirPath };
+        }
+        return { ok: false };
+      },
+      backupToMirrorNow: async (overridePassphrase) => {
+        const pass = (overridePassphrase || syncPassphraseRef.current).trim();
+        const dir = syncMetaRef.current.mirrorDir;
+        if (!dir) return { ok: false, error: '请先选择本地云盘目录' };
+        if (pass.length < 4) return { ok: false, error: '请先解锁同步主密码或输入至少 4 位加密密码' };
+        if (!window.wangcontrol?.vaultWriteMirror) return { ok: false, error: '不支持写入本地目录' };
+        setSyncBusy(true);
+        try {
+          const meta = syncMetaRef.current;
+          const payload = collectLocalVaultPayload(
+            settingsRef.current,
+            deviceSecretsRef.current,
+            manualDevicesRef.current,
+            directEndpointsRef.current,
+            meta
+          );
+          const env = await encryptVault(payload, pass, {
+            rev: Math.max(1, meta.lastRev || 1),
+            updatedBy: meta.clientLabel,
+            deviceId: meta.clientDeviceId,
+          });
+          const res = await window.wangcontrol.vaultWriteMirror(dir, JSON.stringify(env, null, 2));
+          if (!res.ok) return { ok: false, error: res.error || '写入失败' };
+          return { ok: true, message: `已加密镜像到：${res.filePath}` };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      restoreFromMirror: async (passphrase, mode) => {
+        const dir = syncMetaRef.current.mirrorDir;
+        if (!dir) return { ok: false, error: '请先选择本地云盘目录' };
+        if (!window.wangcontrol?.vaultReadMirror) return { ok: false, error: '不支持读取本地目录' };
+        const res = await window.wangcontrol.vaultReadMirror(dir);
+        if (!res.ok) return { ok: false, error: res.error || '读取失败' };
+        if (!res.exists || !res.content) return { ok: false, error: '该目录中尚未找到 wangcontrol-vault.wangvault 备份文件' };
+        return vaultSyncApi.importVaultFile(passphrase, mode, res.content);
+      },
+      connectGDrive: async (clientId, clientSecret) => {
+        if (!window.wangcontrol?.gdriveAuth) return { ok: false, error: '当前环境不支持 Google 云盘授权' };
+        setSyncBusy(true);
+        try {
+          updateSyncMeta({
+            gdriveClientId: clientId.trim(),
+            gdriveClientSecret: (clientSecret || '').trim(),
+          });
+          const res = await window.wangcontrol.gdriveAuth({
+            clientId: clientId.trim(),
+            clientSecret: (clientSecret || '').trim() || undefined,
+          });
+          if (res.ok) {
+            setGdriveStatus({ connected: true, email: res.email || '' });
+            updateSyncMeta({ gdriveEmail: res.email || '', autoGDrive: true });
+          }
+          return res;
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      disconnectGDrive: async () => {
+        await window.wangcontrol?.gdriveDisconnect?.();
+        setGdriveStatus({ connected: false, email: '' });
+        updateSyncMeta({ gdriveEmail: '', autoGDrive: false });
+      },
+      backupToGDriveNow: async (overridePassphrase) => {
+        const pass = (overridePassphrase || syncPassphraseRef.current).trim();
+        if (pass.length < 4) return { ok: false, error: '请先解锁同步主密码或输入至少 4 位加密密码' };
+        if (!window.wangcontrol?.gdriveUploadVault) return { ok: false, error: '当前环境不支持 Google 云盘上传' };
+        setSyncBusy(true);
+        try {
+          const meta = syncMetaRef.current;
+          const payload = collectLocalVaultPayload(
+            settingsRef.current,
+            deviceSecretsRef.current,
+            manualDevicesRef.current,
+            directEndpointsRef.current,
+            meta
+          );
+          const env = await encryptVault(payload, pass, {
+            rev: Math.max(1, meta.lastRev || 1),
+            updatedBy: meta.clientLabel,
+            deviceId: meta.clientDeviceId,
+          });
+          const res = await window.wangcontrol.gdriveUploadVault(JSON.stringify(env, null, 2));
+          if (!res.ok) return { ok: false, error: res.error || '上传 Google 云盘失败' };
+          updateSyncMeta({ lastSyncAt: Date.now() });
+          return { ok: true, message: `已将加密配置库 rev #${env.rev} 备份至 Google 云盘` };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+      restoreFromGDrive: async (passphrase, mode) => {
+        const pass = passphrase.trim();
+        if (!pass) return { ok: false, error: '请输入同步主密码以解密 Google 云盘备份' };
+        if (!window.wangcontrol?.gdriveDownloadVault) return { ok: false, error: '当前环境不支持 Google 云盘下载' };
+        setSyncBusy(true);
+        try {
+          const dl = await window.wangcontrol.gdriveDownloadVault();
+          if (!dl.ok) return { ok: false, error: dl.error || '读取 Google 云盘失败' };
+          if (!dl.exists || !dl.content) return { ok: false, error: 'Google 云盘中尚未找到 wangcontrol-vault.wangvault 备份文件' };
+          const env = parseEncryptedVaultEnvelope(dl.content);
+          const incoming = await decryptVault(env, pass);
+          const local = collectLocalVaultPayload(
+            settingsRef.current,
+            deviceSecretsRef.current,
+            manualDevicesRef.current,
+            directEndpointsRef.current,
+            syncMetaRef.current
+          );
+          const finalPayload = mode === 'replace' ? incoming : mergeVaultPayloads(local, incoming);
+          applyPayloadLocally(finalPayload, Math.max(syncMetaRef.current.lastRev || 0, env.rev), env.updated_by);
+          // Also unlock sync with this passphrase so subsequent edits sync automatically
+          await window.wangcontrol?.vaultSecretSet?.('sync_passphrase', pass);
+          syncPassphraseRef.current = pass;
+          setSyncUnlocked(true);
+          updateSyncMeta({ enabled: true });
+          return {
+            ok: true,
+            message: `已从 Google 云盘${mode === 'replace' ? '完整恢复' : '智能合并'} rev #${env.rev}（${finalPayload.relays.length} 台中转 · ${Object.keys(finalPayload.device_secrets).length} 条密钥）`,
+          };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+          setSyncBusy(false);
+        }
+      },
+    }),
+    [
+      syncMeta,
+      syncUnlocked,
+      syncBusy,
+      syncRelayResults,
+      gdriveStatus,
+      updateSyncMeta,
+      applyPayloadLocally,
+      pushCurrentVaultEverywhere,
+      pullAndMergeFromCloud,
+    ]
+  );
 
   const enabledRelays = useMemo(() => getEnabledRelays(settings), [settings]);
   // Live relay RTT map (keyed by normalizeRelayKey(url)) for smart auto-ordering in WangControlSession
@@ -537,7 +1231,8 @@ export const App: React.FC = () => {
         setRelayConnected(ok);
         setRelayStatusText(text);
         setRelayStatusById(byId);
-      }
+      },
+      (notice) => handleVaultNoticeRef.current(notice)
     );
     relayPoolRef.current = pool;
     pool.start();
@@ -1435,6 +2130,7 @@ export const App: React.FC = () => {
       }
       return next;
     });
+    scheduleVaultAutoPushRef.current();
     setTabs((prev) =>
       prev.map((t) => {
         if (t.device.id !== deviceId) return t;
@@ -1731,6 +2427,7 @@ export const App: React.FC = () => {
           hostUpgradeTargets={hostUpgradeTargets}
           onUpgradeHost={handleUpgradeSingleHost}
           onSyncRelaysToHosts={handleSyncRelaysToHosts}
+          vaultSync={vaultSyncApi}
           onSave={saveSettings}
           onClose={() => setSettingsModalTab(null)}
         />

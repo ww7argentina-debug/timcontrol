@@ -79,4 +79,49 @@ contextBridge.exposeInMainWorld('wangcontrol', {
   },
   openLocalUrl: (url: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('wangcontrol:open-local-url', url),
+  openExternalUrl: (url: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:open-external-url', url),
+  getHostname: (): Promise<string> => ipcRenderer.invoke('wangcontrol:get-hostname'),
+  vaultSecretSet: (key: string, value: string): Promise<{ ok: boolean; encrypted?: boolean; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:vault-secret-set', key, value),
+  vaultSecretGet: (key: string): Promise<string> => ipcRenderer.invoke('wangcontrol:vault-secret-get', key),
+  vaultSecretDel: (key: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:vault-secret-del', key),
+  vaultExportFile: (
+    defaultName: string,
+    content: string
+  ): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:vault-export-file', defaultName, content),
+  vaultImportFile: (): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; content?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:vault-import-file'),
+  vaultPickMirrorDir: (): Promise<{ ok: boolean; canceled?: boolean; dirPath?: string }> =>
+    ipcRenderer.invoke('wangcontrol:vault-pick-mirror-dir'),
+  vaultWriteMirror: (
+    dirPath: string,
+    content: string
+  ): Promise<{ ok: boolean; filePath?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:vault-write-mirror', dirPath, content),
+  vaultReadMirror: (
+    dirPath: string
+  ): Promise<{ ok: boolean; exists?: boolean; filePath?: string; content?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:vault-read-mirror', dirPath),
+  gdriveStatus: (): Promise<{ connected: boolean; email?: string; clientId?: string }> =>
+    ipcRenderer.invoke('wangcontrol:gdrive-status'),
+  gdriveDisconnect: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('wangcontrol:gdrive-disconnect'),
+  gdriveAuth: (opts: {
+    clientId: string;
+    clientSecret?: string;
+  }): Promise<{ ok: boolean; email?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:gdrive-auth', opts),
+  gdriveUploadVault: (
+    content: string
+  ): Promise<{ ok: boolean; fileId?: string; modifiedTime?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:gdrive-upload-vault', content),
+  gdriveDownloadVault: (): Promise<{
+    ok: boolean;
+    exists?: boolean;
+    content?: string;
+    modifiedTime?: string;
+    error?: string;
+  }> => ipcRenderer.invoke('wangcontrol:gdrive-download-vault'),
 });

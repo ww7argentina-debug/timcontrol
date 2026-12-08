@@ -166,6 +166,7 @@ func main() {
 	}
 
 	srv := relay.NewServer(cfg.RelaySecret)
+	srv.SetVaultPath(filepath.Join(filepath.Dir(*cfgPath), "vault.json"))
 	handler := srv.Handler()
 	log.Printf("WANG Control Relay v%s starting on %s", config.Version, cfg.ListenAddr)
 	log.Printf("Config file: %s", *cfgPath)

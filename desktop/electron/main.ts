@@ -1,5 +1,6 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, session, shell } from 'electron';
 import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1120,6 +1121,554 @@ app.whenReady().then(() => {
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:open-external-url', async (_ev, rawUrl: string) => {
+    const u = String(rawUrl || '').trim();
+    if (!/^https:\/\//i.test(u)) {
+      return { ok: false, error: '仅允许打开 HTTPS 外部链接' };
+    }
+    try {
+      await shell.openExternal(u);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:get-hostname', () => {
+    try {
+      return os.hostname() || '';
+    } catch {
+      return '';
+    }
+  });
+
+  // --- E2EE Vault Secure Secret Storage (macOS Keychain / Windows DPAPI via Electron safeStorage) ---
+  const secureStorePath = () => path.join(app.getPath('userData'), 'vault-secure.json');
+
+  const readSecureMap = (): Record<string, { enc: boolean; data: string }> => {
+    try {
+      const p = secureStorePath();
+      if (!fs.existsSync(p)) return {};
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writeSecureMap = (map: Record<string, { enc: boolean; data: string }>) => {
+    const p = secureStorePath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(map, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  };
+
+  const setSecureSecret = (key: string, value: string) => {
+    const map = readSecureMap();
+    if (safeStorage.isEncryptionAvailable()) {
+      map[key] = { enc: true, data: safeStorage.encryptString(value).toString('base64') };
+    } else {
+      map[key] = { enc: false, data: Buffer.from(value, 'utf8').toString('base64') };
+    }
+    writeSecureMap(map);
+  };
+
+  const getSecureSecret = (key: string): string => {
+    const map = readSecureMap();
+    const rec = map[key];
+    if (!rec || !rec.data) return '';
+    try {
+      const buf = Buffer.from(rec.data, 'base64');
+      if (rec.enc) {
+        if (!safeStorage.isEncryptionAvailable()) return '';
+        return safeStorage.decryptString(buf);
+      }
+      return buf.toString('utf8');
+    } catch {
+      return '';
+    }
+  };
+
+  const delSecureSecret = (key: string) => {
+    const map = readSecureMap();
+    if (key in map) {
+      delete map[key];
+      writeSecureMap(map);
+    }
+  };
+
+  ipcMain.handle('wangcontrol:vault-secret-set', (_ev, key: string, value: string) => {
+    try {
+      setSecureSecret(String(key || ''), String(value || ''));
+      return { ok: true, encrypted: safeStorage.isEncryptionAvailable() };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:vault-secret-get', (_ev, key: string) => {
+    return getSecureSecret(String(key || ''));
+  });
+
+  ipcMain.handle('wangcontrol:vault-secret-del', (_ev, key: string) => {
+    try {
+      delSecureSecret(String(key || ''));
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  // --- Offline .wangvault Export/Import & Local Cloud Folder Auto-Mirror ---
+  const MIRROR_FILE_NAME = 'wangcontrol-vault.wangvault';
+
+  const detectDefaultCloudDir = (): string | undefined => {
+    const home = os.homedir();
+    const candidates =
+      process.platform === 'darwin'
+        ? [
+            path.join(home, 'Library', 'CloudStorage'),
+            path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs'),
+            path.join(home, 'Desktop'),
+          ]
+        : [
+            path.join(home, 'Google Drive'),
+            path.join(home, 'OneDrive'),
+            path.join(home, 'Desktop'),
+          ];
+    for (const dir of candidates) {
+      try {
+        if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) return dir;
+      } catch {
+        // ignore
+      }
+    }
+    return undefined;
+  };
+
+  ipcMain.handle('wangcontrol:vault-export-file', async (_ev, defaultName: string, content: string) => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const res = await dialog.showSaveDialog(win || undefined as unknown as BrowserWindow, {
+      title: '导出端到端加密配置备份',
+      defaultPath: defaultName || `wangcontrol-backup-${new Date().toISOString().slice(0, 10)}.wangvault`,
+      filters: [{ name: 'WANG Control 加密配置库', extensions: ['wangvault', 'json'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+    try {
+      fs.writeFileSync(res.filePath, String(content || ''), { encoding: 'utf8', mode: 0o600 });
+      return { ok: true, filePath: res.filePath };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:vault-import-file', async () => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const res = await dialog.showOpenDialog(win || undefined as unknown as BrowserWindow, {
+      title: '选择端到端加密配置备份文件',
+      properties: ['openFile'],
+      filters: [{ name: 'WANG Control 加密配置库', extensions: ['wangvault', 'json'] }],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      const filePath = res.filePaths[0];
+      const st = fs.statSync(filePath);
+      if (st.size > 2 * 1024 * 1024) {
+        return { ok: false, error: '备份文件体积过大（超过 2MB）' };
+      }
+      const content = fs.readFileSync(filePath, 'utf8');
+      return { ok: true, filePath, content };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:vault-pick-mirror-dir', async () => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const res = await dialog.showOpenDialog(win || undefined as unknown as BrowserWindow, {
+      title: '选择自动备份目录（如 Google Drive / iCloud Drive / OneDrive）',
+      defaultPath: detectDefaultCloudDir(),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    return { ok: true, dirPath: res.filePaths[0] };
+  });
+
+  ipcMain.handle('wangcontrol:vault-write-mirror', (_ev, dirPath: string, content: string) => {
+    const dir = String(dirPath || '').trim();
+    if (!dir) return { ok: false, error: '未选择备份目录' };
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, MIRROR_FILE_NAME);
+      const tmp = `${target}.tmp`;
+      fs.writeFileSync(tmp, String(content || ''), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmp, target);
+      return { ok: true, filePath: target };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:vault-read-mirror', (_ev, dirPath: string) => {
+    const dir = String(dirPath || '').trim();
+    if (!dir) return { ok: false, exists: false, error: '未选择备份目录' };
+    try {
+      const target = path.join(dir, MIRROR_FILE_NAME);
+      if (!fs.existsSync(target)) {
+        return { ok: true, exists: false };
+      }
+      const content = fs.readFileSync(target, 'utf8');
+      return { ok: true, exists: true, filePath: target, content };
+    } catch (e) {
+      return { ok: false, exists: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  // --- Google Drive OAuth2 (PKCE + Loopback) & drive.file Encrypted Vault Backup/Restore ---
+  interface GDriveAuthRecord {
+    clientId: string;
+    clientSecret?: string;
+    accessToken: string;
+    refreshToken: string;
+    expiresAt: number;
+    email?: string;
+  }
+
+  const GDRIVE_AUTH_KEY = 'gdrive_oauth_v1';
+  const GDRIVE_FILE_NAME = 'wangcontrol-vault.wangvault';
+
+  const loadGDriveAuth = (): GDriveAuthRecord | null => {
+    const raw = getSecureSecret(GDRIVE_AUTH_KEY);
+    if (!raw) return null;
+    try {
+      const rec = JSON.parse(raw) as GDriveAuthRecord;
+      return rec && rec.refreshToken && rec.clientId ? rec : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const saveGDriveAuth = (rec: GDriveAuthRecord) => {
+    setSecureSecret(GDRIVE_AUTH_KEY, JSON.stringify(rec));
+  };
+
+  const ensureGDriveAccessToken = async (): Promise<{ accessToken: string; rec: GDriveAuthRecord }> => {
+    const rec = loadGDriveAuth();
+    if (!rec) {
+      throw new Error('尚未登录 Google 账号');
+    }
+    if (rec.accessToken && rec.expiresAt > Date.now() + 60_000) {
+      return { accessToken: rec.accessToken, rec };
+    }
+    const params = new URLSearchParams({
+      client_id: rec.clientId,
+      grant_type: 'refresh_token',
+      refresh_token: rec.refreshToken,
+    });
+    if (rec.clientSecret) {
+      params.set('client_secret', rec.clientSecret);
+    }
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      access_token?: string;
+      expires_in?: number;
+      error?: string;
+      error_description?: string;
+    };
+    if (!resp.ok || !data.access_token) {
+      throw new Error(data.error_description || data.error || `刷新 Google 授权失败 (${resp.status})`);
+    }
+    const updated: GDriveAuthRecord = {
+      ...rec,
+      accessToken: data.access_token,
+      expiresAt: Date.now() + (data.expires_in || 3500) * 1000,
+    };
+    saveGDriveAuth(updated);
+    return { accessToken: updated.accessToken, rec: updated };
+  };
+
+  const findGDriveVaultFile = async (
+    accessToken: string
+  ): Promise<{ id: string; modifiedTime?: string } | null> => {
+    const q = encodeURIComponent(`name='${GDRIVE_FILE_NAME}' and trashed=false`);
+    const url = `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=1`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`查询 Google 云盘失败 (${resp.status}): ${txt.slice(0, 160)}`);
+    }
+    const data = (await resp.json()) as { files?: Array<{ id: string; modifiedTime?: string }> };
+    if (data.files && data.files.length > 0) {
+      return data.files[0];
+    }
+    return null;
+  };
+
+  ipcMain.handle('wangcontrol:gdrive-status', () => {
+    const rec = loadGDriveAuth();
+    return {
+      connected: Boolean(rec),
+      email: rec?.email || '',
+      clientId: rec?.clientId || '',
+    };
+  });
+
+  ipcMain.handle('wangcontrol:gdrive-disconnect', () => {
+    delSecureSecret(GDRIVE_AUTH_KEY);
+    return { ok: true };
+  });
+
+  ipcMain.handle(
+    'wangcontrol:gdrive-auth',
+    async (_ev, opts: { clientId: string; clientSecret?: string }) => {
+      const clientId = String(opts?.clientId || '').trim();
+      const clientSecret = String(opts?.clientSecret || '').trim();
+      if (!clientId) {
+        return { ok: false, error: '请先填写 Google OAuth 客户端 ID (Client ID)' };
+      }
+
+      const codeVerifier = crypto.randomBytes(32).toString('base64url');
+      const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+      const state = crypto.randomBytes(16).toString('hex');
+
+      return new Promise<{ ok: boolean; email?: string; error?: string }>((resolve) => {
+        let finished = false;
+        const done = (result: { ok: boolean; email?: string; error?: string }) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timeoutTimer);
+          try {
+            srv.close();
+          } catch {
+            // ignore
+          }
+          resolve(result);
+        };
+
+        const srv = http.createServer(async (req, res) => {
+          try {
+            const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+            if (reqUrl.pathname !== '/callback') {
+              res.writeHead(404);
+              res.end('Not found');
+              return;
+            }
+            const errParam = reqUrl.searchParams.get('error');
+            const gotState = reqUrl.searchParams.get('state');
+            const code = reqUrl.searchParams.get('code');
+
+            if (errParam) {
+              res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+              res.end(
+                '<!doctype html><meta charset="utf-8"><body style="background:#0b1120;color:#f8fafc;font-family:-apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h2>Google 授权已取消</h2><p style="color:#94a3b8">可以关闭此页面并返回 WANG Control。</p></div></body>'
+              );
+              done({ ok: false, error: `Google 授权未完成: ${errParam}` });
+              return;
+            }
+            if (!code || gotState !== state) {
+              res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+              res.end('Invalid OAuth state');
+              done({ ok: false, error: 'OAuth 校验失败，请重试' });
+              return;
+            }
+
+            const addr = srv.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+            const redirectUri = `http://127.0.0.1:${port}/callback`;
+
+            const tokenParams = new URLSearchParams({
+              client_id: clientId,
+              code,
+              code_verifier: codeVerifier,
+              grant_type: 'authorization_code',
+              redirect_uri: redirectUri,
+            });
+            if (clientSecret) {
+              tokenParams.set('client_secret', clientSecret);
+            }
+            const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: tokenParams.toString(),
+            });
+            const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+              access_token?: string;
+              refresh_token?: string;
+              expires_in?: number;
+              error?: string;
+              error_description?: string;
+            };
+            if (!tokenResp.ok || !tokenData.access_token) {
+              res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+              res.end(
+                '<!doctype html><meta charset="utf-8"><body style="background:#0b1120;color:#f8fafc;font-family:-apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center"><h2>换取 Google 凭证失败</h2><p style="color:#f87171">请检查客户端 ID / 客户端密钥是否正确。</p></div></body>'
+              );
+              done({
+                ok: false,
+                error: tokenData.error_description || tokenData.error || `Google 返回 HTTP ${tokenResp.status}`,
+              });
+              return;
+            }
+
+            let email = '';
+            try {
+              const infoResp = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+                headers: { Authorization: `Bearer ${tokenData.access_token}` },
+              });
+              if (infoResp.ok) {
+                const info = (await infoResp.json()) as { email?: string };
+                email = info.email || '';
+              }
+            } catch {
+              // optional
+            }
+
+            const prev = loadGDriveAuth();
+            saveGDriveAuth({
+              clientId,
+              clientSecret: clientSecret || undefined,
+              accessToken: tokenData.access_token,
+              refreshToken: tokenData.refresh_token || prev?.refreshToken || '',
+              expiresAt: Date.now() + (tokenData.expires_in || 3500) * 1000,
+              email,
+            });
+
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(
+              `<!doctype html><meta charset="utf-8"><body style="background:#0b1120;color:#f8fafc;font-family:-apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center;padding:28px 36px;border-radius:16px;background:rgba(30,41,59,0.7);border:1px solid rgba(148,163,184,0.2)"><h2 style="color:#34d399;margin:0 0 8px">Google 云盘授权成功</h2><p style="color:#cbd5e1;margin:0 0 6px">${email || '已连接 Google 账号'}</p><p style="color:#94a3b8;font-size:13px;margin:0">可以关闭此标签页并返回 WANG Control。</p></div></body>`
+            );
+            done({ ok: true, email });
+          } catch (e) {
+            done({ ok: false, error: e instanceof Error ? e.message : String(e) });
+          }
+        });
+
+        const timeoutTimer = setTimeout(() => {
+          done({ ok: false, error: '等待浏览器授权超时（3 分钟），请重试' });
+        }, 180_000);
+
+        srv.once('error', (err) => {
+          done({ ok: false, error: `本地回调服务启动失败: ${err.message}` });
+        });
+
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          const port = typeof addr === 'object' && addr ? addr.port : 0;
+          const redirectUri = `http://127.0.0.1:${port}/callback`;
+          const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+          authUrl.searchParams.set('client_id', clientId);
+          authUrl.searchParams.set('redirect_uri', redirectUri);
+          authUrl.searchParams.set('response_type', 'code');
+          authUrl.searchParams.set('scope', 'https://www.googleapis.com/auth/drive.file openid email');
+          authUrl.searchParams.set('access_type', 'offline');
+          authUrl.searchParams.set('prompt', 'consent');
+          authUrl.searchParams.set('state', state);
+          authUrl.searchParams.set('code_challenge', codeChallenge);
+          authUrl.searchParams.set('code_challenge_method', 'S256');
+          void shell.openExternal(authUrl.toString()).catch((err) => {
+            done({ ok: false, error: `无法打开系统浏览器: ${String(err)}` });
+          });
+        });
+      });
+    }
+  );
+
+  ipcMain.handle('wangcontrol:gdrive-upload-vault', async (_ev, content: string) => {
+    try {
+      const { accessToken } = await ensureGDriveAccessToken();
+      const existing = await findGDriveVaultFile(accessToken);
+      if (existing?.id) {
+        const resp = await fetch(
+          `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existing.id)}?uploadType=media&fields=id,modifiedTime`,
+          {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: String(content || ''),
+          }
+        );
+        if (!resp.ok) {
+          const txt = await resp.text().catch(() => '');
+          return { ok: false, error: `更新 Google 云盘备份失败 (${resp.status}): ${txt.slice(0, 160)}` };
+        }
+        const data = (await resp.json()) as { id?: string; modifiedTime?: string };
+        return { ok: true, fileId: data.id || existing.id, modifiedTime: data.modifiedTime };
+      }
+
+      const boundary = `wc_vault_${crypto.randomBytes(12).toString('hex')}`;
+      const metadata = JSON.stringify({
+        name: GDRIVE_FILE_NAME,
+        mimeType: 'application/json',
+        description: 'WANG Control End-to-End Encrypted Config Vault',
+      });
+      const multipartBody =
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${metadata}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${String(content || '')}\r\n` +
+        `--${boundary}--`;
+
+      const resp = await fetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+          },
+          body: multipartBody,
+        }
+      );
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        return { ok: false, error: `创建 Google 云盘备份失败 (${resp.status}): ${txt.slice(0, 160)}` };
+      }
+      const data = (await resp.json()) as { id?: string; modifiedTime?: string };
+      return { ok: true, fileId: data.id, modifiedTime: data.modifiedTime };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:gdrive-download-vault', async () => {
+    try {
+      const { accessToken } = await ensureGDriveAccessToken();
+      const existing = await findGDriveVaultFile(accessToken);
+      if (!existing?.id) {
+        return { ok: true, exists: false };
+      }
+      const resp = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(existing.id)}?alt=media`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => '');
+        return { ok: false, exists: false, error: `下载 Google 云盘备份失败 (${resp.status}): ${txt.slice(0, 160)}` };
+      }
+      const content = await resp.text();
+      return { ok: true, exists: true, content, modifiedTime: existing.modifiedTime };
+    } catch (e) {
+      return { ok: false, exists: false, error: e instanceof Error ? e.message : String(e) };
     }
   });
 
