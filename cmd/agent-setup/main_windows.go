@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/wangcontrol/wangcontrol/internal/encoder"
 	"github.com/wangcontrol/wangcontrol/pkg/config"
 	"github.com/wangcontrol/wangcontrol/pkg/sysinfo"
 	"github.com/wangcontrol/wangcontrol/pkg/updater"
@@ -758,6 +760,18 @@ func doInstall() {
 		createStartMenuShortcut(installedSetup)
 		_ = setAutoStart(autoStartOn)
 
+		// Auto-provision FFmpeg into C:\ProgramData\WangControl\bin\ffmpeg.exe if not yet installed
+		// so NVIDIA/AMD/Intel GPU H.264 hardware encoding works out-of-the-box for any recipient PC.
+		h264Note := "H.264 显卡硬编组件：已就绪（自动匹配 NVIDIA / AMD / Intel / CPU）"
+		if !encoder.HasFFmpeg() {
+			setBusy(true, "正在自动配置 H.264 显卡硬编组件 (FFmpeg)...")
+			ffCtx, ffCancel := context.WithTimeout(context.Background(), 90*time.Second)
+			if _, ffErr := encoder.EnsureFFmpeg(ffCtx); ffErr != nil {
+				h264Note = "H.264 显卡硬编组件：当前网络暂不可达，后台服务将在联网后自动补齐"
+			}
+			ffCancel()
+		}
+
 		ips := sysinfo.LocalIPv4s()
 		ipHint := "本机局域网 IP"
 		if len(ips) > 0 {
@@ -765,7 +779,7 @@ func doInstall() {
 		}
 		showMsg(
 			"WANG Control 安装成功！",
-			fmt.Sprintf("已成功注册为 LocalSystem 开机自启全权限服务（支持 UAC / 锁屏 / Ctrl+Alt+Del）！\n\n本机 IP：%s（端口 17890）\n连接密码：%s\n\n现在在你的 Mac 上打开 WANG Control，点「扫描局域网」即可直接连接！", ipHint, secret),
+			fmt.Sprintf("已成功注册为 LocalSystem 开机自启全权限服务（支持 UAC / 锁屏 / Ctrl+Alt+Del）！\n\n本机 IP：%s（端口 17890）\n连接密码：%s\n%s\n\n现在在你的 Mac 上打开 WANG Control，点「扫描局域网」即可直接连接！", ipHint, secret, h264Note),
 			mbOK|mbIconInformation,
 		)
 	}()

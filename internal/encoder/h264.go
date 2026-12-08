@@ -118,6 +118,61 @@ func ProbeH264() (bool, string) {
 	return false, ""
 }
 
+// HasFFmpeg reports whether an ffmpeg binary is currently discoverable on this host.
+func HasFFmpeg() bool {
+	return findFFmpeg() != ""
+}
+
+// ResetProbeCache clears negative probe throttling so a newly installed ffmpeg binary is
+// discovered immediately on the next ProbeH264 call without restarting the agent.
+func ResetProbeCache() {
+	probeMu.Lock()
+	lastProbeMiss = time.Time{}
+	probeMu.Unlock()
+}
+
+// encoderExtraArgs returns vendor-specific ultra-low-latency H.264 encoder flags shared by
+// both ProbeH264's self-test and NewH264Stream so unsupported flags are caught at probe time.
+func encoderExtraArgs(enc string) []string {
+	switch enc {
+	case "libx264":
+		return []string{
+			"-preset", "ultrafast",
+			"-tune", "zerolatency",
+			"-profile:v", "baseline",
+			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0",
+		}
+	case "h264_nvenc":
+		return []string{"-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-aud", "1", "-forced-idr", "1"}
+	case "h264_amf":
+		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700): disable default async_depth=16 frame buffering!
+		return []string{
+			"-usage", "ultralowlatency",
+			"-latency", "1",
+			"-quality", "speed",
+			"-rc", "vbr_latency",
+			"-preencode", "0",
+			"-async_depth", "1",
+			"-aud", "1",
+		}
+	case "h264_qsv":
+		// Intel Quick Sync (iGPU / Arc): disable lookahead and async frame buffering for instant frame emit.
+		return []string{
+			"-preset", "veryfast",
+			"-async_depth", "1",
+			"-look_ahead", "0",
+			"-forced_idr", "1",
+			"-aud", "1",
+		}
+	case "h264_vaapi":
+		return []string{"-rc_mode", "CBR", "-aud", "1"}
+	case "h264_mf":
+		return []string{"-rate_control", "cbr", "-scenario", "display_remoting"}
+	default:
+		return nil
+	}
+}
+
 func testEncoder(ffmpegPath, enc string) bool {
 	var args []string
 	if enc == "h264_vaapi" {
@@ -131,7 +186,7 @@ func testEncoder(ffmpegPath, enc string) bool {
 			"-frames:v", "1",
 			"-vf", "format=nv12,hwupload",
 			"-c:v", enc,
-			"-f", "null", "-",
+			"-bf", "0",
 		}
 	} else {
 		args = []string{
@@ -140,9 +195,11 @@ func testEncoder(ffmpegPath, enc string) bool {
 			"-frames:v", "1",
 			"-pix_fmt", "yuv420p",
 			"-c:v", enc,
-			"-f", "null", "-",
+			"-bf", "0",
 		}
 	}
+	args = append(args, encoderExtraArgs(enc)...)
+	args = append(args, "-f", "null", "-")
 	cmd := exec.Command(ffmpegPath, args...)
 	hideConsoleWindow(cmd)
 	return cmd.Run() == nil
@@ -213,44 +270,7 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		"-bufsize", fmt.Sprintf("%dk", bitrateKbps),
 	)
 
-	switch enc {
-	case "libx264":
-		// Keep -tune zerolatency for zero frame-reordering delay, enable aud=1 for crisp AU boundaries,
-		// and rely on our Annex-B Access Unit assembler to merge all slices of each picture cleanly.
-		args = append(args,
-			"-preset", "ultrafast",
-			"-tune", "zerolatency",
-			"-profile:v", "baseline",
-			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0",
-		)
-	case "h264_nvenc":
-		args = append(args, "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-aud", "1", "-forced-idr", "1")
-	case "h264_amf":
-		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700): disable default async_depth=16 frame buffering!
-		args = append(args,
-			"-usage", "ultralowlatency",
-			"-latency", "1",
-			"-quality", "speed",
-			"-rc", "vbr_latency",
-			"-preencode", "0",
-			"-async_depth", "1",
-			"-aud", "1",
-		)
-	case "h264_qsv":
-		// Intel Quick Sync (iGPU / Arc): disable lookahead and async frame buffering for instant frame emit.
-		args = append(args,
-			"-preset", "veryfast",
-			"-async_depth", "1",
-			"-look_ahead", "0",
-			"-forced_idr", "1",
-			"-aud", "1",
-		)
-	case "h264_vaapi":
-		args = append(args, "-rc_mode", "CBR", "-aud", "1")
-	case "h264_mf":
-		args = append(args, "-rate_control", "cbr", "-scenario", "display_remoting")
-	}
-
+	args = append(args, encoderExtraArgs(enc)...)
 	args = append(args, "-flush_packets", "1", "-f", "h264", "pipe:1")
 
 	cmd := exec.Command(cachedFFmpeg, args...)

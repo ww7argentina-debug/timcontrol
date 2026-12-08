@@ -798,7 +798,7 @@ do_install_agent() {
     echo "uinput" >/etc/modules-load.d/wangcontrol-uinput.conf
     if command -v apt-get >/dev/null 2>&1; then
       apt-get update -qq || true
-      apt-get install -y -qq xclip xdotool ffmpeg >/dev/null 2>&1 || true
+      apt-get install -y -qq xclip xdotool ffmpeg va-driver-all >/dev/null 2>&1 || apt-get install -y -qq xclip xdotool ffmpeg >/dev/null 2>&1 || true
     fi
 
     echo "[Agent 3/6] 配置桌面 X11 采集兼容性（Ubuntu 24.04 GDM3）..."

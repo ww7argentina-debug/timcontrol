@@ -229,6 +229,7 @@ function Do-Install {
     Write-Host ""
     Write-Host "=== WANG Control Windows 全权限 Agent 安装/迁移完成！===" -ForegroundColor Green
     Write-Host "配置文件: $ConfigPath"
+    Write-Host "显卡硬编: 服务首次启动后若未检测到 FFmpeg 将自动后台拉取至 C:\ProgramData\WangControl\bin\ffmpeg.exe (支持 NVIDIA/AMD/Intel H.264)"
     Write-Host "以后随时在管理员 PowerShell 中运行："
     Write-Host "  一键升级: wangcontrol-ctl upgrade"
     Write-Host "  查看状态: wangcontrol-ctl status"

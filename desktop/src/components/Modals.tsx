@@ -157,6 +157,7 @@ export interface HostUpgradeTarget {
   online: boolean;
   connected: boolean;
   hasKey: boolean;
+  isRelayHost?: boolean;
 }
 
 interface SettingsModalProps {
@@ -210,7 +211,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('1.0.10');
+  const [appVersion, setAppVersion] = useState('1.0.11');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -553,12 +554,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleUpgradeAllHosts = async () => {
     if (!onUpgradeHost || batchUpgrading || readyOutdatedHosts.length === 0) return;
     setBatchUpgrading(true);
-    setBatchUpgradeFeedback({
-      kind: 'info',
-      text: `正在并行向 ${readyOutdatedHosts.length} 台待升级主机下发最新安装包...`,
-    });
+    const normalHosts = readyOutdatedHosts.filter((h) => !h.isRelayHost);
+    const relayHosts = readyOutdatedHosts.filter((h) => h.isRelayHost);
+    const results: Array<{ name: string; ok: boolean; error?: string }> = [];
+
     try {
-      const results = await Promise.all(readyOutdatedHosts.map((h) => runUpgradeForHost(h)));
+      // Phase 1: Parallel-upgrade all non-relay hosts while every Relay VPS stays rock-solid online.
+      if (normalHosts.length > 0) {
+        setBatchUpgradeFeedback({
+          kind: 'info',
+          text:
+            relayHosts.length > 0
+              ? `阶段 1/2：正在并行升级 ${normalHosts.length} 台普通主机（保持 ${relayHosts.length} 台中转 VPS 在线）...`
+              : `正在并行向 ${normalHosts.length} 台待升级主机下发最新安装包...`,
+        });
+        const phase1 = await Promise.all(normalHosts.map((h) => runUpgradeForHost(h)));
+        results.push(...phase1);
+      }
+
+      // Phase 2: Rolling sequential upgrade for Relay VPS nodes one by one so other relays stay live
+      // and never cut active upgrade handshakes mid-flight.
+      if (relayHosts.length > 0) {
+        for (let i = 0; i < relayHosts.length; i++) {
+          const relayHost = relayHosts[i];
+          setBatchUpgradeFeedback({
+            kind: 'info',
+            text:
+              normalHosts.length > 0
+                ? `阶段 2/2：正在逐台滚动升级中转 VPS (${i + 1}/${relayHosts.length})：${relayHost.name}...`
+                : `正在逐台滚动升级中转 VPS (${i + 1}/${relayHosts.length})：${relayHost.name}...`,
+          });
+          const res = await runUpgradeForHost(relayHost);
+          results.push(res);
+          if (i < relayHosts.length - 1) {
+            await new Promise((r) => window.setTimeout(r, 2500));
+          }
+        }
+      }
+
       const nowStr = new Date().toTimeString().slice(0, 8);
       const okNames = results.filter((r) => r.ok).map((r) => r.name);
       const failItems = results.filter((r) => !r.ok);

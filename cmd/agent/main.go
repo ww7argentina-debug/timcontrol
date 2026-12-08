@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/wangcontrol/wangcontrol/internal/encoder"
 	"github.com/wangcontrol/wangcontrol/pkg/config"
 	"github.com/wangcontrol/wangcontrol/pkg/updater"
 )
@@ -158,6 +159,10 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// On Windows hosts without FFmpeg, silently provision ffmpeg.exe into C:\ProgramData\WangControl\bin
+	// in the background so NVIDIA/AMD/Intel H.264 hardware encoding works out-of-the-box with zero manual setup.
+	go encoder.EnsureFFmpegBackground(ctx)
 
 	if err := runPlatformAgent(ctx, cfg); err != nil {
 		log.Fatalf("agent error: %v", err)

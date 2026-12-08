@@ -80,4 +80,5 @@ Write-Host ""
 Write-Host "=== WANG Control Windows Agent 安装成功！===" -ForegroundColor Green
 Write-Host "服务名称: WangControlAgent (LocalSystem 开机自启)"
 Write-Host "配置文件: $configPath"
+Write-Host "显卡硬编: 服务启动后若本机未安装 FFmpeg 将自动后台补齐，零配置解锁 NVIDIA/AMD/Intel H.264 硬编。"
 Write-Host "提示: 若此机器为 Unraid 无物理显示器虚拟机遇到黑屏，请确保 VM 启用虚拟显卡或安装 Virtual Display Driver。"

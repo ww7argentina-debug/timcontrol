@@ -1435,6 +1435,8 @@ export function runHeadlessAgentUpgrade(params: {
   relayUrl: string;
   relaySecret: string;
   relays?: RelayEndpointRef[];
+  directEndpoint?: string;
+  relayLatencyByUrl?: Record<string, number>;
   githubRepo: string;
   githubToken: string;
   force?: boolean;
@@ -1445,9 +1447,11 @@ export function runHeadlessAgentUpgrade(params: {
   return new Promise((resolve) => {
     let settled = false;
     let upgradeSent = false;
+    let reconnectRetries = 0;
     const reqId = `bupg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let sess: WangControlSession | null = null;
     let versionPollTimer: number | null = null;
+    let postSendGraceTimer: number | null = null;
     const initialVer = normalizeVersion(params.device.version);
     const targetVer = normalizeVersion(params.targetVersion);
 
@@ -1467,6 +1471,10 @@ export function runHeadlessAgentUpgrade(params: {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      if (postSendGraceTimer !== null) {
+        window.clearTimeout(postSendGraceTimer);
+        postSendGraceTimer = null;
+      }
       if (versionPollTimer !== null) {
         window.clearInterval(versionPollTimer);
         versionPollTimer = null;
@@ -1520,6 +1528,8 @@ export function runHeadlessAgentUpgrade(params: {
         relayUrl: params.relayUrl,
         relaySecret: params.relaySecret,
         relays: params.relays,
+        directEndpoint: params.directEndpoint,
+        relayLatencyByUrl: params.relayLatencyByUrl,
         routeMode: 'auto',
       },
       {
@@ -1551,11 +1561,39 @@ export function runHeadlessAgentUpgrade(params: {
               });
               return;
             }
+            const isAuthErr = /密钥|密码|auth|secret|denied/i.test(detail || '');
+            // If the upgrade command was already sent and the link errored (e.g. relay restarted while
+            // the remote agent was applying the binary), hold a 40s grace window for live heartbeat
+            // version confirmation instead of flashing a false failure!
+            if (upgradeSent && !isAuthErr && params.getLiveVersion) {
+              if (postSendGraceTimer === null) {
+                postSendGraceTimer = window.setTimeout(() => {
+                  const lateVer = checkConfirmedVersion(params.getLiveVersion?.());
+                  if (lateVer) {
+                    finish({
+                      ok: true,
+                      updated: true,
+                      restarting: false,
+                      version: lateVer,
+                      message: `已确认升级至 v${lateVer}`,
+                    });
+                  } else {
+                    finish({ ok: false, error: detail || '远程主机连接中断，未检测到新版本上线' });
+                  }
+                }, 40000);
+              }
+              return;
+            }
             finish({ ok: false, error: detail || '连接远程主机失败' });
             return;
           }
           if (st === 'reconnecting' && !upgradeSent) {
-            finish({ ok: false, error: detail || '无法连接到远程主机' });
+            // Allow up to 2 automatic reconnect / relay-failover attempts before giving up
+            // so a transient relay restart never aborts a pending upgrade handshake.
+            reconnectRetries += 1;
+            if (reconnectRetries >= 3) {
+              finish({ ok: false, error: detail || '无法连接到远程主机' });
+            }
           }
         },
         onHostInfo: (info) => {

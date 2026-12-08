@@ -1113,19 +1113,33 @@ export const App: React.FC = () => {
     [allDevices, connectedDeviceIds]
   );
 
-  const hostUpgradeTargets = useMemo(
-    () =>
-      allDevices.map((d) => ({
-        id: d.id,
-        name: d.name,
-        os: d.os,
-        version: normalizeVersion(liveAgentVersions[d.id] || d.version),
-        online: Boolean(d.online),
-        connected: connectedDeviceIds.includes(d.id),
-        hasKey: Boolean(deviceSecrets[d.id] || d.access_secret),
-      })),
-    [allDevices, liveAgentVersions, connectedDeviceIds, deviceSecrets]
-  );
+  const hostUpgradeTargets = useMemo(() => {
+    const relayHostnames = new Set<string>();
+    for (const r of enabledRelays) {
+      const raw = (r.url || '').trim();
+      if (!raw) continue;
+      try {
+        const u = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `wss://${raw}`);
+        const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        if (host) relayHostnames.add(host);
+      } catch {
+        // ignore
+      }
+    }
+    return allDevices.map((d) => ({
+      id: d.id,
+      name: d.name,
+      os: d.os,
+      version: normalizeVersion(liveAgentVersions[d.id] || d.version),
+      online: Boolean(d.online),
+      connected: connectedDeviceIds.includes(d.id),
+      hasKey: Boolean(deviceSecrets[d.id] || d.access_secret),
+      isRelayHost:
+        Boolean(d.is_relay_host) ||
+        Boolean(d.self_relay_url) ||
+        Boolean(d.public_ip && relayHostnames.has(d.public_ip.toLowerCase())),
+    }));
+  }, [allDevices, enabledRelays, liveAgentVersions, connectedDeviceIds, deviceSecrets]);
 
   const handleUpgradeSingleHost = useCallback(
     async (
@@ -1177,6 +1191,8 @@ export const App: React.FC = () => {
         relayUrl: settings.relayUrl,
         relaySecret: settings.relaySecret,
         relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+        directEndpoint: directEndpoints[deviceId] || undefined,
+        relayLatencyByUrl,
         githubRepo: repo,
         githubToken: token,
         force: false,
@@ -1189,7 +1205,7 @@ export const App: React.FC = () => {
       }
       return res;
     },
-    [allDevices, appVersion, deviceSecrets, enabledRelays, latestReleaseVersion, settings.githubRepo, settings.githubToken, settings.relayUrl, settings.relaySecret, scanLan]
+    [allDevices, appVersion, deviceSecrets, directEndpoints, enabledRelays, latestReleaseVersion, relayLatencyByUrl, settings.githubRepo, settings.githubToken, settings.relayUrl, settings.relaySecret, scanLan]
   );
 
   const handleSyncRelaysToHosts = useCallback(
