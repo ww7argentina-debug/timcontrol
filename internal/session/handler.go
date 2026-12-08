@@ -50,9 +50,11 @@ type Handler struct {
 	sentAtRing  [16]atomic.Int64
 	ackRTTMs    atomic.Int64
 
-	h264Mu  sync.Mutex
-	h264Enc *encoder.H264Stream
-	h264Seq atomic.Uint32
+	h264Mu           sync.Mutex
+	h264Enc          *encoder.H264Stream
+	h264Seq          atomic.Uint32
+	h264SessionID    string
+	workerH264Active atomic.Bool
 
 	termMu    sync.Mutex
 	terminals map[string]terminal.Session
@@ -74,6 +76,7 @@ type Handler struct {
 var (
 	activeDesktopMu      sync.Mutex
 	activeDesktopSession *Handler
+	nextH264SessionSeq   atomic.Uint64
 )
 
 // isHeadlessHost reports whether the host has no interactive graphical desktop
@@ -162,10 +165,11 @@ func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBac
 			MaxFPS:       30,
 			Scale:        1.0,
 		},
-		terminals:  make(map[string]terminal.Session),
-		files:      newFileManager(),
-		inputQueue: make(chan queuedInput, 128),
-		inputWake:  make(chan struct{}, 1),
+		terminals:     make(map[string]terminal.Session),
+		files:         newFileManager(),
+		inputQueue:    make(chan queuedInput, 128),
+		inputWake:     make(chan struct{}, 1),
+		h264SessionID: "s" + strconv.FormatUint(nextH264SessionSeq.Add(1), 10),
 	}
 }
 
@@ -268,6 +272,11 @@ func (h *Handler) closeH264() {
 		h.h264Enc = nil
 	}
 	h.h264Mu.Unlock()
+	if h.workerH264Active.Swap(false) {
+		if h264BE, ok := h.backend.(H264EncoderBackend); ok {
+			h264BE.StopH264(h.h264SessionID)
+		}
+	}
 }
 
 func (h *Handler) sendEncryptedRaw(payload []byte) error {
@@ -298,9 +307,10 @@ func (h *Handler) sendJSON(msgType byte, v any) error {
 
 func (h *Handler) sendHostInfo() {
 	priv, label := sysinfo.PrivilegeStatus()
-	_, rawCapOK := h.backend.(RawCapturer)
 	h264OK, h264Name := false, ""
-	if rawCapOK {
+	if h264BE, ok := h.backend.(H264EncoderBackend); ok {
+		h264OK, h264Name = h264BE.ProbeH264()
+	} else if _, rawCapOK := h.backend.(RawCapturer); rawCapOK {
 		h264OK, h264Name = encoder.ProbeH264()
 	}
 	info := protocol.HostInfo{
@@ -343,6 +353,7 @@ func (h *Handler) screenLoop() {
 		h.cfgMu.RUnlock()
 
 		if cfg.PauseVideo {
+			h.closeH264()
 			select {
 			case <-h.done:
 				return
@@ -387,14 +398,38 @@ func (h *Handler) screenLoop() {
 		t0 := time.Now()
 		force := h.forceKey.Swap(false)
 
-		rawCap, hasRaw := h.backend.(RawCapturer)
-		h264Ready, _ := encoder.ProbeH264()
-		useH264 := cfg.PreferH264 && hasRaw && h264Ready
-
-		if useH264 {
-			if err := h.pushH264Frame(rawCap, cfg, force); err != nil {
-				h.closeH264()
-				useH264 = false
+		useH264 := false
+		if cfg.PreferH264 {
+			if h264BE, ok := h.backend.(H264EncoderBackend); ok {
+				if ready, _ := h264BE.ProbeH264(); ready {
+					bitrate := resolveH264Bitrate(cfg)
+					h.workerH264Active.Store(true)
+					pkt, err := h264BE.CaptureH264(h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, force)
+					if err != nil {
+						h.closeH264()
+					} else {
+						useH264 = true
+						if pkt != nil && len(pkt.Data) > 0 {
+							seq := h.h264Seq.Add(1)
+							wire := protocol.EncodeH264Frame(seq, pkt.Width, pkt.Height, pkt.Display, pkt.Keyframe, pkt.Data)
+							if err := h.sendEncryptedRaw(wire); err != nil {
+								return
+							}
+							nowMs := time.Now().UnixMilli()
+							h.sentAtRing[seq&15].Store(nowMs)
+							h.lastSentSeq.Store(seq)
+							h.lastSentAt.Store(nowMs)
+						}
+					}
+				}
+			} else if rawCap, hasRaw := h.backend.(RawCapturer); hasRaw {
+				if h264Ready, _ := encoder.ProbeH264(); h264Ready {
+					if err := h.pushH264Frame(rawCap, cfg, force); err != nil {
+						h.closeH264()
+					} else {
+						useH264 = true
+					}
+				}
 			}
 		}
 		var capErr error
@@ -1272,6 +1307,19 @@ func (h *Handler) openTerminal(req protocol.TermOpenMsg) {
 	}()
 }
 
+func resolveH264Bitrate(cfg protocol.SessionConfig) int {
+	if cfg.BitrateKbps > 0 {
+		return cfg.BitrateKbps
+	}
+	if cfg.Quality >= 78 {
+		return 4500
+	}
+	if cfg.Quality <= 50 {
+		return 1200
+	}
+	return 2500
+}
+
 func (h *Handler) pushH264Frame(rawCap RawCapturer, cfg protocol.SessionConfig, forceRestart bool) error {
 	img, disp, err := rawCap.CaptureRGBA(cfg.DisplayIndex, cfg.Scale)
 	if err != nil || img == nil {
@@ -1283,16 +1331,7 @@ func (h *Handler) pushH264Frame(rawCap RawCapturer, cfg protocol.SessionConfig, 
 		return errors.New("frame too small for h264")
 	}
 
-	bitrate := cfg.BitrateKbps
-	if bitrate <= 0 {
-		if cfg.Quality >= 78 {
-			bitrate = 4500
-		} else if cfg.Quality <= 50 {
-			bitrate = 1200
-		} else {
-			bitrate = 2500
-		}
-	}
+	bitrate := resolveH264Bitrate(cfg)
 
 	h.h264Mu.Lock()
 	needNew := h.h264Enc == nil || forceRestart || h.h264Enc.Width() != w || h.h264Enc.Height() != hgt || h.h264Enc.BitrateKbps() != bitrate

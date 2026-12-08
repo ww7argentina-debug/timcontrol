@@ -1406,11 +1406,25 @@ export const App: React.FC = () => {
       return next;
     });
     setTabs((prev) =>
-      prev.map((t) => (t.device.id === deviceId ? { ...t, directEndpoint: clean || undefined } : t))
+      prev.map((t) => {
+        if (t.device.id !== deviceId) return t;
+        // If this tab was previously pinned to a specific Relay VPS (e.g. TIM-US), unlock back to
+        // 'auto' so the newly saved Direct IPv4/DDNS endpoint takes effect immediately!
+        if (clean && t.routeMode === 'relay') {
+          return {
+            ...t,
+            directEndpoint: clean,
+            routeMode: 'auto',
+            preferredRelayUrl: undefined,
+            preferredRelayName: undefined,
+          };
+        }
+        return { ...t, directEndpoint: clean || undefined };
+      })
     );
     showScanHint(
       clean
-        ? `已保存公网直连地址 ${clean}（下次连接或点击重连立即优先走直连）`
+        ? `已保存公网直连地址 ${clean}，已自动切回智能直连优先模式`
         : '已清除该主机的公网直连地址',
       4000
     );

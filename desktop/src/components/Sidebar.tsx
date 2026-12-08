@@ -24,6 +24,7 @@ import {
   Trash2,
   Unplug,
   Wifi,
+  Zap,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { TransportKind } from '../lib/connection';
@@ -1008,7 +1009,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   };
                   const mountedRelays = getOrderedMountedRelays(dev, enabledRelays);
                   const isLanReachable = lanReachableIds.includes(dev.id);
-                  const hasLanOption = Boolean(isLanReachable || (dev.lan_ips && dev.lan_ips.length > 0));
+                  const hasDirectEndpoint = Boolean(directEndpoints[dev.id]);
+                  const hasLanOption = Boolean(isLanReachable || hasDirectEndpoint || (dev.lan_ips && dev.lan_ips.length > 0));
                   const totalRouteOptions = (hasLanOption ? 1 : 0) + mountedRelays.length;
                   const canSwitchRoute = totalRouteOptions > 1;
                   const activeMountedRelay = mountedRelays.find((r) => isRelayActive(r));
@@ -1025,6 +1027,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       routePillTip = canSwitchRoute
                         ? `当前通过中转「${routePillLabel}」连接 · 点击切换其他线路`
                         : `当前通过中转「${routePillLabel}」连接`;
+                    } else if (activeRoute.transport === 'Direct') {
+                      routePillLabel = '直连';
+                      routePillTip = canSwitchRoute
+                        ? `当前通过公网 IPv4/DDNS 直连${directEndpoints[dev.id] ? ` (${directEndpoints[dev.id]})` : ''} · 点击切换其他线路`
+                        : `当前通过公网 IPv4/DDNS 直连`;
                     } else {
                       routePillLabel = activeRoute.transport;
                       routePillTip = canSwitchRoute
@@ -1320,7 +1327,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const activeMenuRoute = isConnected ? activeRoutesByDevice[dev.id] : undefined;
           const activeMenuRelayUrlKey =
             activeMenuRoute?.transport === 'Relay' ? normalizeRelayUrlKey(activeMenuRoute.relayUrl) : '';
-          const isLanNow = isConnected && activeMenuRoute?.transport === 'LAN';
+          const isAutoModeNow =
+            isConnected &&
+            activeMenuRoute?.routeMode !== 'relay' &&
+            activeMenuRoute?.routeMode !== 'lan';
+          const isLanPinnedNow = isConnected && activeMenuRoute?.routeMode === 'lan';
+          const hasDevDirect = Boolean(directEndpoints[dev.id]);
           let menuRelays = getOrderedMountedRelays(dev, enabledRelays);
           if (menuRelays.length === 0 && hasRelay && dev.source !== 'manual') {
             menuRelays = enabledRelays
@@ -1335,7 +1347,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const hasRelays = menuRelays.length > 0;
             const isSmartDirectActive =
               isConnected &&
-              activeMenuRoute?.transport !== 'Relay' &&
+              activeMenuRoute?.routeMode !== 'relay' &&
               (!hasRelays || activeMenuRoute?.routeMode !== 'lan');
             return createPortal(
               <div
@@ -1351,23 +1363,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="route-switcher-header">
                   {isConnected ? '切换当前线路' : '选择连接线路'}
                 </div>
-                {dev.lan_ips && dev.lan_ips.length > 0 && (
+                {((dev.lan_ips && dev.lan_ips.length > 0) || hasDevDirect || hasRelays) && (
                   <button
                     className={`card-menu-item ${isSmartDirectActive ? 'active' : ''}`}
                     title={
                       hasRelays
-                        ? '在家优先局域网极速直连，出门离家后自动无缝切到中转 VPS'
+                        ? '自动按 局域网 LAN → 公网直连 (IPv4/DDNS) → IPv6 → 国内 P2P → 最低延迟中转 择优连接'
                         : '局域网直连'
                     }
                     onClick={() => {
                       setMenuState(null);
                       if (!isSmartDirectActive) {
-                        switchRoute(dev, hasRelays ? 'auto' : 'lan');
+                        switchRoute(dev, hasRelays || hasDevDirect ? 'auto' : 'lan');
                       }
                     }}
                   >
-                    <Wifi size={13} />
-                    <span>{hasRelays ? '智能直连 (局域网优先)' : '局域网直连 (LAN)'}</span>
+                    <Zap size={13} />
+                    <span>
+                      {hasDevDirect
+                        ? '智能优选 (LAN / 公网直连 / P2P)'
+                        : hasRelays
+                        ? '智能优选 (直连 / P2P / 中转)'
+                        : '局域网直连 (LAN)'}
+                    </span>
                     {isSmartDirectActive && <Check size={13} className="route-switcher-check" />}
                   </button>
                 )}
@@ -1493,7 +1511,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                 >
                   <Plug size={13} />
-                  <span>公网直连 (IPv4 / DDNS)</span>
+                  <span style={{ whiteSpace: 'nowrap' }}>公网直连 IPv4/DDNS</span>
                   {directEndpoints[dev.id] && <span className="card-menu-active-tag">已配</span>}
                 </button>
               )}
@@ -1511,19 +1529,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
+              {(hasRelay || hasDevDirect || (dev.lan_ips && dev.lan_ips.length > 0)) && (
+                <>
+                  <div className="card-menu-divider" />
+                  <button
+                    className="card-menu-item"
+                    title="解除固定线路锁定，自动按 LAN → 公网直连 → IPv6 → P2P → 最低延迟中转择优连接"
+                    onClick={() => {
+                      setMenuState(null);
+                      if (!isAutoModeNow) {
+                        switchRoute(dev, 'auto');
+                      }
+                    }}
+                  >
+                    <Zap size={13} />
+                    <span style={{ whiteSpace: 'nowrap' }}>智能优选 (直连/P2P)</span>
+                    {isAutoModeNow && <span className="card-menu-active-tag">当前</span>}
+                  </button>
+                </>
+              )}
+
               {dev.lan_ips && dev.lan_ips.length > 0 && (
                 <button
                   className="card-menu-item"
                   onClick={() => {
                     setMenuState(null);
-                    if (!isLanNow) {
+                    if (!isLanPinnedNow) {
                       switchRoute(dev, 'lan');
                     }
                   }}
                 >
                   <Wifi size={13} />
                   <span>强制仅局域网直连 (LAN)</span>
-                  {isLanNow && <span className="card-menu-active-tag">当前</span>}
+                  {isLanPinnedNow && <span className="card-menu-active-tag">当前</span>}
                 </button>
               )}
 

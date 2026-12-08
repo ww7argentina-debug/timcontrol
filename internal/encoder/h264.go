@@ -88,7 +88,9 @@ func ProbeH264() (bool, string) {
 		return false, ""
 	}
 
-	out, err := exec.Command(path, "-hide_banner", "-encoders").Output()
+	probeCmd := exec.Command(path, "-hide_banner", "-encoders")
+	hideConsoleWindow(probeCmd)
+	out, err := probeCmd.Output()
 	if err != nil {
 		lastProbeMiss = time.Now()
 		return false, ""
@@ -96,10 +98,11 @@ func ProbeH264() (bool, string) {
 	text := string(out)
 	var candidates []string
 	if runtime.GOOS == "windows" {
-		// Prefer hardware encoders first, then built-in Windows Media Foundation, then ultrafast libx264
+		// Prefer hardware encoders first (NVIDIA NVENC, Intel QSV, AMD AMF), then Windows MF, then ultrafast libx264
 		candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"}
 	} else {
-		candidates = []string{"h264_nvenc", "h264_qsv", "libx264"}
+		// Linux: NVIDIA NVENC, Intel QSV, AMD/Intel VAAPI, then ultrafast libx264
+		candidates = []string{"h264_nvenc", "h264_qsv", "h264_vaapi", "libx264"}
 	}
 	for _, enc := range candidates {
 		if bytes.Contains([]byte(text), []byte(" "+enc+" ")) {
@@ -116,15 +119,33 @@ func ProbeH264() (bool, string) {
 }
 
 func testEncoder(ffmpegPath, enc string) bool {
-	args := []string{
-		"-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05:r=20",
-		"-frames:v", "1",
-		"-pix_fmt", "yuv420p",
-		"-c:v", enc,
-		"-f", "null", "-",
+	var args []string
+	if enc == "h264_vaapi" {
+		if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
+			return false
+		}
+		args = []string{
+			"-hide_banner", "-loglevel", "error",
+			"-vaapi_device", "/dev/dri/renderD128",
+			"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05:r=20",
+			"-frames:v", "1",
+			"-vf", "format=nv12,hwupload",
+			"-c:v", enc,
+			"-f", "null", "-",
+		}
+	} else {
+		args = []string{
+			"-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05:r=20",
+			"-frames:v", "1",
+			"-pix_fmt", "yuv420p",
+			"-c:v", enc,
+			"-f", "null", "-",
+		}
 	}
-	return exec.Command(ffmpegPath, args...).Run() == nil
+	cmd := exec.Command(ffmpegPath, args...)
+	hideConsoleWindow(cmd)
+	return cmd.Run() == nil
 }
 
 // H264Stream wraps a persistent zero-latency ffmpeg H.264 Annex-B encoder.
@@ -166,22 +187,31 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		bitrateKbps = 2500
 	}
 
-	args := []string{
-		"-hide_banner", "-loglevel", "error",
+	args := []string{"-hide_banner", "-loglevel", "error"}
+	if enc == "h264_vaapi" {
+		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	}
+	args = append(args,
 		"-f", "rawvideo",
 		"-pix_fmt", "rgba",
 		"-s", fmt.Sprintf("%dx%d", width, height),
 		"-r", strconv.Itoa(fps),
 		"-i", "pipe:0",
 		"-an",
-		"-pix_fmt", "yuv420p",
+	)
+	if enc == "h264_vaapi" {
+		args = append(args, "-vf", "format=nv12,hwupload")
+	} else {
+		args = append(args, "-pix_fmt", "yuv420p")
+	}
+	args = append(args,
 		"-c:v", enc,
-		"-g", strconv.Itoa(fps * 2),
+		"-g", strconv.Itoa(fps*2),
 		"-bf", "0",
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 		"-maxrate", fmt.Sprintf("%dk", bitrateKbps*3/2),
 		"-bufsize", fmt.Sprintf("%dk", bitrateKbps),
-	}
+	)
 
 	switch enc {
 	case "libx264":
@@ -195,6 +225,28 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		)
 	case "h264_nvenc":
 		args = append(args, "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-aud", "1", "-forced-idr", "1")
+	case "h264_amf":
+		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700): disable default async_depth=16 frame buffering!
+		args = append(args,
+			"-usage", "ultralowlatency",
+			"-latency", "1",
+			"-quality", "speed",
+			"-rc", "vbr_latency",
+			"-preencode", "0",
+			"-async_depth", "1",
+			"-aud", "1",
+		)
+	case "h264_qsv":
+		// Intel Quick Sync (iGPU / Arc): disable lookahead and async frame buffering for instant frame emit.
+		args = append(args,
+			"-preset", "veryfast",
+			"-async_depth", "1",
+			"-look_ahead", "0",
+			"-forced_idr", "1",
+			"-aud", "1",
+		)
+	case "h264_vaapi":
+		args = append(args, "-rc_mode", "CBR", "-aud", "1")
 	case "h264_mf":
 		args = append(args, "-rate_control", "cbr", "-scenario", "display_remoting")
 	}
@@ -202,6 +254,7 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 	args = append(args, "-flush_packets", "1", "-f", "h264", "pipe:1")
 
 	cmd := exec.Command(cachedFFmpeg, args...)
+	hideConsoleWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -281,10 +334,14 @@ func (s *H264Stream) Close() error {
 // inside ONE EncodedVideoChunk. We delimit Access Units per ITU-T H.264 §7.4.1.2.4 using AUD (9),
 // parameter sets (SPS/PPS/SEI), and VCL `first_mb_in_slice == 0` (MSB of slice payload byte == 1).
 type annexBAssembler struct {
-	acc       []byte
-	curAU     []byte
-	curHasVCL bool
-	curIsKey  bool
+	acc          []byte
+	curAU        []byte
+	curHasVCL    bool
+	curIsKey     bool
+	curHasSPS    bool
+	curHasPPS    bool
+	lastSPS      []byte
+	lastPPS      []byte
 }
 
 func (a *annexBAssembler) feed(chunk []byte, emit func(data []byte, keyframe bool)) {
@@ -323,11 +380,27 @@ func (a *annexBAssembler) flushEOF(emit func(data []byte, keyframe bool)) {
 
 func (a *annexBAssembler) flushCur(emit func(data []byte, keyframe bool)) {
 	if a.curHasVCL && len(a.curAU) > 0 {
-		emit(a.curAU, a.curIsKey)
+		// Ensure every IDR keyframe carries inline SPS+PPS regardless of vendor encoder flags
+		// (critical for NVIDIA NVENC / AMD AMF / Intel QSV + Apple VideoToolbox / WebCodecs).
+		if a.curIsKey && (!a.curHasSPS || !a.curHasPPS) && len(a.lastSPS) > 0 && len(a.lastPPS) > 0 {
+			combined := make([]byte, 0, len(a.lastSPS)+len(a.lastPPS)+len(a.curAU))
+			if !a.curHasSPS {
+				combined = append(combined, a.lastSPS...)
+			}
+			if !a.curHasPPS {
+				combined = append(combined, a.lastPPS...)
+			}
+			combined = append(combined, a.curAU...)
+			emit(combined, true)
+		} else {
+			emit(a.curAU, a.curIsKey)
+		}
 	}
 	a.curAU = a.curAU[:0]
 	a.curHasVCL = false
 	a.curIsKey = false
+	a.curHasSPS = false
+	a.curHasPPS = false
 }
 
 func (a *annexBAssembler) pushNAL(nal []byte, scLen int, emit func(data []byte, keyframe bool)) {
@@ -344,6 +417,13 @@ func (a *annexBAssembler) pushNAL(nal []byte, scLen int, emit func(data []byte, 
 	case 7, 8, 6: // SPS, PPS, SEI — precede VCL slices of the upcoming frame
 		if a.curHasVCL {
 			a.flushCur(emit)
+		}
+		if nalType == 7 {
+			a.lastSPS = append(a.lastSPS[:0], nal...)
+			a.curHasSPS = true
+		} else if nalType == 8 {
+			a.lastPPS = append(a.lastPPS[:0], nal...)
+			a.curHasPPS = true
 		}
 		a.curAU = append(a.curAU, nal...)
 	case 5, 1: // IDR (5) or Non-IDR (1) VCL slice

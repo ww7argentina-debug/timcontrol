@@ -101,6 +101,43 @@ func TestAnnexBAssemblerMergesMultiSliceFrames(t *testing.T) {
 	}
 }
 
+func TestAnnexBAssemblerInjectsSPSPPSToSubsequentIDR(t *testing.T) {
+	var stream []byte
+	sps := nalUnit(0x67, 0x42, 0xC0, 0x28)
+	pps := nalUnit(0x68, 0xCE, 0x3C, 0x80)
+	// Frame 1: SPS + PPS + IDR
+	stream = append(stream, nalUnit(0x09, 0x10)...)
+	stream = append(stream, sps...)
+	stream = append(stream, pps...)
+	stream = append(stream, nalUnit(0x65, 0x88, 0xAA)...)
+	// Frame 2: P frame
+	stream = append(stream, nalUnit(0x09, 0x30)...)
+	stream = append(stream, nalUnit(0x41, 0x9A, 0xBB)...)
+	// Frame 3: Headerless IDR (like NVENC/AMF without repeat-headers)
+	stream = append(stream, nalUnit(0x09, 0x10)...)
+	stream = append(stream, nalUnit(0x65, 0x88, 0xCC)...)
+
+	var asm annexBAssembler
+	var units []H264Unit
+	emit := func(data []byte, key bool) {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		units = append(units, H264Unit{Data: cp, Keyframe: key})
+	}
+	asm.feed(stream, emit)
+	asm.flushEOF(emit)
+
+	if len(units) != 3 {
+		t.Fatalf("expected 3 units, got %d", len(units))
+	}
+	if !units[2].Keyframe {
+		t.Fatalf("unit 2 should be keyframe")
+	}
+	if !bytes.HasPrefix(units[2].Data, append(append([]byte{}, sps...), pps...)) {
+		t.Fatalf("subsequent headerless IDR was not prepended with cached SPS+PPS: %x", units[2].Data)
+	}
+}
+
 func TestLiveH264StreamIfAvailable(t *testing.T) {
 	ok, encName := ProbeH264()
 	if !ok {

@@ -17,6 +17,24 @@ type RawCapturer interface {
 	CaptureRGBA(displayIdx int, scale float64) (*image.RGBA, protocol.DisplayInfo, error)
 }
 
+// H264Packet holds a single encoded H.264 Annex-B Access Unit produced by a session worker.
+type H264Packet struct {
+	Width    uint16
+	Height   uint16
+	Display  uint8
+	Keyframe bool
+	Data     []byte
+}
+
+// H264EncoderBackend is an optional interface for backends that run H.264 encoding directly
+// inside an interactive graphical session worker (e.g. Windows Session 1 worker), avoiding
+// Session 0 WDDM/NVENC/AMF/QSV driver isolation and multi-megabyte raw RGBA IPC copies.
+type H264EncoderBackend interface {
+	ProbeH264() (bool, string)
+	CaptureH264(sessionID string, displayIdx int, scale float64, maxFPS int, bitrateKbps int, forceKeyframe bool) (*H264Packet, error)
+	StopH264(sessionID string)
+}
+
 // WindowAtPointInfo describes the interactive top-level window directly under a physical screen pixel.
 type WindowAtPointInfo struct {
 	TopHWND        uint64 `json:"top_hwnd"`

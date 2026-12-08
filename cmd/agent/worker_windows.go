@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/wangcontrol/wangcontrol/internal/encoder"
 	"github.com/wangcontrol/wangcontrol/internal/input"
 	"github.com/wangcontrol/wangcontrol/internal/session"
 	"github.com/wangcontrol/wangcontrol/pkg/config"
@@ -48,6 +50,22 @@ func runDesktopWorker(addr, token string) error {
 		return err
 	}
 	defer backend.Close()
+
+	var (
+		h264Mu    sync.Mutex
+		h264Enc   *encoder.H264Stream
+		h264Owner string
+	)
+	closeWorkerH264 := func() {
+		h264Mu.Lock()
+		if h264Enc != nil {
+			_ = h264Enc.Close()
+			h264Enc = nil
+		}
+		h264Owner = ""
+		h264Mu.Unlock()
+	}
+	defer closeWorkerH264()
 
 	authCheck := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +126,156 @@ func runDesktopWorker(addr, token string) error {
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
+	mux.HandleFunc("/h264/probe", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		ok, enc := encoder.ProbeH264()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"available": ok,
+			"encoder":   enc,
+		})
+	}))
+	mux.HandleFunc("/h264/stop", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		sid := r.URL.Query().Get("sid")
+		h264Mu.Lock()
+		if h264Enc != nil && (sid == "" || h264Owner == sid) {
+			_ = h264Enc.Close()
+			h264Enc = nil
+			h264Owner = ""
+		}
+		h264Mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	mux.HandleFunc("/h264/frame", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		sid := q.Get("sid")
+		dispIdx, _ := strconv.Atoi(q.Get("display"))
+		scale, _ := strconv.ParseFloat(q.Get("scale"), 64)
+		fps, _ := strconv.Atoi(q.Get("fps"))
+		bitrate, _ := strconv.Atoi(q.Get("bitrate"))
+		force := q.Get("force") == "1"
+
+		img, disp, err := backend.CaptureRGBA(dispIdx, scale)
+		if err != nil || img == nil {
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		width := img.Bounds().Dx() & ^1
+		height := img.Bounds().Dy() & ^1
+		if width < 64 || height < 64 {
+			http.Error(w, "frame too small for h264", http.StatusBadRequest)
+			return
+		}
+		if fps <= 0 {
+			fps = 30
+		}
+		if bitrate <= 0 {
+			bitrate = 2500
+		}
+
+		h264Mu.Lock()
+		defer h264Mu.Unlock()
+
+		needNew := h264Enc == nil ||
+			force ||
+			(sid != "" && h264Owner != sid) ||
+			h264Enc.Width() != width ||
+			h264Enc.Height() != height ||
+			h264Enc.BitrateKbps() != bitrate
+		if needNew {
+			if h264Enc != nil {
+				_ = h264Enc.Close()
+				h264Enc = nil
+			}
+			enc, err := encoder.NewH264Stream(width, height, fps, bitrate)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			h264Enc = enc
+			h264Owner = sid
+		}
+
+		enc := h264Enc
+		if err := enc.PushFrame(img); err != nil {
+			_ = enc.Close()
+			h264Enc = nil
+			h264Owner = ""
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		var (
+			unit   encoder.H264Unit
+			got    bool
+			closed bool
+		)
+		if needNew {
+			// On a brand-new stream, wait briefly for immediate emit; if annexBAssembler is waiting for
+			// the next start code to close the initial IDR NAL, push one priming frame so the first
+			// SPS+PPS+IDR keyframe flushes immediately without stalling!
+			select {
+			case u, ok := <-enc.Frames():
+				if !ok {
+					closed = true
+				} else {
+					unit, got = u, true
+				}
+			case <-time.After(180 * time.Millisecond):
+				if err := enc.PushFrame(img); err != nil {
+					_ = enc.Close()
+					h264Enc = nil
+					h264Owner = ""
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				select {
+				case u, ok := <-enc.Frames():
+					if !ok {
+						closed = true
+					} else {
+						unit, got = u, true
+					}
+				case <-time.After(2000 * time.Millisecond):
+				}
+			}
+		} else {
+			select {
+			case u, ok := <-enc.Frames():
+				if !ok {
+					closed = true
+				} else {
+					unit, got = u, true
+				}
+			case <-time.After(450 * time.Millisecond):
+			}
+		}
+
+		if closed {
+			_ = enc.Close()
+			h264Enc = nil
+			h264Owner = ""
+			http.Error(w, "h264 encoder exited", http.StatusInternalServerError)
+			return
+		}
+		if !got || len(unit.Data) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		buf := make([]byte, 6+len(unit.Data))
+		binary.BigEndian.PutUint16(buf[0:2], uint16(width))
+		binary.BigEndian.PutUint16(buf[2:4], uint16(height))
+		buf[4] = uint8(disp.Index)
+		if unit.Keyframe {
+			buf[5] = 1
+		}
+		copy(buf[6:], unit.Data)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(buf)
+	}))
 	mux.HandleFunc("/reset", authCheck(func(w http.ResponseWriter, r *http.Request) {
 		backend.ResetDiffer()
 		w.WriteHeader(http.StatusOK)
@@ -153,16 +321,20 @@ func runDesktopWorker(addr, token string) error {
 // SessionWorkerBackend runs inside Windows Service (Session 0) and manages a LocalSystem Worker
 // spawned inside whichever console session is currently active (surviving logouts, user switches, UAC, lock screens).
 type SessionWorkerBackend struct {
-	token      string
-	addr       string
-	httpClient *http.Client
+	token       string
+	addr        string
+	httpClient  *http.Client
+	probeClient *http.Client
 
-	mu            sync.Mutex
-	activeSessID  uint32
-	workerProc    windows.Handle
-	displays      []protocol.DisplayInfo
-	desktopStatus string
-	cancel        context.CancelFunc
+	mu              sync.Mutex
+	activeSessID    uint32
+	workerProc      windows.Handle
+	displays        []protocol.DisplayInfo
+	desktopStatus   string
+	h264ProbedOK    bool
+	h264EncoderName string
+	h264ProbeMissAt time.Time
+	cancel          context.CancelFunc
 }
 
 func NewSessionWorkerBackend() (*SessionWorkerBackend, error) {
@@ -186,6 +358,9 @@ func NewSessionWorkerBackend() (*SessionWorkerBackend, error) {
 				IdleConnTimeout:     60 * time.Second,
 				DisableCompression:  true,
 			},
+		},
+		probeClient: &http.Client{
+			Timeout: 12 * time.Second,
 		},
 		displays:      []protocol.DisplayInfo{{Index: 0, Name: "Connecting Session...", Width: 1280, Height: 720, Primary: true}},
 		desktopStatus: "Session 0 (starting worker)",
@@ -243,6 +418,9 @@ func (b *SessionWorkerBackend) ensureWorker() {
 	b.workerProc = proc
 	b.activeSessID = sessID
 	b.desktopStatus = fmt.Sprintf("Session %d active", sessID)
+	b.h264ProbedOK = false
+	b.h264EncoderName = ""
+	b.h264ProbeMissAt = time.Time{}
 	log.Printf("[service] spawned LocalSystem desktop worker in console session %d on %s", sessID, b.addr)
 }
 
@@ -489,6 +667,94 @@ func (b *SessionWorkerBackend) SetDisplayScale(displayIdx int, scalePct int) (se
 	}
 	return info, nil
 }
+
+func (b *SessionWorkerBackend) ProbeH264() (bool, string) {
+	b.mu.Lock()
+	if b.h264ProbedOK && b.h264EncoderName != "" {
+		enc := b.h264EncoderName
+		b.mu.Unlock()
+		return true, enc
+	}
+	if !b.h264ProbeMissAt.IsZero() && time.Since(b.h264ProbeMissAt) < 15*time.Second {
+		b.mu.Unlock()
+		return false, ""
+	}
+	b.mu.Unlock()
+
+	req, err := http.NewRequest(http.MethodGet, "http://"+b.addr+"/h264/probe", nil)
+	if err != nil {
+		return false, ""
+	}
+	req.Header.Set("X-Worker-Token", b.token)
+	resp, err := b.probeClient.Do(req)
+	if err != nil {
+		b.mu.Lock()
+		b.h264ProbeMissAt = time.Now()
+		b.mu.Unlock()
+		return false, ""
+	}
+	defer resp.Body.Close()
+
+	var res struct {
+		Available bool   `json:"available"`
+		Encoder   string `json:"encoder"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil || !res.Available || res.Encoder == "" {
+		b.mu.Lock()
+		b.h264ProbeMissAt = time.Now()
+		b.mu.Unlock()
+		return false, ""
+	}
+
+	b.mu.Lock()
+	b.h264ProbedOK = true
+	b.h264EncoderName = res.Encoder
+	b.h264ProbeMissAt = time.Time{}
+	b.mu.Unlock()
+	return true, res.Encoder
+}
+
+func (b *SessionWorkerBackend) CaptureH264(sessionID string, displayIdx int, scale float64, maxFPS int, bitrateKbps int, forceKeyframe bool) (*session.H264Packet, error) {
+	forceStr := "0"
+	if forceKeyframe {
+		forceStr = "1"
+	}
+	path := fmt.Sprintf("/h264/frame?sid=%s&display=%d&scale=%.3f&fps=%d&bitrate=%d&force=%s",
+		sessionID, displayIdx, scale, maxFPS, bitrateKbps, forceStr)
+	resp, err := b.doReq(http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("worker h264 status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) <= 6 {
+		return nil, nil
+	}
+	return &session.H264Packet{
+		Width:    binary.BigEndian.Uint16(data[0:2]),
+		Height:   binary.BigEndian.Uint16(data[2:4]),
+		Display:  data[4],
+		Keyframe: (data[5] & 1) != 0,
+		Data:     data[6:],
+	}, nil
+}
+
+func (b *SessionWorkerBackend) StopH264(sessionID string) {
+	if resp, err := b.doReq(http.MethodPost, "/h264/stop?sid="+sessionID, nil); err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+var _ session.H264EncoderBackend = (*SessionWorkerBackend)(nil)
 
 func (b *SessionWorkerBackend) Close() error {
 	b.cancel()
