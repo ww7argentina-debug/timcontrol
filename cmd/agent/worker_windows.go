@@ -19,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/wangcontrol/wangcontrol/internal/capture"
 	"github.com/wangcontrol/wangcontrol/internal/encoder"
 	"github.com/wangcontrol/wangcontrol/internal/input"
 	"github.com/wangcontrol/wangcontrol/internal/session"
@@ -55,6 +56,10 @@ func runDesktopWorker(addr, token string) error {
 		h264Mu    sync.Mutex
 		h264Enc   *encoder.H264Stream
 		h264Owner string
+
+		directMu     sync.Mutex
+		directCancel context.CancelFunc
+		directSeq    uint64
 	)
 	closeWorkerH264 := func() {
 		h264Mu.Lock()
@@ -64,6 +69,12 @@ func runDesktopWorker(addr, token string) error {
 		}
 		h264Owner = ""
 		h264Mu.Unlock()
+		directMu.Lock()
+		if directCancel != nil {
+			directCancel()
+			directCancel = nil
+		}
+		directMu.Unlock()
 	}
 	defer closeWorkerH264()
 
@@ -132,6 +143,93 @@ func runDesktopWorker(addr, token string) error {
 			"available": ok,
 			"encoder":   enc,
 		})
+	}))
+	mux.HandleFunc("/video/probe", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(backend.ProbeVideo())
+	}))
+	mux.HandleFunc("/video/stream", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		sid := q.Get("sid")
+		dispIdx, _ := strconv.Atoi(q.Get("display"))
+		scale, _ := strconv.ParseFloat(q.Get("scale"), 64)
+		fps, _ := strconv.Atoi(q.Get("fps"))
+		bitrate, _ := strconv.Atoi(q.Get("bitrate"))
+		preferHEVC := q.Get("hevc") == "1"
+
+		if !encoder.ProbeDDAGrab() {
+			http.Error(w, "ddagrab unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if capture.SwitchToInputDesktop() != "Default" {
+			http.Error(w, "non-default desktop", http.StatusConflict)
+			return
+		}
+
+		// Close any legacy pipe H.264 encoder & supersede any previous direct video stream cleanly.
+		h264Mu.Lock()
+		if h264Enc != nil {
+			_ = h264Enc.Close()
+			h264Enc = nil
+			h264Owner = ""
+		}
+		h264Mu.Unlock()
+
+		streamCtx, cancel := context.WithCancel(r.Context())
+		directMu.Lock()
+		if directCancel != nil {
+			directCancel()
+		}
+		directSeq++
+		myDirectSeq := directSeq
+		directCancel = cancel
+		directMu.Unlock()
+		defer func() {
+			cancel()
+			directMu.Lock()
+			if directSeq == myDirectSeq {
+				directCancel = nil
+			}
+			directMu.Unlock()
+		}()
+
+		flusher, _ := w.(http.Flusher)
+		headersSent := false
+		hdrBuf := make([]byte, 10) // [4B payloadLen][2B w][2B h][1B disp][1B flags]
+
+		err := backend.StreamVideo(streamCtx, sid, dispIdx, scale, fps, bitrate, preferHEVC, func(pkt *session.VideoPacket) error {
+			if !headersSent {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.WriteHeader(http.StatusOK)
+				headersSent = true
+			}
+			payloadLen := 6 + len(pkt.Data)
+			binary.BigEndian.PutUint32(hdrBuf[0:4], uint32(payloadLen))
+			binary.BigEndian.PutUint16(hdrBuf[4:6], pkt.Width)
+			binary.BigEndian.PutUint16(hdrBuf[6:8], pkt.Height)
+			hdrBuf[8] = pkt.Display
+			var flags byte
+			if pkt.Keyframe {
+				flags |= 1 << 0
+			}
+			if pkt.HEVC {
+				flags |= 1 << 1
+			}
+			hdrBuf[9] = flags
+			if _, werr := w.Write(hdrBuf); werr != nil {
+				return werr
+			}
+			if _, werr := w.Write(pkt.Data); werr != nil {
+				return werr
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return nil
+		})
+		if err != nil && !headersSent {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		}
 	}))
 	mux.HandleFunc("/h264/stop", authCheck(func(w http.ResponseWriter, r *http.Request) {
 		sid := r.URL.Query().Get("sid")
@@ -321,20 +419,24 @@ func runDesktopWorker(addr, token string) error {
 // SessionWorkerBackend runs inside Windows Service (Session 0) and manages a LocalSystem Worker
 // spawned inside whichever console session is currently active (surviving logouts, user switches, UAC, lock screens).
 type SessionWorkerBackend struct {
-	token       string
-	addr        string
-	httpClient  *http.Client
-	probeClient *http.Client
+	token        string
+	addr         string
+	httpClient   *http.Client
+	probeClient  *http.Client
+	streamClient *http.Client
 
-	mu              sync.Mutex
-	activeSessID    uint32
-	workerProc      windows.Handle
-	displays        []protocol.DisplayInfo
-	desktopStatus   string
-	h264ProbedOK    bool
-	h264EncoderName string
-	h264ProbeMissAt time.Time
-	cancel          context.CancelFunc
+	mu               sync.Mutex
+	activeSessID     uint32
+	workerProc       windows.Handle
+	displays         []protocol.DisplayInfo
+	desktopStatus    string
+	h264ProbedOK     bool
+	h264EncoderName  string
+	h264ProbeMissAt  time.Time
+	videoCaps        session.VideoCapabilities
+	videoCapsReady   bool
+	videoProbeMissAt time.Time
+	cancel           context.CancelFunc
 }
 
 func NewSessionWorkerBackend() (*SessionWorkerBackend, error) {
@@ -361,6 +463,15 @@ func NewSessionWorkerBackend() (*SessionWorkerBackend, error) {
 		},
 		probeClient: &http.Client{
 			Timeout: 12 * time.Second,
+		},
+		streamClient: &http.Client{
+			Timeout: 0, // Long-lived push stream; lifecycle controlled by request context
+			Transport: &http.Transport{
+				MaxIdleConns:        8,
+				MaxIdleConnsPerHost: 8,
+				IdleConnTimeout:     60 * time.Second,
+				DisableCompression:  true,
+			},
 		},
 		displays:      []protocol.DisplayInfo{{Index: 0, Name: "Connecting Session...", Width: 1280, Height: 720, Primary: true}},
 		desktopStatus: "Session 0 (starting worker)",
@@ -421,6 +532,8 @@ func (b *SessionWorkerBackend) ensureWorker() {
 	b.h264ProbedOK = false
 	b.h264EncoderName = ""
 	b.h264ProbeMissAt = time.Time{}
+	b.videoCapsReady = false
+	b.videoProbeMissAt = time.Time{}
 	log.Printf("[service] spawned LocalSystem desktop worker in console session %d on %s", sessID, b.addr)
 }
 
@@ -754,7 +867,115 @@ func (b *SessionWorkerBackend) StopH264(sessionID string) {
 	}
 }
 
+func (b *SessionWorkerBackend) ProbeVideo() session.VideoCapabilities {
+	b.mu.Lock()
+	if b.videoCapsReady {
+		caps := b.videoCaps
+		b.mu.Unlock()
+		return caps
+	}
+	if !b.videoProbeMissAt.IsZero() && time.Since(b.videoProbeMissAt) < 15*time.Second {
+		b.mu.Unlock()
+		return session.VideoCapabilities{}
+	}
+	b.mu.Unlock()
+
+	req, err := http.NewRequest(http.MethodGet, "http://"+b.addr+"/video/probe", nil)
+	if err != nil {
+		return session.VideoCapabilities{}
+	}
+	req.Header.Set("X-Worker-Token", b.token)
+	resp, err := b.probeClient.Do(req)
+	if err != nil {
+		b.mu.Lock()
+		b.videoProbeMissAt = time.Now()
+		b.mu.Unlock()
+		return session.VideoCapabilities{}
+	}
+	defer resp.Body.Close()
+
+	var caps session.VideoCapabilities
+	if err := json.NewDecoder(resp.Body).Decode(&caps); err != nil {
+		b.mu.Lock()
+		b.videoProbeMissAt = time.Now()
+		b.mu.Unlock()
+		return session.VideoCapabilities{}
+	}
+
+	b.mu.Lock()
+	b.videoCaps = caps
+	b.videoCapsReady = caps.H264OK
+	if caps.H264OK {
+		b.h264ProbedOK = true
+		b.h264EncoderName = caps.H264Enc
+		b.videoProbeMissAt = time.Time{}
+	} else {
+		b.videoProbeMissAt = time.Now()
+	}
+	b.mu.Unlock()
+	return caps
+}
+
+func (b *SessionWorkerBackend) StreamVideo(
+	ctx context.Context,
+	sessionID string,
+	displayIdx int,
+	scale float64,
+	maxFPS int,
+	bitrateKbps int,
+	preferHEVC bool,
+	onPacket func(*session.VideoPacket) error,
+) error {
+	hevcFlag := "0"
+	if preferHEVC {
+		hevcFlag = "1"
+	}
+	reqURL := fmt.Sprintf("http://%s/video/stream?sid=%s&display=%d&scale=%.3f&fps=%d&bitrate=%d&hevc=%s",
+		b.addr, sessionID, displayIdx, scale, maxFPS, bitrateKbps, hevcFlag)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Worker-Token", b.token)
+	resp, err := b.streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		return fmt.Errorf("worker video stream status %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+	}
+
+	lenBuf := make([]byte, 4)
+	for {
+		if _, err := io.ReadFull(resp.Body, lenBuf); err != nil {
+			return err
+		}
+		frameLen := int(binary.BigEndian.Uint32(lenBuf))
+		if frameLen < 6 || frameLen > 16*1024*1024 {
+			return fmt.Errorf("invalid video frame length: %d", frameLen)
+		}
+		buf := make([]byte, frameLen)
+		if _, err := io.ReadFull(resp.Body, buf); err != nil {
+			return err
+		}
+		pkt := &session.VideoPacket{
+			Width:    binary.BigEndian.Uint16(buf[0:2]),
+			Height:   binary.BigEndian.Uint16(buf[2:4]),
+			Display:  buf[4],
+			Keyframe: (buf[5] & 1) != 0,
+			HEVC:     (buf[5] & 2) != 0,
+			Data:     buf[6:],
+		}
+		if err := onPacket(pkt); err != nil {
+			return err
+		}
+	}
+}
+
 var _ session.H264EncoderBackend = (*SessionWorkerBackend)(nil)
+var _ session.VideoStreamBackend = (*SessionWorkerBackend)(nil)
 
 func (b *SessionWorkerBackend) Close() error {
 	b.cancel()

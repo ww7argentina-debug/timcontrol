@@ -1,16 +1,52 @@
-// Hardware-accelerated H.264 Annex-B decoder using Electron/Chromium native WebCodecs VideoDecoder
+// Hardware-accelerated H.264 & HEVC (H.265) Annex-B decoder using Electron/Chromium native WebCodecs VideoDecoder
 // (uses Apple VideoToolbox on macOS Silicon/Intel and DXVA/D3D11 on Windows).
 
 type AnnexBDecoderConfig = VideoDecoderConfig & {
   avc?: { format: 'annexb' | 'avc' };
+  hevc?: { format: 'annexb' | 'hevc' };
 };
+
+let hevcProbePromise: Promise<string | null> | null = null;
+
+async function probeSupportedHEVCCodec(): Promise<string | null> {
+  if (typeof VideoDecoder === 'undefined' || typeof VideoDecoder.isConfigSupported !== 'function') {
+    return null;
+  }
+  const candidates = [
+    'hvc1.1.6.L153.B0', // HEVC Main Level 5.1 (4K 60fps+)
+    'hev1.1.6.L153.B0',
+    'hvc1.1.6.L120.90', // HEVC Main Level 4.0
+    'hev1.1.6.L120.90',
+  ];
+  for (const codec of candidates) {
+    try {
+      const cfg: AnnexBDecoderConfig = {
+        codec,
+        codedWidth: 3840,
+        codedHeight: 2160,
+        optimizeForLatency: true,
+        hardwareAcceleration: 'prefer-hardware',
+        hevc: { format: 'annexb' },
+      };
+      const res = await VideoDecoder.isConfigSupported(cfg);
+      if (res?.supported) {
+        return codec;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
 
 export class WebCodecsH264Decoder {
   private decoder: VideoDecoder | null = null;
   private configuredKey = '';
-  private timestampUs = 0;
+  private lastTimestampUs = 0;
   private awaitingKeyframe = true;
   private preferSoftware = false;
+  private activeHEVC = false;
+  private hevcCodecString = 'hvc1.1.6.L153.B0';
   private consecutiveErrors = 0;
   private fallbackTriggered = false;
 
@@ -18,12 +54,29 @@ export class WebCodecsH264Decoder {
     return typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
   }
 
+  public static async getSupportedHEVCCodec(): Promise<string | null> {
+    if (!WebCodecsH264Decoder.isSupported()) return null;
+    if (!hevcProbePromise) {
+      hevcProbePromise = probeSupportedHEVCCodec();
+    }
+    return hevcProbePromise;
+  }
+
+  public static async isHEVCSupported(): Promise<boolean> {
+    return (await WebCodecsH264Decoder.getSupportedHEVCCodec()) !== null;
+  }
+
   constructor(
     private readonly onFrame: (frame: VideoFrame) => void,
-    private readonly onFatalFallback?: (reason: string) => void
-  ) {}
+    private readonly onFatalFallback?: (reason: string) => void,
+    private readonly onHEVCFallback?: (reason: string) => void
+  ) {
+    void WebCodecsH264Decoder.getSupportedHEVCCodec().then((c) => {
+      if (c) this.hevcCodecString = c;
+    });
+  }
 
-  private extractCodecString(annexB: Uint8Array): string | null {
+  private extractH264CodecString(annexB: Uint8Array): string | null {
     // Parse SPS NAL unit (type 7) for exact profile_idc / constraints / level_idc -> avc1.PPCCLL
     for (let i = 0; i + 6 < annexB.length; i++) {
       let scLen = 0;
@@ -48,6 +101,14 @@ export class WebCodecsH264Decoder {
   private handleDecoderError(reason: string): void {
     this.consecutiveErrors += 1;
     this.awaitingKeyframe = true;
+    // If HEVC encounters an error, gracefully downgrade to H.264 first instead of JPEG!
+    if (this.activeHEVC && this.consecutiveErrors >= 2 && this.onHEVCFallback) {
+      this.closeDecoderOnly();
+      this.consecutiveErrors = 0;
+      this.activeHEVC = false;
+      this.onHEVCFallback(reason);
+      return;
+    }
     // First error: drop prefer-hardware and retry with software/auto acceleration on next keyframe
     if (this.consecutiveErrors === 1 && !this.preferSoftware) {
       this.preferSoftware = true;
@@ -61,15 +122,18 @@ export class WebCodecsH264Decoder {
     }
   }
 
-  private ensureConfigured(width: number, height: number, annexB: Uint8Array): boolean {
-    const parsedCodec = this.extractCodecString(annexB);
-    // If already configured and this IDR lacks inline SPS, keep existing config intact
-    if (!parsedCodec && this.decoder && this.decoder.state === 'configured') {
+  private ensureConfigured(width: number, height: number, isHEVC: boolean, annexB: Uint8Array): boolean {
+    const codec = isHEVC
+      ? this.hevcCodecString
+      : this.extractH264CodecString(annexB) || (this.decoder?.state === 'configured' && !this.activeHEVC ? '' : 'avc1.640033');
+
+    // If already configured for this codec family and IDR lacks inline SPS, keep existing config intact
+    if (!codec && this.decoder && this.decoder.state === 'configured' && this.activeHEVC === isHEVC) {
       return true;
     }
-    const codec = parsedCodec || 'avc1.42E028';
+    const resolvedCodec = codec || 'avc1.640033';
     const accel = this.preferSoftware ? 'no-preference' : 'prefer-hardware';
-    const key = `${codec}:${width}x${height}:${accel}`;
+    const key = `${isHEVC ? 'hevc' : 'h264'}:${resolvedCodec}:${width}x${height}:${accel}`;
     if (this.decoder && this.decoder.state === 'configured' && this.configuredKey === key) {
       return true;
     }
@@ -85,45 +149,53 @@ export class WebCodecsH264Decoder {
           }
         },
         error: (err) => {
-          console.warn('[wangcontrol] WebCodecs H.264 error:', err);
+          console.warn(`[wangcontrol] WebCodecs ${isHEVC ? 'HEVC' : 'H.264'} error:`, err);
           this.handleDecoderError(err instanceof Error ? err.message : String(err));
         },
       });
       const cfg: AnnexBDecoderConfig = {
-        codec,
+        codec: resolvedCodec,
         codedWidth: width,
         codedHeight: height,
         optimizeForLatency: true,
         hardwareAcceleration: accel,
-        avc: { format: 'annexb' },
+        ...(isHEVC ? { hevc: { format: 'annexb' } } : { avc: { format: 'annexb' } }),
       };
       this.decoder.configure(cfg);
       this.configuredKey = key;
+      this.activeHEVC = isHEVC;
       this.awaitingKeyframe = true;
       return true;
     } catch (err) {
-      console.warn('[wangcontrol] WebCodecs configure failed:', err);
-      this.handleDecoderError(`${codec}: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`[wangcontrol] WebCodecs ${isHEVC ? 'HEVC' : 'H.264'} configure failed:`, err);
+      this.handleDecoderError(`${resolvedCodec}: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }
 
-  public decode(width: number, height: number, isKeyframe: boolean, annexB: Uint8Array): void {
+  public decode(width: number, height: number, isKeyframe: boolean, annexB: Uint8Array, isHEVC = false): void {
     if (!WebCodecsH264Decoder.isSupported() || annexB.byteLength === 0) return;
-    if (isKeyframe) {
-      if (!this.ensureConfigured(width, height, annexB)) return;
+    if (isKeyframe || this.activeHEVC !== isHEVC) {
+      if (!isKeyframe) {
+        this.awaitingKeyframe = true;
+        return;
+      }
+      if (!this.ensureConfigured(width, height, isHEVC, annexB)) return;
       this.awaitingKeyframe = false;
     }
     if (!this.decoder || this.decoder.state !== 'configured' || this.awaitingKeyframe) {
       return;
     }
     try {
+      // Strictly monotonic real-time microsecond timestamp for smooth 60~144Hz VideoToolbox pacing
+      const nowUs = Math.round(performance.now() * 1000);
+      const tsUs = nowUs > this.lastTimestampUs ? nowUs : this.lastTimestampUs + 1000;
+      this.lastTimestampUs = tsUs;
       const chunk = new EncodedVideoChunk({
         type: isKeyframe ? 'key' : 'delta',
-        timestamp: this.timestampUs,
+        timestamp: tsUs,
         data: annexB,
       });
-      this.timestampUs += 33333;
       this.decoder.decode(chunk);
     } catch (err) {
       console.warn('[wangcontrol] decode chunk failed:', err);

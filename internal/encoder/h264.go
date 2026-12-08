@@ -16,10 +16,14 @@ import (
 )
 
 var (
-	probeMu       sync.Mutex
-	cachedFFmpeg  string
-	cachedEncoder string
-	lastProbeMiss time.Time
+	probeMu           sync.Mutex
+	cachedFFmpeg      string
+	cachedEncoder     string
+	lastProbeMiss     time.Time
+	cachedHEVCEncoder string
+	hevcProbed        bool
+	cachedDDAGrab     bool
+	ddaGrabProbed     bool
 )
 
 // findFFmpeg locates ffmpeg in PATH or common system/user install locations so background
@@ -128,11 +132,81 @@ func HasFFmpeg() bool {
 func ResetProbeCache() {
 	probeMu.Lock()
 	lastProbeMiss = time.Time{}
+	hevcProbed = false
+	ddaGrabProbed = false
 	probeMu.Unlock()
 }
 
-// encoderExtraArgs returns vendor-specific ultra-low-latency H.264 encoder flags shared by
-// both ProbeH264's self-test and NewH264Stream so unsupported flags are caught at probe time.
+// ProbeHEVC detects whether ffmpeg and a hardware low-latency HEVC (H.265) encoder are available.
+// Intentionally hardware-only (never software libx265) so 4K encoding stays at 0% CPU.
+func ProbeHEVC() (bool, string) {
+	ok, _ := ProbeH264()
+	if !ok {
+		return false, ""
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if hevcProbed {
+		return cachedHEVCEncoder != "", cachedHEVCEncoder
+	}
+	hevcProbed = true
+	if cachedFFmpeg == "" {
+		return false, ""
+	}
+	probeCmd := exec.Command(cachedFFmpeg, "-hide_banner", "-encoders")
+	hideConsoleWindow(probeCmd)
+	out, err := probeCmd.Output()
+	if err != nil {
+		return false, ""
+	}
+	text := string(out)
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		candidates = []string{"hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf"}
+	} else {
+		candidates = []string{"hevc_nvenc", "hevc_qsv", "hevc_vaapi"}
+	}
+	for _, enc := range candidates {
+		if bytes.Contains([]byte(text), []byte(" "+enc+" ")) {
+			if testEncoder(cachedFFmpeg, enc) {
+				cachedHEVCEncoder = enc
+				return true, enc
+			}
+		}
+	}
+	return false, ""
+}
+
+// ProbeDDAGrab reports whether ffmpeg supports Windows zero-copy DXGI Desktop Duplication (ddagrab).
+func ProbeDDAGrab() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	ok, _ := ProbeH264()
+	if !ok {
+		return false
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if ddaGrabProbed {
+		return cachedDDAGrab
+	}
+	ddaGrabProbed = true
+	if cachedFFmpeg == "" {
+		return false
+	}
+	cmd := exec.Command(cachedFFmpeg, "-hide_banner", "-filters")
+	hideConsoleWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	cachedDDAGrab = bytes.Contains(out, []byte(" ddagrab "))
+	return cachedDDAGrab
+}
+
+// encoderExtraArgs returns vendor-specific ultra-low-latency H.264/HEVC encoder flags shared by
+// ProbeH264/ProbeHEVC self-tests, NewH264Stream, and zero-copy DirectVideoStream.
 func encoderExtraArgs(enc string) []string {
 	switch enc {
 	case "libx264":
@@ -143,8 +217,26 @@ func encoderExtraArgs(enc string) []string {
 			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0",
 		}
 	case "h264_nvenc":
-		return []string{"-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-aud", "1", "-forced-idr", "1"}
-	case "h264_amf":
+		return []string{
+			"-profile:v", "high",
+			"-preset", "p1",
+			"-tune", "ull",
+			"-zerolatency", "1",
+			"-delay", "0",
+			"-aud", "1",
+			"-forced-idr", "1",
+		}
+	case "hevc_nvenc":
+		return []string{
+			"-profile:v", "main",
+			"-preset", "p1",
+			"-tune", "ull",
+			"-zerolatency", "1",
+			"-delay", "0",
+			"-aud", "1",
+			"-forced-idr", "1",
+		}
+	case "h264_amf", "hevc_amf":
 		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700): disable default async_depth=16 frame buffering!
 		return []string{
 			"-usage", "ultralowlatency",
@@ -155,7 +247,7 @@ func encoderExtraArgs(enc string) []string {
 			"-async_depth", "1",
 			"-aud", "1",
 		}
-	case "h264_qsv":
+	case "h264_qsv", "hevc_qsv":
 		// Intel Quick Sync (iGPU / Arc): disable lookahead and async frame buffering for instant frame emit.
 		return []string{
 			"-preset", "veryfast",
@@ -164,9 +256,9 @@ func encoderExtraArgs(enc string) []string {
 			"-forced_idr", "1",
 			"-aud", "1",
 		}
-	case "h264_vaapi":
+	case "h264_vaapi", "hevc_vaapi":
 		return []string{"-rc_mode", "CBR", "-aud", "1"}
-	case "h264_mf":
+	case "h264_mf", "hevc_mf":
 		return []string{"-rate_control", "cbr", "-scenario", "display_remoting"}
 	default:
 		return nil
@@ -175,7 +267,7 @@ func encoderExtraArgs(enc string) []string {
 
 func testEncoder(ffmpegPath, enc string) bool {
 	var args []string
-	if enc == "h264_vaapi" {
+	if enc == "h264_vaapi" || enc == "hevc_vaapi" {
 		if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
 			return false
 		}
@@ -224,6 +316,7 @@ type H264Stream struct {
 type H264Unit struct {
 	Data     []byte
 	Keyframe bool
+	HEVC     bool
 }
 
 func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
@@ -249,6 +342,9 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
 	args = append(args,
+		"-fflags", "nobuffer",
+		"-probesize", "32",
+		"-analyzeduration", "0",
 		"-f", "rawvideo",
 		"-pix_fmt", "rgba",
 		"-s", fmt.Sprintf("%dx%d", width, height),
@@ -258,7 +354,8 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 	)
 	if enc == "h264_vaapi" {
 		args = append(args, "-vf", "format=nv12,hwupload")
-	} else {
+	} else if enc != "h264_nvenc" && enc != "h264_amf" {
+		// NVENC and AMF convert RGBA->NV12 in GPU hardware; skip CPU swscale for them!
 		args = append(args, "-pix_fmt", "yuv420p")
 	}
 	args = append(args,
@@ -348,20 +445,23 @@ func (s *H264Stream) Close() error {
 	return nil
 }
 
-// annexBAssembler merges H.264 Annex-B NAL units into complete single-picture Access Units.
+// annexBAssembler merges H.264 or HEVC (H.265) Annex-B NAL units into complete single-picture Access Units.
 // Critically, multi-core encoders such as `libx264 -tune zerolatency` (sliced-threads) split each
 // IDR/P frame into N slice NALUs; Apple VideoToolbox / WebCodecs requires ALL slices of a picture
-// inside ONE EncodedVideoChunk. We delimit Access Units per ITU-T H.264 §7.4.1.2.4 using AUD (9),
-// parameter sets (SPS/PPS/SEI), and VCL `first_mb_in_slice == 0` (MSB of slice payload byte == 1).
+// inside ONE EncodedVideoChunk. We delimit Access Units per ITU-T H.264 §7.4.1.2.4 / H.265 §7.4.2.4.4
+// using AUD, parameter sets (VPS/SPS/PPS/SEI), and first-slice markers.
 type annexBAssembler struct {
-	acc          []byte
-	curAU        []byte
-	curHasVCL    bool
-	curIsKey     bool
-	curHasSPS    bool
-	curHasPPS    bool
-	lastSPS      []byte
-	lastPPS      []byte
+	hevc      bool
+	acc       []byte
+	curAU     []byte
+	curHasVCL bool
+	curIsKey  bool
+	curHasVPS bool
+	curHasSPS bool
+	curHasPPS bool
+	lastVPS   []byte
+	lastSPS   []byte
+	lastPPS   []byte
 }
 
 func (a *annexBAssembler) feed(chunk []byte, emit func(data []byte, keyframe bool)) {
@@ -390,6 +490,19 @@ func (a *annexBAssembler) feed(chunk []byte, emit func(data []byte, keyframe boo
 	}
 }
 
+// flushIdle emits a completed trailing Access Unit when pipe output pauses (e.g. >= 3ms after
+// FFmpeg's -flush_packets 1 wrote the full frame), removing the classic 1-frame lookahead lag
+// and ensuring ddagrab dup_frames=0 flushes the first & final frames on static desktops immediately.
+func (a *annexBAssembler) flushIdle(emit func(data []byte, keyframe bool)) {
+	if start, scLen := findStartCode(a.acc, 0); start >= 0 && start+scLen < len(a.acc) {
+		a.pushNAL(a.acc[start:], scLen, emit)
+		a.acc = a.acc[:0]
+	}
+	if a.curHasVCL {
+		a.flushCur(emit)
+	}
+}
+
 func (a *annexBAssembler) flushEOF(emit func(data []byte, keyframe bool)) {
 	if start, scLen := findStartCode(a.acc, 0); start >= 0 && start+scLen < len(a.acc) {
 		a.pushNAL(a.acc[start:], scLen, emit)
@@ -400,9 +513,27 @@ func (a *annexBAssembler) flushEOF(emit func(data []byte, keyframe bool)) {
 
 func (a *annexBAssembler) flushCur(emit func(data []byte, keyframe bool)) {
 	if a.curHasVCL && len(a.curAU) > 0 {
-		// Ensure every IDR keyframe carries inline SPS+PPS regardless of vendor encoder flags
+		// Ensure every IDR keyframe carries inline parameter sets regardless of vendor encoder flags
 		// (critical for NVIDIA NVENC / AMD AMF / Intel QSV + Apple VideoToolbox / WebCodecs).
-		if a.curIsKey && (!a.curHasSPS || !a.curHasPPS) && len(a.lastSPS) > 0 && len(a.lastPPS) > 0 {
+		if a.hevc {
+			if a.curIsKey && (!a.curHasVPS || !a.curHasSPS || !a.curHasPPS) &&
+				len(a.lastVPS) > 0 && len(a.lastSPS) > 0 && len(a.lastPPS) > 0 {
+				combined := make([]byte, 0, len(a.lastVPS)+len(a.lastSPS)+len(a.lastPPS)+len(a.curAU))
+				if !a.curHasVPS {
+					combined = append(combined, a.lastVPS...)
+				}
+				if !a.curHasSPS {
+					combined = append(combined, a.lastSPS...)
+				}
+				if !a.curHasPPS {
+					combined = append(combined, a.lastPPS...)
+				}
+				combined = append(combined, a.curAU...)
+				emit(combined, true)
+			} else {
+				emit(a.curAU, a.curIsKey)
+			}
+		} else if a.curIsKey && (!a.curHasSPS || !a.curHasPPS) && len(a.lastSPS) > 0 && len(a.lastPPS) > 0 {
 			combined := make([]byte, 0, len(a.lastSPS)+len(a.lastPPS)+len(a.curAU))
 			if !a.curHasSPS {
 				combined = append(combined, a.lastSPS...)
@@ -419,6 +550,7 @@ func (a *annexBAssembler) flushCur(emit func(data []byte, keyframe bool)) {
 	a.curAU = a.curAU[:0]
 	a.curHasVCL = false
 	a.curIsKey = false
+	a.curHasVPS = false
 	a.curHasSPS = false
 	a.curHasPPS = false
 }
@@ -427,6 +559,47 @@ func (a *annexBAssembler) pushNAL(nal []byte, scLen int, emit func(data []byte, 
 	if len(nal) <= scLen {
 		return
 	}
+	if a.hevc {
+		if len(nal) <= scLen+1 {
+			return
+		}
+		nalType := (nal[scLen] >> 1) & 0x3F
+		switch {
+		case nalType == 35: // HEVC AUD
+			if a.curHasVCL {
+				a.flushCur(emit)
+			}
+		case nalType == 32 || nalType == 33 || nalType == 34 || nalType == 39 || nalType == 40: // VPS, SPS, PPS, SEI
+			if a.curHasVCL {
+				a.flushCur(emit)
+			}
+			switch nalType {
+			case 32:
+				a.lastVPS = append(a.lastVPS[:0], nal...)
+				a.curHasVPS = true
+			case 33:
+				a.lastSPS = append(a.lastSPS[:0], nal...)
+				a.curHasSPS = true
+			case 34:
+				a.lastPPS = append(a.lastPPS[:0], nal...)
+				a.curHasPPS = true
+			}
+			a.curAU = append(a.curAU, nal...)
+		case nalType <= 21: // VCL slice segment (0..9 non-IRAP, 16..21 IRAP/IDR/CRA)
+			// In HEVC slice_segment_header(), first_slice_segment_in_pic_flag is MSB (0x80) of byte after 2B NAL header.
+			isFirstSlice := len(nal) > scLen+2 && (nal[scLen+2]&0x80) != 0
+			if a.curHasVCL && isFirstSlice {
+				a.flushCur(emit)
+			}
+			a.curAU = append(a.curAU, nal...)
+			a.curHasVCL = true
+			if nalType >= 16 && nalType <= 21 {
+				a.curIsKey = true
+			}
+		}
+		return
+	}
+
 	nalType := nal[scLen] & 0x1F
 	switch nalType {
 	case 9: // Access Unit Delimiter — marks exact start of a new frame
@@ -460,14 +633,33 @@ func (a *annexBAssembler) pushNAL(nal []byte, scLen int, emit func(data []byte, 
 	}
 }
 
-// readLoop reads raw Annex-B H.264 stream from ffmpeg stdout and groups all NALUs of each picture
-// into complete Access Units before emitting to WebCodecs clients.
-func (s *H264Stream) readLoop() {
-	defer close(s.outCh)
-	reader := bufio.NewReaderSize(s.stdout, 256*1024)
-	tmp := make([]byte, 64*1024)
-	var asm annexBAssembler
+// readAnnexBLoop reads raw Annex-B H.264/HEVC stream from ffmpeg stdout, groups all NALUs of each picture
+// into complete Access Units, and flushes completed frames within 3ms of write completion (eliminating 1-frame lag).
+func readAnnexBLoop(stdout io.ReadCloser, outCh chan H264Unit, closeCh chan struct{}, hevc bool) {
+	defer close(outCh)
+	rawCh := make(chan []byte, 16)
+	go func() {
+		defer close(rawCh)
+		reader := bufio.NewReaderSize(stdout, 256*1024)
+		tmp := make([]byte, 64*1024)
+		for {
+			n, err := reader.Read(tmp)
+			if n > 0 {
+				cp := make([]byte, n)
+				copy(cp, tmp[:n])
+				select {
+				case rawCh <- cp:
+				case <-closeCh:
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 
+	asm := annexBAssembler{hevc: hevc}
 	emit := func(data []byte, key bool) {
 		if len(data) == 0 {
 			return
@@ -475,21 +667,61 @@ func (s *H264Stream) readLoop() {
 		cp := make([]byte, len(data))
 		copy(cp, data)
 		select {
-		case s.outCh <- H264Unit{Data: cp, Keyframe: key}:
-		case <-s.closeCh:
+		case outCh <- H264Unit{Data: cp, Keyframe: key, HEVC: hevc}:
+		case <-closeCh:
 		}
 	}
 
-	for {
-		n, err := reader.Read(tmp)
-		if n > 0 {
-			asm.feed(tmp[:n], emit)
-		}
-		if err != nil {
-			asm.flushEOF(emit)
-			return
+	const idleFlushDur = 3 * time.Millisecond
+	idleTimer := time.NewTimer(idleFlushDur)
+	if !idleTimer.Stop() {
+		select {
+		case <-idleTimer.C:
+		default:
 		}
 	}
+	defer idleTimer.Stop()
+	timerArmed := false
+
+	for {
+		select {
+		case <-closeCh:
+			return
+		case chunk, ok := <-rawCh:
+			if !ok {
+				asm.flushEOF(emit)
+				return
+			}
+			asm.feed(chunk, emit)
+			if len(asm.acc) > 0 || asm.curHasVCL {
+				if !idleTimer.Stop() && timerArmed {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(idleFlushDur)
+				timerArmed = true
+			} else if timerArmed {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				timerArmed = false
+			}
+		case <-idleTimer.C:
+			timerArmed = false
+			asm.flushIdle(emit)
+		}
+	}
+}
+
+// readLoop reads raw Annex-B H.264 stream from ffmpeg stdout and groups all NALUs of each picture
+// into complete Access Units before emitting to WebCodecs clients.
+func (s *H264Stream) readLoop() {
+	readAnnexBLoop(s.stdout, s.outCh, s.closeCh, false)
 }
 
 func findStartCode(b []byte, from int) (idx int, length int) {

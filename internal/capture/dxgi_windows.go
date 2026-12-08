@@ -336,6 +336,61 @@ func (d *dxgiDuplicator) GrabBGRA(timeoutMs uint32) ([]byte, bool, error) {
 	return d.bgra, true, nil
 }
 
+// FindDXGIOutputIndex locates the DXGI (adapterIdx, outputIdx) matching the given monitor
+// so FFmpeg's zero-copy ddagrab filter binds to the exact GPU & display on multi-GPU hosts.
+func FindDXGIOutputIndex(target protocol.DisplayInfo) (adapterIdx int, outputIdx int, ok bool) {
+	if procCreateDXGIFactory1.Find() != nil {
+		return 0, 0, false
+	}
+	var factory uintptr
+	hr, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+	if int32(hr) < 0 || factory == 0 {
+		return 0, 0, false
+	}
+	defer comRelease(factory)
+
+	fallbackFound := false
+	fbAdapter, fbOutput := 0, 0
+
+	for aIdx := uintptr(0); ; aIdx++ {
+		var adapter uintptr
+		hr, _, _ := syscall.SyscallN(comMethod(factory, 12), factory, aIdx, uintptr(unsafe.Pointer(&adapter)))
+		if uint32(hr) == dxgiErrNotFound || int32(hr) < 0 || adapter == 0 {
+			break
+		}
+		for oIdx := uintptr(0); ; oIdx++ {
+			var output uintptr
+			hr, _, _ := syscall.SyscallN(comMethod(adapter, 7), adapter, oIdx, uintptr(unsafe.Pointer(&output)))
+			if uint32(hr) == dxgiErrNotFound || int32(hr) < 0 || output == 0 {
+				break
+			}
+			var desc dxgiOutputDesc
+			hr2, _, _ := syscall.SyscallN(comMethod(output, 7), output, uintptr(unsafe.Pointer(&desc)))
+			comRelease(output)
+			if int32(hr2) >= 0 && desc.AttachedToDesktop != 0 {
+				ow := int(desc.DesktopCoordinates.Right - desc.DesktopCoordinates.Left)
+				oh := int(desc.DesktopCoordinates.Bottom - desc.DesktopCoordinates.Top)
+				ox := int(desc.DesktopCoordinates.Left)
+				oy := int(desc.DesktopCoordinates.Top)
+				if ox == target.X && oy == target.Y && ow == target.Width && oh == target.Height {
+					comRelease(adapter)
+					return int(aIdx), int(oIdx), true
+				}
+				if !fallbackFound && ow > 0 && oh > 0 {
+					fallbackFound = true
+					fbAdapter = int(aIdx)
+					fbOutput = int(oIdx)
+				}
+			}
+		}
+		comRelease(adapter)
+	}
+	if fallbackFound {
+		return fbAdapter, fbOutput, true
+	}
+	return 0, 0, false
+}
+
 func (d *dxgiDuplicator) Close() {
 	if d == nil {
 		return

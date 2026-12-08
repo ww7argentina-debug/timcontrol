@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/base64"
 	"image"
 	"sync"
@@ -33,6 +34,41 @@ type H264EncoderBackend interface {
 	ProbeH264() (bool, string)
 	CaptureH264(sessionID string, displayIdx int, scale float64, maxFPS int, bitrateKbps int, forceKeyframe bool) (*H264Packet, error)
 	StopH264(sessionID string)
+}
+
+// VideoCapabilities reports H.264, HEVC (H.265), and zero-copy GPU capture support.
+type VideoCapabilities struct {
+	H264OK   bool   `json:"h264_ok"`
+	H264Enc  string `json:"h264_encoder,omitempty"`
+	HEVCOK   bool   `json:"hevc_ok"`
+	HEVCEnc  string `json:"hevc_encoder,omitempty"`
+	ZeroCopy bool   `json:"zero_copy"`
+}
+
+// VideoPacket holds one encoded H.264 or HEVC Annex-B Access Unit pushed from a continuous video stream.
+type VideoPacket struct {
+	Width    uint16
+	Height   uint16
+	Display  uint8
+	Keyframe bool
+	HEVC     bool
+	Data     []byte
+}
+
+// VideoStreamBackend is an optional interface for backends that support continuous push-based
+// zero-copy GPU screen capture + hardware H.264/HEVC encoding (e.g. Windows DXGI ddagrab -> NVENC/AMF).
+type VideoStreamBackend interface {
+	ProbeVideo() VideoCapabilities
+	StreamVideo(
+		ctx context.Context,
+		sessionID string,
+		displayIdx int,
+		scale float64,
+		maxFPS int,
+		bitrateKbps int,
+		preferHEVC bool,
+		onPacket func(*VideoPacket) error,
+	) error
 }
 
 // WindowAtPointInfo describes the interactive top-level window directly under a physical screen pixel.

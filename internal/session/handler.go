@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -41,9 +42,10 @@ type Handler struct {
 	closed  atomic.Bool
 	done    chan struct{}
 
-	cfgMu       sync.RWMutex
-	streamCfg   protocol.SessionConfig
-	forceKey    atomic.Bool
+	cfgMu        sync.RWMutex
+	streamCfg    protocol.SessionConfig
+	cfgChangedCh chan struct{}
+	forceKey     atomic.Bool
 	lastAckSeq  atomic.Uint32
 	lastSentSeq atomic.Uint32
 	lastSentAt  atomic.Int64
@@ -160,6 +162,7 @@ func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBac
 		backend:      backend,
 		transportTag: transportTag,
 		done:         make(chan struct{}),
+		cfgChangedCh: make(chan struct{}, 1),
 		streamCfg: protocol.SessionConfig{
 			DisplayIndex: 0,
 			Quality:      65,
@@ -310,26 +313,44 @@ func (h *Handler) sendJSON(msgType byte, v any) error {
 	return h.sendEncryptedRaw(buf)
 }
 
+func (h *Handler) notifyConfigChanged() {
+	select {
+	case h.cfgChangedCh <- struct{}{}:
+	default:
+	}
+}
+
 func (h *Handler) sendHostInfo() {
 	priv, label := sysinfo.PrivilegeStatus()
 	h264OK, h264Name := false, ""
-	if h264BE, ok := h.backend.(H264EncoderBackend); ok {
+	hevcOK, hevcName := false, ""
+	zeroCopy := false
+	if vsBE, ok := h.backend.(VideoStreamBackend); ok {
+		caps := vsBE.ProbeVideo()
+		h264OK, h264Name = caps.H264OK, caps.H264Enc
+		hevcOK, hevcName = caps.HEVCOK, caps.HEVCEnc
+		zeroCopy = caps.ZeroCopy
+	} else if h264BE, ok := h.backend.(H264EncoderBackend); ok {
 		h264OK, h264Name = h264BE.ProbeH264()
 	} else if _, rawCapOK := h.backend.(RawCapturer); rawCapOK {
 		h264OK, h264Name = encoder.ProbeH264()
+		hevcOK, hevcName = encoder.ProbeHEVC()
 	}
 	info := protocol.HostInfo{
-		DeviceID:       h.deviceID,
-		Hostname:       sysinfo.Hostname(),
-		OS:             runtime.GOOS,
-		Arch:           runtime.GOARCH,
-		Privileged:     priv,
-		PrivilegeLabel: label,
-		Displays:       h.backend.Displays(),
-		AgentVersion:   config.Version,
-		DesktopStatus:  h.backend.DesktopStatus(),
-		H264Available:  h264OK,
-		H264Encoder:    h264Name,
+		DeviceID:        h.deviceID,
+		Hostname:        sysinfo.Hostname(),
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Privileged:      priv,
+		PrivilegeLabel:  label,
+		Displays:        h.backend.Displays(),
+		AgentVersion:    config.Version,
+		DesktopStatus:   h.backend.DesktopStatus(),
+		H264Available:   h264OK,
+		H264Encoder:     h264Name,
+		HEVCAvailable:   hevcOK,
+		HEVCEncoder:     hevcName,
+		ZeroCopyCapture: zeroCopy,
 	}
 	if dsc, ok := h.backend.(DisplayScaleController); ok {
 		if scInfo, err := dsc.GetDisplayScale(0); err == nil && scInfo.Current > 0 {
@@ -341,10 +362,103 @@ func (h *Handler) sendHostInfo() {
 	_ = h.sendJSON(protocol.MsgHostInfo, info)
 }
 
+func (h *Handler) adaptiveMaxInFlight() uint32 {
+	ackRTT := h.ackRTTMs.Load()
+	if h.transportTag == "Relay" || ackRTT >= 110 {
+		return 1
+	}
+	if h.transportTag == "LAN" || (ackRTT > 0 && ackRTT < 20) {
+		return 6 // Smooth 60~144fps zero-stall pipelining on LAN!
+	}
+	if ackRTT >= 45 {
+		return 2
+	}
+	return 4
+}
+
+func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.SessionConfig) error {
+	fps := cfg.MaxFPS
+	if fps <= 0 {
+		fps = 60
+	}
+	if fps > 144 {
+		fps = 144
+	}
+	bitrate := resolveH264Bitrate(cfg)
+	h.forceKey.Store(false)
+
+	streamCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	go func() {
+		for {
+			select {
+			case <-watchDone:
+				return
+			case <-h.done:
+				cancel()
+				return
+			case <-h.cfgChangedCh:
+				h.cfgMu.RLock()
+				cur := h.streamCfg
+				h.cfgMu.RUnlock()
+				if cur.PauseVideo ||
+					(!cur.PreferH264 && !cur.PreferHEVC) ||
+					cur.DisplayIndex != cfg.DisplayIndex ||
+					cur.MaxFPS != cfg.MaxFPS ||
+					cur.Scale != cfg.Scale ||
+					cur.BitrateKbps != cfg.BitrateKbps ||
+					cur.PreferHEVC != cfg.PreferHEVC ||
+					h.forceKey.Load() {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	return vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
+		if pkt == nil || len(pkt.Data) == 0 {
+			return nil
+		}
+		// Adaptive RTT-aware backpressure: zero stalls on LAN (window=6), anti-bufferbloat on Relay (window=1).
+		maxInFlight := h.adaptiveMaxInFlight()
+		waitStart := time.Now()
+		for {
+			sent := h.lastSentSeq.Load()
+			acked := h.lastAckSeq.Load()
+			if sent <= acked+maxInFlight || time.Since(waitStart) >= 350*time.Millisecond {
+				break
+			}
+			select {
+			case <-streamCtx.Done():
+				return streamCtx.Err()
+			case <-h.done:
+				return errors.New("session closed")
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+
+		seq := h.h264Seq.Add(1)
+		wire := protocol.EncodeVideoFrame(seq, pkt.Width, pkt.Height, pkt.Display, pkt.Keyframe, pkt.HEVC, pkt.Data)
+		if err := h.sendEncryptedRaw(wire); err != nil {
+			return err
+		}
+		nowMs := time.Now().UnixMilli()
+		h.sentAtRing[seq&15].Store(nowMs)
+		h.lastSentSeq.Store(seq)
+		h.lastSentAt.Store(nowMs)
+		return nil
+	})
+}
+
 func (h *Handler) screenLoop() {
 	lastDisplaysCount := -1
 	lastDeskStatus := ""
 	lastStatusPoll := time.Time{}
+	zeroCopyBackoffUntil := time.Time{}
 
 	for {
 		select {
@@ -362,8 +476,35 @@ func (h *Handler) screenLoop() {
 			select {
 			case <-h.done:
 				return
+			case <-h.cfgChangedCh:
+				continue
 			case <-time.After(150 * time.Millisecond):
 				continue
+			}
+		}
+
+		// Ultra-Low-Latency Path: Continuous GPU Zero-Copy Push Stream (Windows ddagrab -> NVENC/AMF/QSV)
+		// Runs at full 60~144fps monitor refresh rate with 0% CPU pixel copies; automatically falls back
+		// to GDI/pipe path on Winlogon (UAC / Lock screen) or unsupported virtual adapters!
+		if (cfg.PreferH264 || cfg.PreferHEVC) && time.Now().After(zeroCopyBackoffUntil) {
+			if vsBE, ok := h.backend.(VideoStreamBackend); ok {
+				caps := vsBE.ProbeVideo()
+				if caps.ZeroCopy {
+					h.closeH264()
+					err := h.runZeroCopyVideoStream(vsBE, cfg)
+					select {
+					case <-h.done:
+						return
+					default:
+					}
+					if err == nil || errors.Is(err, context.Canceled) {
+						// Clean restart triggered by preset/codec/display/keyframe change
+						continue
+					}
+					// UAC/Lock screen/display change: refresh host info & seamlessly fall back to GDI for 2s
+					zeroCopyBackoffUntil = time.Now().Add(2 * time.Second)
+					h.sendHostInfo()
+				}
 			}
 		}
 
@@ -371,22 +512,12 @@ func (h *Handler) screenLoop() {
 		if fps <= 0 {
 			fps = 30
 		}
-		if fps > 60 {
-			fps = 60
+		if fps > 144 {
+			fps = 144
 		}
 		interval := time.Second / time.Duration(fps)
 
-		// Adaptive RTT-aware backpressure:
-		// - Low-latency LAN/Direct/P2P (< 45ms): allow 3 frames in flight for smooth 60fps pipelining.
-		// - Medium latency (45~109ms): allow 2 frames in flight.
-		// - High-latency Relay or cellular (>= 110ms): cap at 1 frame in flight to prevent TCP bufferbloat & mouse lag trail!
-		maxInFlight := uint32(3)
-		ackRTT := h.ackRTTMs.Load()
-		if h.transportTag == "Relay" || ackRTT >= 110 {
-			maxInFlight = 1
-		} else if ackRTT >= 45 {
-			maxInFlight = 2
-		}
+		maxInFlight := h.adaptiveMaxInFlight()
 		sent := h.lastSentSeq.Load()
 		acked := h.lastAckSeq.Load()
 		if sent > acked+maxInFlight {
@@ -624,6 +755,7 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 			}
 			h.streamCfg.PauseVideo = cfg.PauseVideo
 			h.streamCfg.PreferH264 = cfg.PreferH264
+			h.streamCfg.PreferHEVC = cfg.PreferHEVC
 			if cfg.BitrateKbps > 0 {
 				h.streamCfg.BitrateKbps = cfg.BitrateKbps
 			}
@@ -631,6 +763,7 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 			if cfg.RequestKeyframe {
 				h.forceKey.Store(true)
 			}
+			h.notifyConfigChanged()
 		}
 
 	case protocol.MsgClipboard:

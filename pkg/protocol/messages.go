@@ -44,6 +44,7 @@ const (
 
 const (
 	FrameFlagKeyframe uint8 = 1 << 0
+	FrameFlagHEVC     uint8 = 1 << 1
 )
 
 // DisplayInfo describes a single monitor on the remote host.
@@ -180,6 +181,9 @@ type HostInfo struct {
 	DesktopStatus  string        `json:"desktop_status,omitempty"`
 	H264Available    bool          `json:"h264_available"`
 	H264Encoder      string        `json:"h264_encoder,omitempty"`
+	HEVCAvailable    bool          `json:"hevc_available,omitempty"`
+	HEVCEncoder      string        `json:"hevc_encoder,omitempty"`
+	ZeroCopyCapture  bool          `json:"zero_copy_capture,omitempty"`
 	DisplayScale     int           `json:"display_scale,omitempty"`     // Live OS DPI scale % (e.g. 200)
 	RecommendedScale int           `json:"recommended_scale,omitempty"` // OS recommended DPI scale % (e.g. 150)
 	AvailableScales  []int         `json:"available_scales,omitempty"`  // Supported OS DPI scale list
@@ -189,11 +193,12 @@ type HostInfo struct {
 type SessionConfig struct {
 	DisplayIndex    int     `json:"display_index"`
 	Quality         int     `json:"quality"` // 25..95
-	MaxFPS          int     `json:"max_fps"` // 1..60
+	MaxFPS          int     `json:"max_fps"` // 1..144
 	Scale           float64 `json:"scale"`   // 0.25..1.0
 	PauseVideo      bool    `json:"pause_video"`
 	RequestKeyframe bool    `json:"request_keyframe"`
 	PreferH264      bool    `json:"prefer_h264"`
+	PreferHEVC      bool    `json:"prefer_hevc,omitempty"`
 	BitrateKbps     int     `json:"bitrate_kbps,omitempty"`
 }
 
@@ -664,18 +669,28 @@ func DecodeFrame(payload []byte) (*FramePacket, error) {
 	return f, nil
 }
 
-// EncodeH264Frame builds a binary MsgH264Frame packet:
-// [1B MsgH264Frame][4B seq][2B width][2B height][1B displayIdx][1B flags (bit0=keyframe)][4B dataLen][Annex-B NAL bytes...]
+// EncodeH264Frame builds a binary MsgH264Frame packet (H.264 Annex-B).
+// [1B MsgH264Frame][4B seq][2B width][2B height][1B displayIdx][1B flags (bit0=keyframe, bit1=hevc)][4B dataLen][Annex-B NAL bytes...]
 func EncodeH264Frame(seq uint32, width, height uint16, displayIdx uint8, keyframe bool, nalData []byte) []byte {
+	return EncodeVideoFrame(seq, width, height, displayIdx, keyframe, false, nalData)
+}
+
+// EncodeVideoFrame builds a binary MsgH264Frame packet carrying either H.264 or HEVC (H.265) Annex-B NAL units.
+func EncodeVideoFrame(seq uint32, width, height uint16, displayIdx uint8, keyframe, hevc bool, nalData []byte) []byte {
 	buf := make([]byte, 1+4+2+2+1+1+4+len(nalData))
 	buf[0] = MsgH264Frame
 	binary.BigEndian.PutUint32(buf[1:5], seq)
 	binary.BigEndian.PutUint16(buf[5:7], width)
 	binary.BigEndian.PutUint16(buf[7:9], height)
 	buf[9] = displayIdx
+	var flags uint8
 	if keyframe {
-		buf[10] = FrameFlagKeyframe
+		flags |= FrameFlagKeyframe
 	}
+	if hevc {
+		flags |= FrameFlagHEVC
+	}
+	buf[10] = flags
 	binary.BigEndian.PutUint32(buf[11:15], uint32(len(nalData)))
 	copy(buf[15:], nalData)
 	return buf

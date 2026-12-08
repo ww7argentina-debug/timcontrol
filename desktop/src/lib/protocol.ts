@@ -144,6 +144,9 @@ export interface HostInfo {
   desktop_status?: string;
   h264_available?: boolean;
   h264_encoder?: string;
+  hevc_available?: boolean;
+  hevc_encoder?: string;
+  zero_copy_capture?: boolean;
   display_scale?: number;
   recommended_scale?: number;
   available_scales?: number[];
@@ -157,6 +160,7 @@ export interface SessionConfig {
   pause_video: boolean;
   request_keyframe?: boolean;
   prefer_h264?: boolean;
+  prefer_hevc?: boolean;
   bitrate_kbps?: number;
 }
 
@@ -464,6 +468,7 @@ export interface H264FramePacket {
   height: number;
   displayIdx: number;
   keyframe: boolean;
+  hevc: boolean;
   data: Uint8Array;
 }
 
@@ -483,6 +488,7 @@ export function decodeH264FramePacket(payload: Uint8Array): H264FramePacket | nu
     height,
     displayIdx,
     keyframe: (flags & 1) !== 0,
+    hevc: (flags & 2) !== 0,
     data: payload.subarray(14, 14 + dataLen),
   };
 }

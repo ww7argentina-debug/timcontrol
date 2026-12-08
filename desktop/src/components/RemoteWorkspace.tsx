@@ -120,7 +120,8 @@ interface RemoteWorkspaceProps {
   ) => void;
 }
 
-type QualityPreset = 'lan-fast' | 'lan-4k' | 'smooth' | 'travel' | 'mobile';
+type QualityPreset = 'gaming-120' | 'lan-4k' | 'lan-fast' | 'smooth' | 'travel' | 'mobile';
+type VideoCodecMode = 'h264' | 'hevc' | 'jpeg';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -157,11 +158,12 @@ const PRESETS: Record<
   QualityPreset,
   { label: string; quality: number; max_fps: number; maxWidth: number; bitrate_kbps: number }
 > = {
-  'lan-4k': { label: '原生 4K', quality: 82, max_fps: 60, maxWidth: 0, bitrate_kbps: 10000 },
-  'lan-fast': { label: '极速 2K', quality: 74, max_fps: 60, maxWidth: 2560, bitrate_kbps: 6000 },
-  smooth: { label: '流畅 1080p', quality: 66, max_fps: 60, maxWidth: 1920, bitrate_kbps: 3500 },
-  travel: { label: '省流中转', quality: 45, max_fps: 24, maxWidth: 1600, bitrate_kbps: 1200 },
-  mobile: { label: '极速移动', quality: 38, max_fps: 30, maxWidth: 1280, bitrate_kbps: 800 },
+  'gaming-120': { label: '电竞 120Hz', quality: 86, max_fps: 120, maxWidth: 0, bitrate_kbps: 30000 },
+  'lan-4k': { label: '原生 4K', quality: 84, max_fps: 60, maxWidth: 0, bitrate_kbps: 20000 },
+  'lan-fast': { label: '极速 2K', quality: 76, max_fps: 60, maxWidth: 2560, bitrate_kbps: 10000 },
+  smooth: { label: '流畅 1080p', quality: 68, max_fps: 60, maxWidth: 1920, bitrate_kbps: 5000 },
+  travel: { label: '省流中转', quality: 48, max_fps: 30, maxWidth: 1600, bitrate_kbps: 1500 },
+  mobile: { label: '极速移动', quality: 40, max_fps: 30, maxWidth: 1280, bitrate_kbps: 900 },
 };
 
 const IME_MODE_STORAGE_KEY = 'wangcontrol_ime_mode_v1';
@@ -227,7 +229,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [latestNetInterfaces, setLatestNetInterfaces] = useState<SysNetInterface[]>([]);
   const [displayIdx, setDisplayIdx] = useState(0);
   const [preset, setPreset] = useState<QualityPreset>('lan-4k');
-  const [preferH264, setPreferH264] = useState(true);
+  const [videoCodec, setVideoCodec] = useState<VideoCodecMode>('h264');
+  const [clientHEVCSupported, setClientHEVCSupported] = useState(false);
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const initialIsWinHost = (tab.device.os || '').toLowerCase() === 'windows';
   const [imeMode, setImeMode] = useState<ImeBridgeMode>(() => loadSavedImeMode(initialIsWinHost));
@@ -354,6 +357,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const imeInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const paintChainRef = useRef<Promise<void>>(Promise.resolve());
   const h264DecoderRef = useRef<WebCodecsH264Decoder | null>(null);
   const sessionRef = useRef<WangControlSession | null>(null);
@@ -484,9 +488,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       if (canvas.width !== pkt.width || canvas.height !== pkt.height) {
         canvas.width = pkt.width;
         canvas.height = pkt.height;
+        canvasCtxRef.current = null;
       }
-      const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+      const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false, desynchronized: true });
       if (ctx) {
+        canvasCtxRef.current = ctx;
         for (const { rect, bmp } of bitmaps) {
           ctx.drawImage(bmp, rect.x, rect.y, rect.w, rect.h);
           bmp.close();
@@ -509,28 +515,52 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
+            canvasCtxRef.current = null;
           }
-          const ctx = canvas.getContext('2d');
+          const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false, desynchronized: true });
           if (ctx) {
+            canvasCtxRef.current = ctx;
             ctx.drawImage(videoFrame, 0, 0, w, h);
           }
           frameCounterRef.current += 1;
         },
         (reason) => {
           // Auto-fallback to incremental JPEG if hardware/software H.264 decoder encounters persistent errors
-          setPreferH264(false);
+          setVideoCodec('jpeg');
           h264DecoderRef.current?.reset();
           if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
           setDropToast({
             kind: 'done',
-            title: 'H.264 解码异常，已自动切换为 JPEG 增量流',
+            title: '视频硬解异常，已自动切换为分块增量流',
             detail: reason ? `原因：${reason}` : '可随时点击工具栏编码按钮重新切换',
           });
           dropToastTimerRef.current = window.setTimeout(() => setDropToast(null), 5000);
+        },
+        (reason) => {
+          // If HEVC encounters an error on this platform, cleanly step down to H.264 instead of JPEG
+          setVideoCodec('h264');
+          h264DecoderRef.current?.reset();
+          if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
+          setDropToast({
+            kind: 'done',
+            title: 'H.265 硬解异常，已自动回退到 H.264 硬解',
+            detail: reason || undefined,
+          });
+          dropToastTimerRef.current = window.setTimeout(() => setDropToast(null), 4000);
         }
       );
     }
-    h264DecoderRef.current.decode(pkt.width, pkt.height, pkt.keyframe, pkt.data);
+    h264DecoderRef.current.decode(pkt.width, pkt.height, pkt.keyframe, pkt.data, pkt.hevc);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void WebCodecsH264Decoder.isHEVCSupported().then((ok) => {
+      if (alive) setClientHEVCSupported(ok);
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -1323,6 +1353,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const p = PRESETS[preset];
     const shouldPause = isHeadlessHost || !visible || tab.activeView !== 'desktop';
     const canH264 = Boolean(hostInfo?.h264_available) && WebCodecsH264Decoder.isSupported();
+    const canHEVC = Boolean(hostInfo?.hevc_available) && clientHEVCSupported;
+    const useHEVC = videoCodec === 'hevc' && canHEVC;
+    const useH264 = (videoCodec === 'h264' || (videoCodec === 'hevc' && !canHEVC)) && canH264;
     const dispW = hostInfo?.displays?.[displayIdx]?.width || 0;
     let effectiveScale = 1.0;
     if (p.maxWidth > 0 && dispW > p.maxWidth) {
@@ -1335,7 +1368,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       scale: effectiveScale,
       pause_video: shouldPause,
       request_keyframe: !shouldPause,
-      prefer_h264: preferH264 && canH264,
+      prefer_h264: useH264 || useHEVC,
+      prefer_hevc: useHEVC,
       bitrate_kbps: p.bitrate_kbps,
     });
   }, [
@@ -1345,8 +1379,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     tab.activeView,
     preset,
     displayIdx,
-    preferH264,
+    videoCodec,
+    clientHEVCSupported,
     hostInfo?.h264_available,
+    hostInfo?.hevc_available,
     hostInfo?.displays,
   ]);
 
@@ -2431,19 +2467,41 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 </button>
               )}
 
-              {hostInfo?.h264_available && WebCodecsH264Decoder.isSupported() && (
-                <button
-                  className={`btn btn-sm toolbar-btn-codec ${preferH264 ? 'btn-primary' : ''}`}
-                  title={`切换视频编码：H.264 硬解 (${hostInfo.h264_encoder}) vs 脏矩形分块高清`}
-                  onClick={() => {
-                    h264DecoderRef.current?.reset();
-                    setPreferH264((v) => !v);
-                    refocusDesktop();
-                  }}
-                >
-                  {preferH264 ? 'H.264' : '分块'}
-                </button>
-              )}
+              {hostInfo?.h264_available && WebCodecsH264Decoder.isSupported() && (() => {
+                const canHEVC = Boolean(hostInfo.hevc_available) && clientHEVCSupported;
+                const activeMode: VideoCodecMode =
+                  videoCodec === 'hevc' && !canHEVC ? 'h264' : videoCodec;
+                const nextMode: VideoCodecMode =
+                  activeMode === 'h264'
+                    ? canHEVC
+                      ? 'hevc'
+                      : 'jpeg'
+                    : activeMode === 'hevc'
+                    ? 'jpeg'
+                    : 'h264';
+                const label = activeMode === 'hevc' ? 'H.265' : activeMode === 'h264' ? 'H.264' : '分块';
+                const encInfo =
+                  activeMode === 'hevc'
+                    ? hostInfo.hevc_encoder || 'HEVC'
+                    : activeMode === 'h264'
+                    ? hostInfo.h264_encoder || 'H.264'
+                    : '脏矩形分块';
+                const zeroCopyHint =
+                  activeMode !== 'jpeg' && hostInfo.zero_copy_capture ? ' · GPU 零拷贝' : '';
+                return (
+                  <button
+                    className={`btn btn-sm toolbar-btn-codec ${activeMode !== 'jpeg' ? 'btn-primary' : ''}`}
+                    title={`当前编码：${label} (${encInfo}${zeroCopyHint}) · 点击切换 ${canHEVC ? 'H.264 / H.265 / 分块' : 'H.264 / 分块'}`}
+                    onClick={() => {
+                      h264DecoderRef.current?.reset();
+                      setVideoCodec(nextMode);
+                      refocusDesktop();
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })()}
 
               <button
                 className={`btn btn-sm toolbar-btn-keymap ${keymapMode === 'cmd-to-ctrl' ? 'btn-primary' : ''}`}
