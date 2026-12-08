@@ -202,6 +202,7 @@ type ActiveSidebarDrag =
       label: string;
       os: string;
       online: boolean;
+      connected: boolean;
       routePillLabel: string;
       routePillToneClass: string;
       fromIndex: number;
@@ -241,6 +242,7 @@ type PendingSidebarDrag =
       label: string;
       os: string;
       online: boolean;
+      connected: boolean;
       routePillLabel: string;
       routePillToneClass: string;
       fromIndex: number;
@@ -697,6 +699,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             label: p.label,
             os: p.os,
             online: p.online,
+            connected: p.connected,
             routePillLabel: p.routePillLabel,
             routePillToneClass: p.routePillToneClass,
             fromIndex: p.fromIndex,
@@ -1192,7 +1195,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       key={dev.id}
                       data-drag-device-id={dev.id}
                       data-drag-group={groupName}
-                      className={`device-row ${isConnected ? 'connected' : ''} ${isActive ? 'is-active' : ''} ${isRowDragging ? 'is-dragging' : ''}`}
+                      className={`device-row ${isConnected ? 'connected' : ''} ${!dev.online ? 'offline' : ''} ${isActive ? 'is-active' : ''} ${isRowDragging ? 'is-dragging' : ''}`}
                       title={`${hoverDetails}（${items.length >= 2 ? '可拖拽排序 · ' : ''}右键更多操作）`}
                       onPointerDown={(e) => {
                         if (e.button !== 0 || items.length < 2) return;
@@ -1208,6 +1211,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           label: dev.name,
                           os: dev.os,
                           online: Boolean(dev.online),
+                          connected: isConnected,
                           routePillLabel,
                           routePillToneClass,
                           fromIndex: devIndex,
@@ -1238,7 +1242,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       }}
                     >
                       <div className="device-row-main">
-                        <span className={`dot ${dev.online ? 'online' : 'offline'}`} style={{ flexShrink: 0 }} />
+                        <span
+                          className={`dot ${isConnected ? 'online' : dev.online ? 'standby' : 'offline'}`}
+                          title={isConnected ? '已连接' : dev.online ? '在线（未连接）' : '已离线'}
+                          style={{ flexShrink: 0 }}
+                        />
                         {renderOsIcon(dev.os)}
                         <span className="device-row-name">{dev.name}</span>
                         {!hasDeviceKey && (
@@ -1808,7 +1816,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <>
                 <div className="device-row-main">
                   <span
-                    className={`dot ${activeDrag.online ? 'online' : 'offline'}`}
+                    className={`dot ${activeDrag.connected ? 'online' : activeDrag.online ? 'standby' : 'offline'}`}
                     style={{ flexShrink: 0 }}
                   />
                   {renderOsIcon(activeDrag.os)}

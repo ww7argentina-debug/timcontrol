@@ -171,13 +171,21 @@ html, body, #root {
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
+  box-sizing: border-box;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .dot.online {
   background: var(--green);
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.72);
+}
+.dot.standby {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1.5px solid rgba(16, 185, 129, 0.56);
+  box-shadow: none;
 }
 .dot.offline {
-  background: var(--text-muted);
+  background: rgba(148, 163, 184, 0.34);
+  box-shadow: none;
 }
 .dot.warn {
   background: var(--amber);
@@ -706,6 +714,10 @@ html, body, #root {
 .device-row.is-active .device-row-name {
   color: #ffffff;
   font-weight: 700;
+}
+
+.device-row.offline .device-row-name {
+  color: var(--text-muted);
 }
 
 .device-row-flag {
