@@ -3,12 +3,10 @@
 package encoder
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os/exec"
 	"strconv"
-	"strings"
 	"sync"
 )
 
@@ -25,29 +23,6 @@ type DirectVideoOptions struct {
 	FPS              int
 	BitrateKbps      int
 	PreferHEVC       bool
-}
-
-// tailBuffer keeps the last N bytes written to it (thread-safe) for capturing FFmpeg stderr diagnostics.
-type tailBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-	max int
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf = append(t.buf, p...)
-	if len(t.buf) > t.max {
-		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return strings.TrimSpace(string(bytes.ReplaceAll(t.buf, []byte{'\r'}, []byte{' '})))
 }
 
 // DirectVideoStream wraps a persistent zero-copy ddagrab -> GPU hardware encoder stream.

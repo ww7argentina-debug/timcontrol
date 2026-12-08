@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"image"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -244,19 +246,30 @@ func (c *linuxCapturer) queryDisplaysLocked() []protocol.DisplayInfo {
 	var list []protocol.DisplayInfo
 	if c.randrReady {
 		if res, err := randr.GetScreenResourcesCurrent(c.conn, c.root).Reply(); err == nil {
+			modeHz := make(map[randr.Mode]int, len(res.Modes))
+			for _, m := range res.Modes {
+				denom := uint64(m.Htotal) * uint64(m.Vtotal)
+				if denom > 0 && m.DotClock > 0 {
+					hz := int(math.Round(float64(m.DotClock) / float64(denom)))
+					if hz >= 24 && hz <= 360 {
+						modeHz[randr.Mode(m.Id)] = hz
+					}
+				}
+			}
 			for _, crtc := range res.Crtcs {
 				info, err := randr.GetCrtcInfo(c.conn, crtc, 0).Reply()
 				if err != nil || info.Width == 0 || info.Height == 0 {
 					continue
 				}
 				list = append(list, protocol.DisplayInfo{
-					Index:   len(list),
-					Name:    fmt.Sprintf("Display %d (%dx%d)", len(list)+1, info.Width, info.Height),
-					X:       int(info.X),
-					Y:       int(info.Y),
-					Width:   int(info.Width),
-					Height:  int(info.Height),
-					Primary: len(list) == 0,
+					Index:       len(list),
+					Name:        fmt.Sprintf("Display %d (%dx%d)", len(list)+1, info.Width, info.Height),
+					X:           int(info.X),
+					Y:           int(info.Y),
+					Width:       int(info.Width),
+					Height:      int(info.Height),
+					RefreshRate: modeHz[info.Mode],
+					Primary:     len(list) == 0,
 				})
 			}
 		}
@@ -309,6 +322,30 @@ func (c *linuxCapturer) DesktopStatus() string {
 	return c.desktopStatus
 }
 
+// X11SessionInfo returns the active X11 DISPLAY and XAUTHORITY discovered for the desktop session,
+// automatically upgrading from a GDM/LightDM greeter (UID < 1000) once a real user logs in.
+// Returns empty strings on headless servers without an active X11 display.
+func (c *linuxCapturer) X11SessionInfo() (display, xauth string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil && c.connectedUID < 1000 {
+		for _, sess := range discoverDesktopSessionEnv() {
+			if sess.uid >= 1000 && (sess.display != c.displayName || sess.xauth != c.xauthPath) {
+				c.conn.Close()
+				c.conn = nil
+				break
+			}
+		}
+	}
+	if c.conn == nil {
+		_ = c.ensureConnected()
+	}
+	if c.conn == nil {
+		return "", ""
+	}
+	return c.displayName, c.xauthPath
+}
+
 func (c *linuxCapturer) Capture(displayIdx int) (*image.RGBA, protocol.DisplayInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -351,12 +388,43 @@ func (c *linuxCapturer) Capture(displayIdx int) (*image.RGBA, protocol.DisplayIn
 	dst := img.Pix
 	expected := disp.Width * disp.Height * 4
 	if len(src) >= expected {
-		// X11 ZPixmap on little-endian x86_64/arm64 is BGRX
-		for i := 0; i < expected; i += 4 {
-			dst[i] = src[i+2]
-			dst[i+1] = src[i+1]
-			dst[i+2] = src[i]
-			dst[i+3] = 255
+		// X11 ZPixmap on little-endian x86_64/arm64 is BGRX; parallelize across CPU cores for fast fallback.
+		workers := runtime.NumCPU()
+		if workers > 8 {
+			workers = 8
+		}
+		if workers <= 1 || disp.Height < 256 {
+			for i := 0; i < expected; i += 4 {
+				dst[i] = src[i+2]
+				dst[i+1] = src[i+1]
+				dst[i+2] = src[i]
+				dst[i+3] = 255
+			}
+		} else {
+			rowBytes := disp.Width * 4
+			rowsPerWorker := (disp.Height + workers - 1) / workers
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				yStart := w * rowsPerWorker
+				if yStart >= disp.Height {
+					break
+				}
+				yEnd := yStart + rowsPerWorker
+				if yEnd > disp.Height {
+					yEnd = disp.Height
+				}
+				wg.Add(1)
+				go func(startOff, endOff int) {
+					defer wg.Done()
+					for i := startOff; i < endOff; i += 4 {
+						dst[i] = src[i+2]
+						dst[i+1] = src[i+1]
+						dst[i+2] = src[i]
+						dst[i+3] = 255
+					}
+				}(yStart*rowBytes, yEnd*rowBytes)
+			}
+			wg.Wait()
 		}
 	}
 	c.drawCursorLocked(img, disp)

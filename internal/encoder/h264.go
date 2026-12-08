@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,7 +25,32 @@ var (
 	hevcProbed        bool
 	cachedDDAGrab     bool
 	ddaGrabProbed     bool
+	cachedX11Grab     bool
+	x11GrabProbed     bool
 )
+
+// tailBuffer keeps the last N bytes written to it (thread-safe) for capturing FFmpeg stderr diagnostics.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(bytes.ReplaceAll(t.buf, []byte{'\r'}, []byte{' '})))
+}
 
 // findFFmpeg locates ffmpeg in PATH or common system/user install locations so background
 // Windows LocalSystem services still discover winget/scoop/ProgramData ffmpeg installations.
@@ -134,6 +160,7 @@ func ResetProbeCache() {
 	lastProbeMiss = time.Time{}
 	hevcProbed = false
 	ddaGrabProbed = false
+	x11GrabProbed = false
 	probeMu.Unlock()
 }
 
@@ -205,6 +232,37 @@ func ProbeDDAGrab() bool {
 	return cachedDDAGrab
 }
 
+// ProbeX11Grab reports whether ffmpeg supports Linux X11 MIT-SHM direct screen capture (x11grab).
+func ProbeX11Grab() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	ok, _ := ProbeH264()
+	if !ok {
+		return false
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if x11GrabProbed {
+		return cachedX11Grab
+	}
+	x11GrabProbed = true
+	if cachedFFmpeg == "" {
+		return false
+	}
+	for _, flag := range []string{"-devices", "-demuxers"} {
+		cmd := exec.Command(cachedFFmpeg, "-hide_banner", flag)
+		hideConsoleWindow(cmd)
+		out, err := cmd.Output()
+		if err == nil && bytes.Contains(out, []byte(" x11grab")) {
+			cachedX11Grab = true
+			return true
+		}
+	}
+	cachedX11Grab = false
+	return false
+}
+
 // NormalizeMonitorRefreshHz rounds common NTSC/fractional Windows monitor refresh rates
 // (e.g. 59.94Hz reported as 59, 119.88Hz as 119, 143.9Hz as 143) to clean integer streaming targets.
 func NormalizeMonitorRefreshHz(hz int) int {
@@ -268,7 +326,7 @@ func encoderExtraArgs(enc string) []string {
 			"-preset", "ultrafast",
 			"-tune", "zerolatency",
 			"-profile:v", "baseline",
-			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0",
+			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0:sliced-threads=1",
 		}
 	case "h264_nvenc":
 		return []string{

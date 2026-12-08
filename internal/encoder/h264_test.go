@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -290,5 +291,120 @@ func TestLiveH264StreamIfAvailable(t *testing.T) {
 		t.Logf("Live %s produced first H.264 frame: %d bytes (keyframe=%v)", encName, len(unit.Data), unit.Keyframe)
 	case <-time.After(4 * time.Second):
 		t.Fatalf("timed out waiting for first H.264 frame from %s", encName)
+	}
+}
+
+func TestBuildX11GrabArgsAndEnv(t *testing.T) {
+	join := func(s []string) string { return strings.Join(s, " ") }
+
+	// 1. Native 1080p libx264 with 120fps requested -> clamped to 60fps for software libx264
+	spec, err := buildX11GrabArgs(DirectX11Options{
+		Display:     ":0",
+		XAuth:       "/run/user/1000/gdm/Xauthority",
+		SrcX:        0,
+		SrcY:        0,
+		SrcWidth:    1920,
+		SrcHeight:   1080,
+		FPS:         120,
+		BitrateKbps: 12000,
+	}, "libx264", false)
+	if err != nil {
+		t.Fatalf("buildX11GrabArgs libx264 native failed: %v", err)
+	}
+	if spec.FPS != 60 || spec.OutWidth != 1920 || spec.OutHeight != 1080 {
+		t.Fatalf("unexpected libx264 spec: %+v", spec)
+	}
+	cmdStr := join(spec.Args)
+	for _, want := range []string{
+		"-f x11grab",
+		"-draw_mouse 1",
+		"-framerate 60",
+		"-video_size 1920x1080",
+		"-i :0+0,0",
+		"-pix_fmt yuv420p",
+		"-c:v libx264",
+		"-threads 0",
+		"sliced-threads=1",
+		"-f h264 pipe:1",
+	} {
+		if !strings.Contains(cmdStr, want) {
+			t.Fatalf("libx264 args missing %q:\n%s", want, cmdStr)
+		}
+	}
+
+	// 2. Scaled 4K -> 1080p libx264 uses fast_bilinear scale filter in FFmpeg C/SIMD
+	scaled, err := buildX11GrabArgs(DirectX11Options{
+		Display:     ":1",
+		SrcX:        1920,
+		SrcY:        0,
+		SrcWidth:    3840,
+		SrcHeight:   2160,
+		DstWidth:    1920,
+		DstHeight:   1080,
+		FPS:         60,
+		BitrateKbps: 5000,
+	}, "libx264", false)
+	if err != nil {
+		t.Fatalf("buildX11GrabArgs scaled failed: %v", err)
+	}
+	scaledStr := join(scaled.Args)
+	if !strings.Contains(scaledStr, "-i :1+1920,0") ||
+		!strings.Contains(scaledStr, "-vf scale=1920:1080:flags=fast_bilinear,format=yuv420p") {
+		t.Fatalf("unexpected scaled args: %s", scaledStr)
+	}
+
+	// 3. Hardware VAAPI H.264 uses vaapi_device + format=nv12,hwupload
+	vaapi, err := buildX11GrabArgs(DirectX11Options{
+		Display:     ":0",
+		SrcWidth:    2560,
+		SrcHeight:   1440,
+		FPS:         60,
+		BitrateKbps: 15000,
+	}, "h264_vaapi", false)
+	if err != nil {
+		t.Fatalf("buildX11GrabArgs vaapi failed: %v", err)
+	}
+	vaapiStr := join(vaapi.Args)
+	if !strings.Contains(vaapiStr, "-vaapi_device /dev/dri/renderD128") ||
+		!strings.Contains(vaapiStr, "-vf format=nv12,hwupload") {
+		t.Fatalf("unexpected vaapi args: %s", vaapiStr)
+	}
+
+	// 4. Hardware HEVC NVENC keeps 4K@120fps (not clamped by H.264 Level 5.2)
+	hevc, err := buildX11GrabArgs(DirectX11Options{
+		Display:     ":0",
+		SrcWidth:    3840,
+		SrcHeight:   2160,
+		FPS:         120,
+		BitrateKbps: 25000,
+		PreferHEVC:  true,
+	}, "hevc_nvenc", true)
+	if err != nil {
+		t.Fatalf("buildX11GrabArgs hevc_nvenc failed: %v", err)
+	}
+	if hevc.FPS != 120 || !strings.Contains(join(hevc.Args), "-f hevc pipe:1") {
+		t.Fatalf("unexpected hevc_nvenc spec: %+v", hevc)
+	}
+
+	// 5. mergeX11Env replaces DISPLAY/XAUTHORITY cleanly and drops empty XAUTHORITY
+	env := mergeX11Env([]string{"PATH=/usr/bin", "DISPLAY=:99", "XAUTHORITY=/old"}, ":1", "/run/user/1000/xauth")
+	envJoined := strings.Join(env, "\n")
+	if strings.Contains(envJoined, ":99") || strings.Contains(envJoined, "/old") {
+		t.Fatalf("mergeX11Env retained stale entries: %v", env)
+	}
+	if !strings.Contains(envJoined, "DISPLAY=:1") || !strings.Contains(envJoined, "XAUTHORITY=/run/user/1000/xauth") {
+		t.Fatalf("mergeX11Env missing updated entries: %v", env)
+	}
+	envNoAuth := mergeX11Env([]string{"XAUTHORITY=/old"}, ":0", "")
+	if strings.Contains(strings.Join(envNoAuth, "\n"), "XAUTHORITY=") {
+		t.Fatalf("mergeX11Env should omit empty XAUTHORITY: %v", envNoAuth)
+	}
+
+	// 6. tailBuffer bounds stored stderr bytes cleanly
+	tb := &tailBuffer{max: 8}
+	_, _ = tb.Write([]byte("hello\r"))
+	_, _ = tb.Write([]byte("world12345"))
+	if got := tb.String(); got != "rld12345" {
+		t.Fatalf("tailBuffer = %q, want %q", got, "rld12345")
 	}
 }

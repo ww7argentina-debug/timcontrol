@@ -2583,7 +2583,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                   ? ` · 屏 ${curDisp.width}×${curDisp.height}@${curDisp.refresh_rate}Hz`
                   : '';
                 const zeroCopyHint =
-                  activeMode !== 'jpeg' && hostInfo.zero_copy_capture ? ' · GPU 零拷贝' : '';
+                  activeMode !== 'jpeg' && hostInfo.zero_copy_capture
+                    ? encInfo === 'libx264'
+                      ? ' · X11 共享内存直采'
+                      : ' · GPU 零拷贝'
+                    : '';
                 return (
                   <button
                     className={`btn btn-sm toolbar-btn-codec ${activeMode !== 'jpeg' ? 'btn-primary' : ''}`}
