@@ -635,9 +635,9 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [relayDevices, scanLan]);
 
-  // Silently re-scan LAN & probe relays when network comes online or window regains focus after idle
+  // Silently re-scan LAN & probe relays when network comes online, OS Wi-Fi/Hotspot subnet changes, or window regains focus
   useEffect(() => {
-    const onOnline = () => {
+    const onNetRefresh = () => {
       relayPoolRef.current?.probeNow();
       void scanLan(true);
     };
@@ -647,11 +647,13 @@ export const App: React.FC = () => {
         void scanLan(true);
       }
     };
-    window.addEventListener('online', onOnline);
+    window.addEventListener('online', onNetRefresh);
     window.addEventListener('focus', onFocus);
+    const unsubNet = window.wangcontrol?.onNetworkChanged?.(onNetRefresh);
     return () => {
-      window.removeEventListener('online', onOnline);
+      window.removeEventListener('online', onNetRefresh);
       window.removeEventListener('focus', onFocus);
+      unsubNet?.();
     };
   }, [scanLan]);
 
@@ -1696,6 +1698,7 @@ export const App: React.FC = () => {
               onDisconnect={() => closeTab(t.tabId)}
               settings={settings}
               relayLatencyByUrl={relayLatencyByUrl}
+              isLanReachable={lanReachableIds.includes(t.device.id)}
               onChangeView={(v) => changeTabView(t.tabId, v)}
               onConnectionChange={handleSessionConnectionChange}
             />

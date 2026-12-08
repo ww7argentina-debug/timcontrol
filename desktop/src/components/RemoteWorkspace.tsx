@@ -82,6 +82,7 @@ interface RemoteWorkspaceProps {
   onDisconnect?: () => void;
   settings: AppSettings;
   relayLatencyByUrl?: Record<string, number>;
+  isLanReachable?: boolean;
   onChangeView: (view: 'desktop' | 'traffic' | 'terminal' | 'files') => void;
   onConnectionChange?: (
     deviceId: string,
@@ -203,6 +204,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onDisconnect,
   settings,
   relayLatencyByUrl,
+  isLanReachable = false,
   onChangeView,
   onConnectionChange,
 }) => {
@@ -714,6 +716,101 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       }
     }
   }, [tab.accessSecret, status]);
+
+  // Automatic LAN Promotion & Fast Network-Switch Detection:
+  // 1. When macOS/Windows switches Wi-Fi SSID / Hotspot / Ethernet, immediately probe active session
+  //    health (~1.5s dead-socket failover instead of ~10s) and check if home LAN became reachable.
+  // 2. While connected on Direct / IPv6 / P2P / Relay in 'auto' mode for a home LAN device, probe its
+  //    private LAN IP:port (proxy-free TCP SYN) on network change, LAN discovery, and every 6s so
+  //    returning home from a cellular hotspot seamlessly promotes all open tabs back to LAN (~2-5ms)!
+  const statusRef = useRef<SessionStatus>(status);
+  statusRef.current = status;
+  const transportRef = useRef<TransportKind | undefined>(transport);
+  transportRef.current = transport;
+  const upgradingAgentRef = useRef<boolean>(upgradingAgent);
+  upgradingAgentRef.current = upgradingAgent;
+  const lanProbeInFlightRef = useRef<boolean>(false);
+  const lastAutoLanPromoteAtRef = useRef<number>(0);
+
+  const tryPromoteToLan = useCallback(async () => {
+    const readTransport = (): TransportKind | undefined => transportRef.current;
+    if (tab.routeMode !== 'auto') return;
+    if (statusRef.current !== 'connected') return;
+    const initTransport = readTransport();
+    if (!initTransport || initTransport === 'LAN') return;
+    if (upgradingAgentRef.current) return;
+    if (lanProbeInFlightRef.current) return;
+    if (Date.now() - lastAutoLanPromoteAtRef.current < 30_000) return;
+
+    const port = tab.device.lan_port === 0 ? 0 : tab.device.lan_port || 17890;
+    const lanIPs = port > 0 ? (tab.device.lan_ips || []).filter(Boolean) : [];
+    if (lanIPs.length === 0 || !window.wangcontrol?.probeLanHost) return;
+
+    lanProbeInFlightRef.current = true;
+    try {
+      for (const ip of lanIPs.slice(0, 2)) {
+        const res = await window.wangcontrol.probeLanHost(ip, port, 850);
+        if (res.reachable) {
+          const latestTransport = readTransport();
+          if (
+            tab.routeMode === 'auto' &&
+            statusRef.current === 'connected' &&
+            latestTransport &&
+            latestTransport !== 'LAN' &&
+            !upgradingAgentRef.current &&
+            Date.now() - lastAutoLanPromoteAtRef.current >= 30_000
+          ) {
+            lastAutoLanPromoteAtRef.current = Date.now();
+            sessionRef.current?.reconnectNow();
+          }
+          return;
+        }
+      }
+    } catch {
+      // ignore probe errors
+    } finally {
+      lanProbeInFlightRef.current = false;
+    }
+  }, [tab.routeMode, tab.device.lan_ips, tab.device.lan_port]);
+
+  useEffect(() => {
+    let followUpTimer: number | null = null;
+    const onNetChange = () => {
+      sessionRef.current?.probeHealthNow();
+      void tryPromoteToLan();
+      if (followUpTimer !== null) window.clearTimeout(followUpTimer);
+      followUpTimer = window.setTimeout(() => {
+        followUpTimer = null;
+        void tryPromoteToLan();
+      }, 1800);
+    };
+    window.addEventListener('online', onNetChange);
+    const unsubNet = window.wangcontrol?.onNetworkChanged?.(onNetChange);
+    return () => {
+      window.removeEventListener('online', onNetChange);
+      unsubNet?.();
+      if (followUpTimer !== null) window.clearTimeout(followUpTimer);
+    };
+  }, [tryPromoteToLan]);
+
+  useEffect(() => {
+    if (isLanReachable && tab.routeMode === 'auto' && status === 'connected' && transport && transport !== 'LAN') {
+      void tryPromoteToLan();
+    }
+  }, [isLanReachable, tab.routeMode, status, transport, tryPromoteToLan]);
+
+  useEffect(() => {
+    if (tab.routeMode !== 'auto' || status !== 'connected' || !transport || transport === 'LAN') {
+      return;
+    }
+    const port = tab.device.lan_port === 0 ? 0 : tab.device.lan_port || 17890;
+    const hasLan = port > 0 && (tab.device.lan_ips || []).some(Boolean);
+    if (!hasLan) return;
+    const timer = window.setInterval(() => {
+      void tryPromoteToLan();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [tab.routeMode, status, transport, tab.device.lan_ips, tab.device.lan_port, tryPromoteToLan]);
 
   const rotateRemoteSecret = useCallback(
     (newSecret: string): Promise<{ ok: boolean; message?: string; error?: string }> => {

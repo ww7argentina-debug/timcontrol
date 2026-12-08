@@ -141,6 +141,20 @@ interface LocalSubnet {
   broadcast: string;
 }
 
+function computePhysicalNetworkSignature(): string {
+  const ifaces = os.networkInterfaces();
+  const entries: string[] = [];
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    if (!addrs || isVirtualInterfaceName(name)) continue;
+    for (const a of addrs) {
+      if (a.internal || a.family !== 'IPv4' || !a.address || a.address.startsWith('169.254.')) continue;
+      entries.push(`${name}=${a.address}`);
+    }
+  }
+  entries.sort();
+  return entries.join(',');
+}
+
 function isVirtualInterfaceName(name: string): boolean {
   const lname = name.toLowerCase();
   return (
@@ -1131,6 +1145,29 @@ app.whenReady().then(() => {
   );
 
   createWindow();
+
+  // Lightweight in-memory OS interface watcher (0 packets, <0.2ms):
+  // Immediately notifies renderer when macOS/Windows switches Wi-Fi SSID / Hotspot / Ethernet
+  // (where Chromium's window 'online' event often does NOT fire because en0 stays online!).
+  let lastNetSig = computePhysicalNetworkSignature();
+  let netNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+  const netWatchInterval = setInterval(() => {
+    const curSig = computePhysicalNetworkSignature();
+    if (curSig === lastNetSig) return;
+    lastNetSig = curSig;
+    if (netNotifyTimer) clearTimeout(netNotifyTimer);
+    netNotifyTimer = setTimeout(() => {
+      netNotifyTimer = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('wangcontrol:network-changed', { signature: lastNetSig });
+      }
+    }, 350);
+  }, 2000);
+  netWatchInterval.unref?.();
+  app.on('before-quit', () => {
+    clearInterval(netWatchInterval);
+    if (netNotifyTimer) clearTimeout(netNotifyTimer);
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

@@ -785,9 +785,31 @@ export class WangControlSession {
     void this.connect();
   }
 
+  // Fast active health probe (used immediately on OS Wi-Fi/Hotspot network change):
+  // detects half-open dead TCP sockets in ~1.5s instead of waiting for multiple ping cycles!
+  public probeHealthNow(): void {
+    const tr = this.transportObj;
+    if (!tr || !tr.isOpen() || this.closedByUser) return;
+    void this.sendSinglePing(1500).then((rtt) => {
+      if (this.transportObj !== tr || this.closedByUser) return;
+      if (rtt !== null) {
+        this.missedPings = 0;
+        return;
+      }
+      if (Date.now() - this.lastActivityAt < 1500) {
+        return;
+      }
+      this.missedPings = 0;
+      tr.close();
+    });
+  }
+
   private scheduleReconnect(reason: string): void {
     this.reconnectAttempts += 1;
-    const delay = Math.min(1500 * Math.pow(1.6, this.reconnectAttempts - 1), 10000);
+    const delay =
+      this.reconnectAttempts === 1
+        ? 600
+        : Math.min(1500 * Math.pow(1.6, this.reconnectAttempts - 2), 10000);
     this.cb.onStatus?.('reconnecting', `${reason}，${(delay / 1000).toFixed(1)}s 后自动重连...`, this.transportKind);
     this.reconnectTimer = window.setTimeout(() => {
       if (!this.closedByUser) {
@@ -1193,14 +1215,14 @@ export class WangControlSession {
           return;
         }
         // If frames or other encrypted packets arrived recently, don't treat a single slow pong as dead
-        if (Date.now() - this.lastActivityAt < 4500) {
+        if (Date.now() - this.lastActivityAt < 3500) {
           this.missedPings = 0;
           return;
         }
         this.missedPings += 1;
-        if (this.missedPings >= 3) {
+        if (this.missedPings >= 2) {
           // Half-open dead socket (e.g. Wi-Fi -> 5G hotspot or Mac sleep/wake):
-          // force close so auto-reconnect immediately fails over to Relay VPS!
+          // force close so auto-reconnect immediately fails over to the best available path!
           this.missedPings = 0;
           tr.close();
         }

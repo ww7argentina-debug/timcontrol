@@ -46,4 +46,11 @@ contextBridge.exposeInMainWorld('wangcontrol', {
       ipcRenderer.removeListener('wangcontrol:fullscreen-changed', handler);
     };
   },
+  onNetworkChanged: (listener: () => void): (() => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('wangcontrol:network-changed', handler);
+    return () => {
+      ipcRenderer.removeListener('wangcontrol:network-changed', handler);
+    };
+  },
 });

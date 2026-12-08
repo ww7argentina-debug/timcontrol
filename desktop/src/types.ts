@@ -123,6 +123,7 @@ declare global {
       toggleFullscreen?: () => Promise<boolean>;
       isFullscreen?: () => Promise<boolean>;
       onFullscreenChanged?: (listener: (isFs: boolean) => void) => () => void;
+      onNetworkChanged?: (listener: () => void) => () => void;
     };
   }
 }
