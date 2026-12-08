@@ -26,6 +26,8 @@ import {
   Terminal as TerminalIcon,
   Unplug,
   Upload,
+  Volume2,
+  VolumeX,
   Wifi,
   X,
   ZoomIn,
@@ -50,8 +52,10 @@ import {
 } from '../lib/fileUpload';
 import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
+import { RemoteAudioPlayer } from '../lib/audioPlayer';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
 import {
+  AudioCodec,
   ClipboardPayload,
   ControlResp,
   DeviceInfo,
@@ -285,6 +289,35 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const isUnraidHost = isUnraidDevice(tab.device);
   const [showScaleMenu, setShowScaleMenu] = useState(false);
   const [scaleMenuPos, setScaleMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [audioEnabled, setAudioEnabled] = useState(false); // Default muted on connect
+  const [audioVolume, setAudioVolume] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem('wangcontrol_audio_volume') || '1');
+      return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const [muteRemoteAudio, setMuteRemoteAudio] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('wangcontrol_audio_mute_remote') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [clientAACSupported, setClientAACSupported] = useState(true);
+  const [activeAudioCodec, setActiveAudioCodec] = useState<number | null>(null);
+  const [showAudioMenu, setShowAudioMenu] = useState(false);
+  const [audioMenuPos, setAudioMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const audioBtnRef = useRef<HTMLDivElement | null>(null);
+  const audioMenuRef = useRef<HTMLDivElement | null>(null);
+  const audioPlayerRef = useRef<RemoteAudioPlayer | null>(null);
+  const audioEnabledRef = useRef(false);
+  const muteRemoteAudioRef = useRef(muteRemoteAudio);
+  const clientAACSupportedRef = useRef(true);
+  audioEnabledRef.current = audioEnabled;
+  muteRemoteAudioRef.current = muteRemoteAudio;
+  clientAACSupportedRef.current = clientAACSupported;
   const [dragOverDesktop, setDragOverDesktop] = useState(false);
   const [dropToast, setDropToast] = useState<{
     kind: 'uploading' | 'done' | 'error';
@@ -761,6 +794,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         onH264Frame: (pkt) => {
           paintH264Frame(pkt);
+        },
+        onAudioFrame: (pkt) => {
+          audioPlayerRef.current?.feedPacket(pkt);
+          setActiveAudioCodec((prev) => (prev === pkt.codec ? prev : pkt.codec));
         },
         onClipboard: (payload) => {
           const key = clipPayloadKey(payload);
@@ -1437,6 +1474,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     // Reset decoder cleanly on preset/display/codec transitions so software-fallback or stale refs never linger.
     cancelPendingVideoFrame();
     h264DecoderRef.current?.reset();
+    const effectiveAudio =
+      !isHeadlessHost && visible && audioEnabledRef.current && Boolean(hostInfo?.audio_available);
     const cfgPayload = {
       display_index: displayIdx,
       quality: p.quality,
@@ -1447,6 +1486,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       prefer_h264: useH264 || useHEVC,
       prefer_hevc: useHEVC,
       bitrate_kbps: p.bitrate_kbps,
+      audio_enabled: effectiveAudio,
+      prefer_audio_aac: clientAACSupportedRef.current && Boolean(hostInfo?.audio_aac),
+      mute_remote_audio: effectiveAudio && muteRemoteAudioRef.current && Boolean(hostInfo?.audio_mute_remote),
     };
     lastStreamCfgRef.current = cfgPayload;
     sessionRef.current.sendConfig(cfgPayload);
@@ -1461,9 +1503,117 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     clientHEVCSupported,
     hostInfo?.h264_available,
     hostInfo?.hevc_available,
+    hostInfo?.audio_available,
+    hostInfo?.audio_aac,
+    hostInfo?.audio_mute_remote,
     hostInfo?.displays,
     cancelPendingVideoFrame,
   ]);
+
+  // Probe WebCodecs AAC-LC support once and manage RemoteAudioPlayer lifecycle cleanly
+  useEffect(() => {
+    let alive = true;
+    void RemoteAudioPlayer.isAACSupported().then((ok) => {
+      if (alive) setClientAACSupported(ok);
+    });
+    const player = new RemoteAudioPlayer(() => {
+      // Runtime AudioDecoder AAC fallback -> tell agent to switch seamlessly to IMA-ADPCM
+      setClientAACSupported(false);
+    });
+    player.setVolume(audioVolume);
+    player.setMuted(true);
+    audioPlayerRef.current = player;
+    return () => {
+      alive = false;
+      player.dispose();
+      audioPlayerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Adjust audio jitter buffer target dynamically for LAN (~45ms) vs WAN/Relay (~95ms)
+  useEffect(() => {
+    audioPlayerRef.current?.setNetworkProfile(transport === 'LAN');
+  }, [transport]);
+
+  // Sync local playback gain immediately without interrupting remote stream
+  useEffect(() => {
+    audioPlayerRef.current?.setVolume(audioVolume);
+    try {
+      localStorage.setItem('wangcontrol_audio_volume', String(audioVolume));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [audioVolume]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('wangcontrol_audio_mute_remote', muteRemoteAudio ? '1' : '0');
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [muteRemoteAudio]);
+
+  // Independent zero-flicker audio stream sync:
+  // - Only captures & plays audio when THIS tab is active (visible === true) and user unmuted it
+  // - Switching tabs or toggling audio NEVER resets the video decoder!
+  const effectiveAudioActive =
+    status === 'connected' && !isHeadlessHost && Boolean(hostInfo?.audio_available) && audioEnabled && visible;
+
+  useEffect(() => {
+    const player = audioPlayerRef.current;
+    if (effectiveAudioActive) {
+      player?.setMuted(false);
+      void player?.start();
+    } else {
+      player?.setMuted(true);
+      setActiveAudioCodec(null);
+    }
+
+    if (status !== 'connected' || !sessionRef.current || !lastStreamCfgRef.current) return;
+    const nextCfg = {
+      ...lastStreamCfgRef.current,
+      request_keyframe: false,
+      audio_enabled: effectiveAudioActive,
+      prefer_audio_aac: clientAACSupported && Boolean(hostInfo?.audio_aac),
+      mute_remote_audio: effectiveAudioActive && muteRemoteAudio && Boolean(hostInfo?.audio_mute_remote),
+    };
+    const prev = lastStreamCfgRef.current;
+    if (
+      prev.audio_enabled !== nextCfg.audio_enabled ||
+      prev.prefer_audio_aac !== nextCfg.prefer_audio_aac ||
+      prev.mute_remote_audio !== nextCfg.mute_remote_audio
+    ) {
+      lastStreamCfgRef.current = nextCfg;
+      sessionRef.current.sendConfig(nextCfg);
+    }
+  }, [
+    effectiveAudioActive,
+    status,
+    clientAACSupported,
+    muteRemoteAudio,
+    hostInfo?.audio_aac,
+    hostInfo?.audio_mute_remote,
+  ]);
+
+  // Close lightweight audio popover on outside click / Escape
+  useEffect(() => {
+    if (!showAudioMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (audioMenuRef.current?.contains(t) || audioBtnRef.current?.contains(t)) return;
+      setShowAudioMenu(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAudioMenu(false);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showAudioMenu]);
 
   // Auto-sync Mac clipboard (screenshots + text) to Windows on focus and gentle 1s background poll
   useEffect(() => {
@@ -2298,7 +2448,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const isWinlogon = hostInfo?.desktop_status?.toLowerCase().includes('winlogon');
-  const fsBarOpen = !isFloatingFs || fullscreenBarPinned || fsHover || fsFocusWithin || showScaleMenu;
+  const fsBarOpen = !isFloatingFs || fullscreenBarPinned || fsHover || fsFocusWithin || showScaleMenu || showAudioMenu;
   const transportShort =
     transport === 'LAN'
       ? 'LAN'
@@ -2330,6 +2480,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       setShowScaleMenu(false);
       return;
     }
+    setShowAudioMenu(false);
     const rect = scaleBtnRef.current?.getBoundingClientRect();
     if (rect) {
       const menuW = 206;
@@ -2340,6 +2491,35 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (status === 'connected' && isWindowsHost) {
       queryRemoteDisplayScale(displayIdx);
     }
+  };
+
+  const toggleAudioMenu = () => {
+    if (showAudioMenu) {
+      setShowAudioMenu(false);
+      return;
+    }
+    setShowScaleMenu(false);
+    const rect = audioBtnRef.current?.getBoundingClientRect();
+    if (rect) {
+      const menuW = 252;
+      const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+      setAudioMenuPos({ top: rect.bottom + 6, left });
+    }
+    setShowAudioMenu(true);
+  };
+
+  const handleToggleAudioEnabled = () => {
+    if (!hostInfo?.audio_available) {
+      toggleAudioMenu();
+      return;
+    }
+    const next = !audioEnabled;
+    if (next) {
+      // Resume AudioContext synchronously inside user click gesture
+      void audioPlayerRef.current?.start();
+    }
+    setAudioEnabled(next);
+    refocusDesktop();
   };
 
   return (
@@ -2673,6 +2853,50 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 );
               })()}
 
+              <div
+                ref={audioBtnRef}
+                className={`toolbar-audio-group ${effectiveAudioActive ? 'active' : ''}`}
+              >
+                <button
+                  type="button"
+                  className={`btn btn-sm toolbar-audio-main ${effectiveAudioActive ? 'btn-primary' : ''}`}
+                  disabled={status !== 'connected'}
+                  onClick={handleToggleAudioEnabled}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    toggleAudioMenu();
+                  }}
+                  title={
+                    !hostInfo?.audio_available
+                      ? '远程声音暂不可用（请升级被控端至 v1.4.0+ 或确认远程已连接音频设备）'
+                      : effectiveAudioActive
+                      ? `远程声音已开启（${
+                          activeAudioCodec === AudioCodec.AAC
+                            ? 'AAC-LC 128k'
+                            : activeAudioCodec === AudioCodec.ADPCM
+                            ? 'IMA-ADPCM'
+                            : hostInfo.audio_aac && clientAACSupported
+                            ? 'AAC-LC 就绪'
+                            : '就绪'
+                        } · 音量 ${Math.round(audioVolume * 100)}%）· 点击静音`
+                      : '远程声音已静音（默认静音 · 零流量）· 点击开启同步声音'
+                  }
+                >
+                  {effectiveAudioActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm toolbar-audio-caret ${showAudioMenu ? 'open' : ''} ${
+                    effectiveAudioActive ? 'btn-primary' : ''
+                  }`}
+                  disabled={status !== 'connected'}
+                  onClick={toggleAudioMenu}
+                  title="音量与远程扬声器静音设置"
+                >
+                  <ChevronDown size={11} />
+                </button>
+              </div>
+
               <button
                 className={`btn btn-sm toolbar-btn-keymap ${
                   isMacHost
@@ -2966,6 +3190,114 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {showAudioMenu && audioMenuPos && (
+        <div
+          ref={audioMenuRef}
+          className="zoom-popover audio-popover"
+          style={{ top: audioMenuPos.top, left: audioMenuPos.left }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="zoom-popover-header">
+            <span>远程系统声音</span>
+            <span
+              className={`badge ${
+                !hostInfo?.audio_available
+                  ? 'badge-amber'
+                  : effectiveAudioActive
+                  ? 'badge-green'
+                  : 'badge-muted'
+              }`}
+              style={{ fontVariantNumeric: 'tabular-nums' }}
+            >
+              {!hostInfo?.audio_available
+                ? '需升级'
+                : effectiveAudioActive
+                ? activeAudioCodec === AudioCodec.ADPCM
+                  ? 'ADPCM'
+                  : hostInfo.audio_aac && clientAACSupported
+                  ? 'AAC 128k'
+                  : '同步中'
+                : '已静音'}
+            </span>
+          </div>
+
+          <div className="zoom-popover-divider" />
+
+          {!hostInfo?.audio_available ? (
+            <div className="zoom-popover-empty">
+              {hostInfo?.agent_version && isVersionOlder(normalizeVersion(hostInfo.agent_version), '1.4.0')
+                ? '请点击工具栏「升级」将远程被控端更新至 v1.4.0+，即可同步远程系统声音（原生 AAC-LC）。'
+                : '当前远程主机未检测到可用音频输出设备（或未安装 PulseAudio / PipeWire）。'}
+            </div>
+          ) : (
+            <>
+              <div className="audio-popover-row">
+                <button
+                  type="button"
+                  className={`btn btn-sm ${audioEnabled ? 'btn-primary' : ''}`}
+                  style={{ width: '100%', justifyContent: 'center' }}
+                  onClick={handleToggleAudioEnabled}
+                >
+                  {audioEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                  {audioEnabled ? '点击静音远程声音' : '开启远程系统声音'}
+                </button>
+              </div>
+
+              <div className="audio-volume-box">
+                <div className="audio-volume-head">
+                  <span>播放音量</span>
+                  <span className="audio-volume-pct">{Math.round(audioVolume * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  className="audio-volume-slider"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={Math.round(audioVolume * 100)}
+                  onChange={(e) => setAudioVolume(Number(e.target.value) / 100)}
+                />
+              </div>
+
+              <label
+                className={`audio-mute-remote-row ${hostInfo.audio_mute_remote ? '' : 'disabled'}`}
+                title={
+                  hostInfo.audio_mute_remote
+                    ? '开启远程声音时自动将远程主机本地音箱静音，断开或静音时自动恢复原状态'
+                    : '当前远程声卡不支持硬件级独立静音（静音本机会同时静音采集流）'
+                }
+              >
+                <div className="audio-mute-remote-text">
+                  <span className="audio-mute-remote-title">同步时静音远程音箱</span>
+                  <span className="audio-mute-remote-sub">
+                    {hostInfo.audio_mute_remote
+                      ? '防止远程房间外放，断开自动恢复'
+                      : '当前远程声卡不支持独立静音'}
+                  </span>
+                </div>
+                <span
+                  className={`sync-switch ${
+                    muteRemoteAudio && Boolean(hostInfo.audio_mute_remote) ? 'checked' : ''
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={muteRemoteAudio && Boolean(hostInfo.audio_mute_remote)}
+                    disabled={!hostInfo.audio_mute_remote}
+                    onChange={(e) => setMuteRemoteAudio(e.target.checked)}
+                  />
+                  <span className="sync-switch-knob" />
+                </span>
+              </label>
+
+              <div className="zoom-popover-tip">
+                仅当前激活标签页同步声音 · 静音与无声时零流量
+              </div>
+            </>
+          )}
         </div>
       )}
 

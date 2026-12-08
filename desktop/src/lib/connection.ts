@@ -1,7 +1,9 @@
 import { completeClientHandshake, createClientAuthInit, E2EECipher, AuthRespMsg } from './e2ee';
 import {
+  AudioFramePacket,
   ClipboardPayload,
   ControlResp,
+  decodeAudioFrame,
   decodeFileChunkAck,
   decodeFramePacket,
   decodeH264FramePacket,
@@ -52,6 +54,7 @@ export interface SessionCallbacks {
   onHostInfo?: (info: HostInfo) => void;
   onFrame?: (frame: FramePacket) => void;
   onH264Frame?: (frame: H264FramePacket) => void;
+  onAudioFrame?: (frame: AudioFramePacket) => void;
   onClipboard?: (payload: ClipboardPayload) => void;
   onTermData?: (id: string, dataBase64: string) => void;
   onTermClose?: (id: string, reason: string) => void;
@@ -1276,6 +1279,13 @@ export class WangControlSession {
         if (pkt) {
           this.cb.onH264Frame?.(pkt);
           this.sendRaw(encodeFrameAck(pkt.seq));
+        }
+        break;
+      }
+      case MsgType.AudioFrame: {
+        const pkt = decodeAudioFrame(payload);
+        if (pkt) {
+          this.cb.onAudioFrame?.(pkt);
         }
         break;
       }

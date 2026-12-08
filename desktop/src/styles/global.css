@@ -1076,6 +1076,37 @@ body.sidebar-reordering * {
   flex-shrink: 0;
 }
 
+.toolbar-audio-group {
+  display: inline-flex;
+  align-items: center;
+  width: 50px;
+  flex-shrink: 0;
+}
+
+.toolbar-audio-main {
+  width: 31px;
+  padding: 4px 0;
+  justify-content: center;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
+  flex-shrink: 0;
+}
+
+.toolbar-audio-caret {
+  width: 19px;
+  padding: 4px 0;
+  justify-content: center;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.toolbar-audio-caret.open {
+  background: rgba(59, 130, 246, 0.25);
+}
+
 .toolbar-btn-keymap {
   width: 68px;
   justify-content: center;
@@ -1622,6 +1653,97 @@ select.select-sm {
   font-size: 10.5px;
   color: var(--text-muted);
   text-align: center;
+}
+
+.audio-popover {
+  width: 252px;
+  padding: 8px;
+  gap: 6px;
+}
+
+.audio-popover-row {
+  padding: 2px 2px 0;
+}
+
+.audio-volume-box {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(10, 16, 30, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.audio-volume-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.audio-volume-pct {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  width: 38px;
+  text-align: right;
+}
+
+.audio-volume-slider {
+  width: 100%;
+  height: 4px;
+  accent-color: #3b82f6;
+  cursor: pointer;
+  margin: 0;
+}
+
+.audio-mute-remote-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(10, 16, 30, 0.42);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease;
+}
+
+.audio-mute-remote-row:hover:not(.disabled) {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.audio-mute-remote-row.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.audio-mute-remote-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.audio-mute-remote-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.audio-mute-remote-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .zoom-hud-pill {

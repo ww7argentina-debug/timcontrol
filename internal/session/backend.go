@@ -6,6 +6,7 @@ import (
 	"image"
 	"sync"
 
+	"github.com/wangcontrol/wangcontrol/internal/audio"
 	"github.com/wangcontrol/wangcontrol/internal/capture"
 	"github.com/wangcontrol/wangcontrol/internal/clipboard"
 	"github.com/wangcontrol/wangcontrol/internal/input"
@@ -68,6 +69,19 @@ type VideoStreamBackend interface {
 		bitrateKbps int,
 		preferHEVC bool,
 		onPacket func(*VideoPacket) error,
+	) error
+}
+
+// AudioStreamBackend is an optional interface for backends that support live low-latency
+// system audio loopback capture + native AAC-LC encoding (WASAPI+MF on Windows, ScreenCaptureKit+AudioToolbox on macOS, Pulse/PipeWire on Linux).
+type AudioStreamBackend interface {
+	ProbeAudio() audio.Capabilities
+	StreamAudio(
+		ctx context.Context,
+		sessionID string,
+		preferAAC bool,
+		muteRemoteSpeaker bool,
+		onPacket func(*protocol.AudioPacket) error,
 	) error
 }
 
@@ -229,6 +243,31 @@ func (b *LocalBackend) GetDisplayScale(displayIdx int) (DisplayScaleInfo, error)
 
 func (b *LocalBackend) SetDisplayScale(displayIdx int, scalePct int) (DisplayScaleInfo, error) {
 	return SetWindowsDisplayScale(displayIdx, scalePct)
+}
+
+func (b *LocalBackend) ProbeAudio() audio.Capabilities {
+	return audio.ProbeCapabilities()
+}
+
+func (b *LocalBackend) StreamAudio(
+	ctx context.Context,
+	sessionID string,
+	preferAAC bool,
+	muteRemoteSpeaker bool,
+	onPacket func(*protocol.AudioPacket) error,
+) error {
+	_ = sessionID
+	return audio.StreamSystemAudio(ctx, audio.StreamOptions{
+		PreferAAC:         preferAAC,
+		MuteRemoteSpeaker: muteRemoteSpeaker,
+	}, func(codec uint8, channels uint8, sampleRate uint32, data []byte) error {
+		return onPacket(&protocol.AudioPacket{
+			Codec:      codec,
+			Channels:   channels,
+			SampleRate: sampleRate,
+			Data:       data,
+		})
+	})
 }
 
 func (b *LocalBackend) Close() error {

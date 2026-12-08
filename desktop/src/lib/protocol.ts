@@ -8,6 +8,7 @@ export const MsgType = {
   HostInfo: 0x05,
   Clipboard: 0x06,
   H264Frame: 0x07,
+  AudioFrame: 0x08,
 
   TermOpen: 0x10,
   TermData: 0x11,
@@ -151,6 +152,10 @@ export interface HostInfo {
   display_scale?: number;
   recommended_scale?: number;
   available_scales?: number[];
+  audio_available?: boolean;
+  audio_backend?: string;
+  audio_aac?: boolean;
+  audio_mute_remote?: boolean;
 }
 
 export interface SessionConfig {
@@ -163,6 +168,24 @@ export interface SessionConfig {
   prefer_h264?: boolean;
   prefer_hevc?: boolean;
   bitrate_kbps?: number;
+  audio_enabled?: boolean;
+  prefer_audio_aac?: boolean;
+  mute_remote_audio?: boolean;
+}
+
+export const AudioCodec = {
+  PCM16: 0,
+  AAC: 1,
+  ADPCM: 2,
+} as const;
+
+export interface AudioFramePacket {
+  codec: number;
+  channels: number;
+  sampleRate: number;
+  seq: number;
+  timestampMs: number;
+  data: Uint8Array;
 }
 
 export interface InputEvent {
@@ -511,6 +534,24 @@ export function encodeFrameAck(seq: number): Uint8Array {
   buf[0] = MsgType.FrameAck;
   new DataView(buf.buffer).setUint32(1, seq, false);
   return buf;
+}
+
+export function decodeAudioFrame(payload: Uint8Array): AudioFramePacket | null {
+  if (payload.byteLength < 12) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const codec = payload[0];
+  const channels = payload[1] || 2;
+  const sampleRate = view.getUint16(2, false) * 100 || 48000;
+  const seq = view.getUint32(4, false);
+  const timestampMs = view.getUint32(8, false);
+  return {
+    codec,
+    channels,
+    sampleRate,
+    seq,
+    timestampMs,
+    data: payload.subarray(12),
+  };
 }
 
 export function encodeTunnelData(id: number, data: Uint8Array): Uint8Array {

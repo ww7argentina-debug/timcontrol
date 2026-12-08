@@ -45,6 +45,8 @@ type Handler struct {
 	cfgMu        sync.RWMutex
 	streamCfg    protocol.SessionConfig
 	cfgChangedCh chan struct{}
+	audioCfgCh   chan struct{}
+	audioSeq     atomic.Uint32
 	forceKey     atomic.Bool
 	lastAckSeq  atomic.Uint32
 	lastSentSeq atomic.Uint32
@@ -163,6 +165,7 @@ func NewHandler(transport Transport, cfg *config.AgentConfig, backend DesktopBac
 		transportTag: transportTag,
 		done:         make(chan struct{}),
 		cfgChangedCh: make(chan struct{}, 1),
+		audioCfgCh:   make(chan struct{}, 1),
 		streamCfg: protocol.SessionConfig{
 			DisplayIndex: 0,
 			Quality:      65,
@@ -219,8 +222,9 @@ func (h *Handler) Run() {
 	h.backend.ResetDiffer()
 	h.forceKey.Store(true)
 
-	// Step 3: Launch screen capture loop + non-blocking input worker + clipboard sync watcher
+	// Step 3: Launch screen capture loop + audio loop + non-blocking input worker + clipboard sync watcher
 	go h.screenLoop()
+	go h.audioLoop()
 	go h.inputLoop()
 	go h.clipboardLoop()
 
@@ -320,6 +324,88 @@ func (h *Handler) notifyConfigChanged() {
 	}
 }
 
+func (h *Handler) notifyAudioConfigChanged() {
+	select {
+	case h.audioCfgCh <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Handler) audioLoop() {
+	audioBE, ok := h.backend.(AudioStreamBackend)
+	if !ok {
+		return
+	}
+
+	for {
+		if h.closed.Load() {
+			return
+		}
+		h.cfgMu.RLock()
+		enabled := h.streamCfg.AudioEnabled
+		preferAAC := h.streamCfg.PreferAudioAAC
+		muteRemote := h.streamCfg.MuteRemoteAudio
+		h.cfgMu.RUnlock()
+
+		if !enabled {
+			select {
+			case <-h.done:
+				return
+			case <-h.audioCfgCh:
+				continue
+			}
+		}
+
+		streamCtx, cancel := context.WithCancel(context.Background())
+		startedAt := time.Now()
+		streamDone := make(chan error, 1)
+
+		go func() {
+			streamDone <- audioBE.StreamAudio(streamCtx, h.h264SessionID, preferAAC, muteRemote, func(pkt *protocol.AudioPacket) error {
+				if h.closed.Load() {
+					return errors.New("session closed")
+				}
+				pkt.Seq = h.audioSeq.Add(1)
+				pkt.TimestampMs = uint32(time.Since(startedAt).Milliseconds())
+				return h.sendEncryptedRaw(protocol.EncodeAudioFrame(pkt))
+			})
+		}()
+
+		restarting := false
+		for !restarting {
+			select {
+			case <-h.done:
+				cancel()
+				<-streamDone
+				return
+			case <-h.audioCfgCh:
+				h.cfgMu.RLock()
+				curEnabled := h.streamCfg.AudioEnabled
+				curAAC := h.streamCfg.PreferAudioAAC
+				curMute := h.streamCfg.MuteRemoteAudio
+				h.cfgMu.RUnlock()
+				if curEnabled != enabled || curAAC != preferAAC || curMute != muteRemote {
+					cancel()
+					<-streamDone
+					restarting = true
+				}
+			case err := <-streamDone:
+				cancel()
+				if err != nil && !h.closed.Load() {
+					log.Printf("[session:%s] audio stream ended (%v); waiting before retry", h.transportTag, err)
+					select {
+					case <-h.done:
+						return
+					case <-h.audioCfgCh:
+					case <-time.After(1500 * time.Millisecond):
+					}
+				}
+				restarting = true
+			}
+		}
+	}
+}
+
 func (h *Handler) sendHostInfo() {
 	priv, label := sysinfo.PrivilegeStatus()
 	h264OK, h264Name := false, ""
@@ -351,6 +437,13 @@ func (h *Handler) sendHostInfo() {
 		HEVCAvailable:   hevcOK,
 		HEVCEncoder:     hevcName,
 		ZeroCopyCapture: zeroCopy,
+	}
+	if audioBE, ok := h.backend.(AudioStreamBackend); ok {
+		acaps := audioBE.ProbeAudio()
+		info.AudioAvailable = acaps.Available
+		info.AudioBackend = acaps.Backend
+		info.AudioAAC = acaps.AACOK
+		info.AudioMuteRemote = acaps.MuteRemote
 	}
 	if dsc, ok := h.backend.(DisplayScaleController); ok {
 		if scInfo, err := dsc.GetDisplayScale(0); err == nil && scInfo.Current > 0 {
@@ -807,11 +900,20 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 			if cfg.BitrateKbps > 0 {
 				h.streamCfg.BitrateKbps = cfg.BitrateKbps
 			}
+			audioChanged := h.streamCfg.AudioEnabled != cfg.AudioEnabled ||
+				h.streamCfg.PreferAudioAAC != cfg.PreferAudioAAC ||
+				h.streamCfg.MuteRemoteAudio != cfg.MuteRemoteAudio
+			h.streamCfg.AudioEnabled = cfg.AudioEnabled
+			h.streamCfg.PreferAudioAAC = cfg.PreferAudioAAC
+			h.streamCfg.MuteRemoteAudio = cfg.MuteRemoteAudio
 			h.cfgMu.Unlock()
 			if cfg.RequestKeyframe {
 				h.forceKey.Store(true)
 			}
 			h.notifyConfigChanged()
+			if audioChanged {
+				h.notifyAudioConfigChanged()
+			}
 		}
 
 	case protocol.MsgClipboard:

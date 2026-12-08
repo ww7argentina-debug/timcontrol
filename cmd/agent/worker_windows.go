@@ -19,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/wangcontrol/wangcontrol/internal/audio"
 	"github.com/wangcontrol/wangcontrol/internal/capture"
 	"github.com/wangcontrol/wangcontrol/internal/encoder"
 	"github.com/wangcontrol/wangcontrol/internal/input"
@@ -60,6 +61,10 @@ func runDesktopWorker(addr, token string) error {
 		directMu     sync.Mutex
 		directCancel context.CancelFunc
 		directSeq    uint64
+
+		audioMu     sync.Mutex
+		audioCancel context.CancelFunc
+		audioSeq    uint64
 	)
 	closeWorkerH264 := func() {
 		h264Mu.Lock()
@@ -230,6 +235,71 @@ func runDesktopWorker(addr, token string) error {
 		if err != nil && !headersSent {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		}
+	}))
+	mux.HandleFunc("/audio/probe", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		caps := backend.ProbeAudio()
+		_ = json.NewEncoder(w).Encode(caps)
+	}))
+	mux.HandleFunc("/audio/stream", authCheck(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		sid := q.Get("sid")
+		preferAAC := q.Get("aac") != "0"
+		muteRemote := q.Get("mute") == "1"
+
+		if !backend.ProbeAudio().Available {
+			http.Error(w, "system audio unavailable", http.StatusServiceUnavailable)
+			return
+		}
+
+		streamCtx, cancel := context.WithCancel(r.Context())
+		audioMu.Lock()
+		if audioCancel != nil {
+			audioCancel()
+		}
+		audioSeq++
+		myAudioSeq := audioSeq
+		audioCancel = cancel
+		audioMu.Unlock()
+		defer func() {
+			cancel()
+			audioMu.Lock()
+			if audioSeq == myAudioSeq {
+				audioCancel = nil
+			}
+			audioMu.Unlock()
+		}()
+
+		// Flush HTTP 200 headers immediately so the client does not block while remote desktop is silent!
+		flusher, _ := w.(http.Flusher)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		if flusher != nil {
+			flusher.Flush()
+		}
+
+		hdrBuf := make([]byte, 8) // [4B payloadLen][1B codec][1B channels][2B sampleRate/100]
+		_ = backend.StreamAudio(streamCtx, sid, preferAAC, muteRemote, func(pkt *protocol.AudioPacket) error {
+			payloadLen := 4 + len(pkt.Data)
+			binary.BigEndian.PutUint32(hdrBuf[0:4], uint32(payloadLen))
+			hdrBuf[4] = pkt.Codec
+			hdrBuf[5] = pkt.Channels
+			srDiv := uint16(pkt.SampleRate / 100)
+			if srDiv == 0 {
+				srDiv = 480
+			}
+			binary.BigEndian.PutUint16(hdrBuf[6:8], srDiv)
+			if _, werr := w.Write(hdrBuf); werr != nil {
+				return werr
+			}
+			if _, werr := w.Write(pkt.Data); werr != nil {
+				return werr
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return nil
+		})
 	}))
 	mux.HandleFunc("/h264/stop", authCheck(func(w http.ResponseWriter, r *http.Request) {
 		sid := r.URL.Query().Get("sid")
@@ -436,6 +506,9 @@ type SessionWorkerBackend struct {
 	videoCaps        session.VideoCapabilities
 	videoCapsReady   bool
 	videoProbeMissAt time.Time
+	audioCaps        audio.Capabilities
+	audioCapsReady   bool
+	audioProbeMissAt time.Time
 	cancel           context.CancelFunc
 }
 
@@ -974,8 +1047,113 @@ func (b *SessionWorkerBackend) StreamVideo(
 	}
 }
 
+func (b *SessionWorkerBackend) ProbeAudio() audio.Capabilities {
+	b.mu.Lock()
+	if b.audioCapsReady {
+		caps := b.audioCaps
+		b.mu.Unlock()
+		return caps
+	}
+	if !b.audioProbeMissAt.IsZero() && time.Since(b.audioProbeMissAt) < 15*time.Second {
+		b.mu.Unlock()
+		return audio.Capabilities{}
+	}
+	b.mu.Unlock()
+
+	req, err := http.NewRequest(http.MethodGet, "http://"+b.addr+"/audio/probe", nil)
+	if err != nil {
+		return audio.Capabilities{}
+	}
+	req.Header.Set("X-Worker-Token", b.token)
+	resp, err := b.probeClient.Do(req)
+	if err != nil {
+		b.mu.Lock()
+		b.audioProbeMissAt = time.Now()
+		b.mu.Unlock()
+		return audio.Capabilities{}
+	}
+	defer resp.Body.Close()
+
+	var caps audio.Capabilities
+	if err := json.NewDecoder(resp.Body).Decode(&caps); err != nil {
+		b.mu.Lock()
+		b.audioProbeMissAt = time.Now()
+		b.mu.Unlock()
+		return audio.Capabilities{}
+	}
+
+	b.mu.Lock()
+	b.audioCaps = caps
+	b.audioCapsReady = caps.Available
+	if caps.Available {
+		b.audioProbeMissAt = time.Time{}
+	} else {
+		b.audioProbeMissAt = time.Now()
+	}
+	b.mu.Unlock()
+	return caps
+}
+
+func (b *SessionWorkerBackend) StreamAudio(
+	ctx context.Context,
+	sessionID string,
+	preferAAC bool,
+	muteRemoteSpeaker bool,
+	onPacket func(*protocol.AudioPacket) error,
+) error {
+	aacFlag := "0"
+	if preferAAC {
+		aacFlag = "1"
+	}
+	muteFlag := "0"
+	if muteRemoteSpeaker {
+		muteFlag = "1"
+	}
+	reqURL := fmt.Sprintf("http://%s/audio/stream?sid=%s&aac=%s&mute=%s",
+		b.addr, sessionID, aacFlag, muteFlag)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Worker-Token", b.token)
+	resp, err := b.streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		return fmt.Errorf("worker audio stream status %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+	}
+
+	lenBuf := make([]byte, 4)
+	for {
+		if _, err := io.ReadFull(resp.Body, lenBuf); err != nil {
+			return err
+		}
+		frameLen := int(binary.BigEndian.Uint32(lenBuf))
+		if frameLen < 4 || frameLen > 1024*1024 {
+			return fmt.Errorf("invalid audio frame length: %d", frameLen)
+		}
+		buf := make([]byte, frameLen)
+		if _, err := io.ReadFull(resp.Body, buf); err != nil {
+			return err
+		}
+		pkt := &protocol.AudioPacket{
+			Codec:      buf[0],
+			Channels:   buf[1],
+			SampleRate: uint32(binary.BigEndian.Uint16(buf[2:4])) * 100,
+			Data:       buf[4:],
+		}
+		if err := onPacket(pkt); err != nil {
+			return err
+		}
+	}
+}
+
 var _ session.H264EncoderBackend = (*SessionWorkerBackend)(nil)
 var _ session.VideoStreamBackend = (*SessionWorkerBackend)(nil)
+var _ session.AudioStreamBackend = (*SessionWorkerBackend)(nil)
 
 func (b *SessionWorkerBackend) Close() error {
 	b.cancel()

@@ -14,6 +14,7 @@ const (
 	MsgHostInfo      byte = 0x05 // Agent -> Client: JSON host metadata & monitor list
 	MsgClipboard     byte = 0x06 // Bidirectional: JSON clipboard text sync
 	MsgH264Frame     byte = 0x07 // Agent -> Client: binary H.264 Annex-B video frame (WebCodecs GPU decode!)
+	MsgAudioFrame    byte = 0x08 // Agent -> Client: binary low-latency system audio frame (AAC-LC / ADPCM / PCM16)
 
 	MsgTermOpen   byte = 0x10 // Client -> Agent: open admin PTY terminal
 	MsgTermData   byte = 0x11 // Bidirectional: base64 terminal I/O
@@ -45,6 +46,12 @@ const (
 const (
 	FrameFlagKeyframe uint8 = 1 << 0
 	FrameFlagHEVC     uint8 = 1 << 1
+)
+
+const (
+	AudioCodecPCM16 uint8 = 0 // 48kHz stereo signed 16-bit little-endian PCM
+	AudioCodecAAC   uint8 = 1 // 48kHz stereo raw AAC-LC frame (1024 samples/frame, AudioSpecificConfig 0x11 0x90)
+	AudioCodecADPCM uint8 = 2 // 48kHz stereo IMA-ADPCM 4:1 block (zero-dependency fallback)
 )
 
 // DisplayInfo describes a single monitor on the remote host.
@@ -197,6 +204,10 @@ type HostInfo struct {
 	DisplayScale     int           `json:"display_scale,omitempty"`     // Live OS DPI scale % (e.g. 200)
 	RecommendedScale int           `json:"recommended_scale,omitempty"` // OS recommended DPI scale % (e.g. 150)
 	AvailableScales  []int         `json:"available_scales,omitempty"`  // Supported OS DPI scale list
+	AudioAvailable   bool          `json:"audio_available,omitempty"`   // Remote system audio loopback capture available
+	AudioBackend     string        `json:"audio_backend,omitempty"`     // e.g. "wasapi-aac", "screencapturekit-aac", "pulse-aac"
+	AudioAAC         bool          `json:"audio_aac,omitempty"`         // Native AAC-LC encoder available
+	AudioMuteRemote  bool          `json:"audio_mute_remote,omitempty"` // Remote speaker mute without muting loopback supported
 }
 
 // SessionConfig lets the client adjust streaming parameters dynamically.
@@ -210,6 +221,9 @@ type SessionConfig struct {
 	PreferH264      bool    `json:"prefer_h264"`
 	PreferHEVC      bool    `json:"prefer_hevc,omitempty"`
 	BitrateKbps     int     `json:"bitrate_kbps,omitempty"`
+	AudioEnabled    bool    `json:"audio_enabled,omitempty"`
+	PreferAudioAAC  bool    `json:"prefer_audio_aac,omitempty"`
+	MuteRemoteAudio bool    `json:"mute_remote_audio,omitempty"`
 }
 
 // InputEvent represents mouse, keyboard, local IME text commit, or privileged OS action.
@@ -718,6 +732,51 @@ func EncodeVideoFrame(seq uint32, width, height uint16, displayIdx uint8, keyfra
 	binary.BigEndian.PutUint32(buf[11:15], uint32(len(nalData)))
 	copy(buf[15:], nalData)
 	return buf
+}
+
+// AudioPacket carries one encoded system audio frame (AAC-LC / IMA-ADPCM / PCM16).
+type AudioPacket struct {
+	Codec       uint8
+	Channels    uint8
+	SampleRate  uint32 // e.g. 48000
+	Seq         uint32
+	TimestampMs uint32
+	Data        []byte
+}
+
+// EncodeAudioFrame builds a binary MsgAudioFrame packet:
+// [1B MsgAudioFrame][1B codec][1B channels][2B sampleRate/100 BE][4B seq BE][4B timestampMs BE][payload...]
+func EncodeAudioFrame(pkt *AudioPacket) []byte {
+	buf := make([]byte, 1+12+len(pkt.Data))
+	buf[0] = MsgAudioFrame
+	buf[1] = pkt.Codec
+	buf[2] = pkt.Channels
+	srDiv := uint16(pkt.SampleRate / 100)
+	if srDiv == 0 {
+		srDiv = 480
+	}
+	binary.BigEndian.PutUint16(buf[3:5], srDiv)
+	binary.BigEndian.PutUint32(buf[5:9], pkt.Seq)
+	binary.BigEndian.PutUint32(buf[9:13], pkt.TimestampMs)
+	copy(buf[13:], pkt.Data)
+	return buf
+}
+
+// DecodeAudioFrame parses a MsgAudioFrame payload (excluding the leading MsgAudioFrame byte).
+func DecodeAudioFrame(payload []byte) (*AudioPacket, error) {
+	if len(payload) < 12 {
+		return nil, errors.New("audio packet too short")
+	}
+	data := make([]byte, len(payload)-12)
+	copy(data, payload[12:])
+	return &AudioPacket{
+		Codec:       payload[0],
+		Channels:    payload[1],
+		SampleRate:  uint32(binary.BigEndian.Uint16(payload[2:4])) * 100,
+		Seq:         binary.BigEndian.Uint32(payload[4:8]),
+		TimestampMs: binary.BigEndian.Uint32(payload[8:12]),
+		Data:        data,
+	}, nil
 }
 
 // EncodeTunnelData builds a full binary MsgTunnelData packet: [1B 0x52][4B id BE][raw bytes...].
