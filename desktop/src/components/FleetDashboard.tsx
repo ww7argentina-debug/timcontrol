@@ -1247,7 +1247,9 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
               {visibleNodes.map((n) => {
                 const { dev, tel, region, expDays, meta } = n;
                 const displayName = maskName(dev.name, n.index);
-                const osLabel = tel?.os_pretty || (dev.os === 'windows' ? 'Windows' : dev.os === 'linux' ? 'Linux' : dev.os);
+                const osLabel =
+                  tel?.os_pretty ||
+                  (dev.os === 'windows' ? 'Windows' : dev.os === 'darwin' ? 'macOS' : dev.os === 'linux' ? 'Linux' : dev.os);
                 const hasTelemetry = Boolean(tel);
                 const isLan = n.grp === 'lan' || n.grp === 'unraid';
                 const memTotal = tel?.mem_total || 0;

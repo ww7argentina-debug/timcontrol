@@ -15,6 +15,8 @@ import (
 	"github.com/wangcontrol/wangcontrol/pkg/updater"
 )
 
+var flagNoTray bool
+
 func main() {
 	cfgPath := flag.String("config", config.DefaultAgentConfigPath(), "path to agent config JSON")
 	relayURL := flag.String("relay", "", "primary VPS relay URL (e.g. wss://vps.example.com:17880; supports comma-separated URLs)")
@@ -26,6 +28,8 @@ func main() {
 	lanPort := flag.Int("lan-port", 0, "local LAN/direct TCP port (default 17890)")
 	noLan := flag.Bool("no-lan", false, "disable direct TCP listener & UDP beacon (relay-only mode)")
 	noBeacon := flag.Bool("no-beacon", false, "disable LAN UDP beacon while keeping direct TCP port active (recommended for public VPS)")
+	virtualDisplay := flag.String("virtual-display", "", "macOS headless virtual display preset: auto, off, 1920x1080, 2560x1440, 3840x2160")
+	noTray := flag.Bool("no-tray", false, "disable macOS menu bar status icon (headless CLI mode)")
 	githubRepo := flag.String("github-repo", "", "GitHub repository owner/name for one-click upgrades")
 	githubToken := flag.String("github-token", "", "GitHub token for private repo release upgrades")
 	forceUpgrade := flag.Bool("force", false, "force reinstall even if already on latest version")
@@ -124,6 +128,10 @@ func main() {
 		cfg.EnableBeacon = false
 		cfg.DirectPolicy = "disabled"
 	}
+	if *virtualDisplay != "" {
+		cfg.VirtualDisplay = *virtualDisplay
+	}
+	flagNoTray = *noTray
 	if *githubRepo != "" {
 		cfg.GitHubRepo = *githubRepo
 	}

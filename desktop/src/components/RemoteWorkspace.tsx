@@ -231,8 +231,18 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [preset, setPreset] = useState<QualityPreset>('lan-4k');
   const [videoCodec, setVideoCodec] = useState<VideoCodecMode>('h264');
   const [clientHEVCSupported, setClientHEVCSupported] = useState(false);
-  const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(settings.macKeymapMode);
   const initialIsWinHost = (tab.device.os || '').toLowerCase() === 'windows';
+  const initialIsMacHost = (tab.device.os || '').toLowerCase() === 'darwin';
+  const isWindowsHost = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'windows';
+  const isMacHost = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'darwin';
+  const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(() => {
+    if (initialIsMacHost) {
+      // Mac -> Mac defaults to native Command passthrough; Win -> Mac defaults to Ctrl -> Command!
+      return isMac ? 'raw' : 'cmd-to-ctrl';
+    }
+    return settings.macKeymapMode;
+  });
+  const userToggledKeymapRef = useRef(false);
   const [imeMode, setImeMode] = useState<ImeBridgeMode>(() => loadSavedImeMode(initialIsWinHost));
   const imeModeRef = useRef<ImeBridgeMode>(imeMode);
   imeModeRef.current = imeMode;
@@ -1661,7 +1671,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (e.repeat && isPureModifierCode(e.code)) {
       return;
     }
-    const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
+    const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode, isMacHost);
     const mods = {
       ctrl: e.ctrlKey,
       alt: e.altKey,
@@ -1708,7 +1718,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       e.preventDefault();
     }
     e.stopPropagation();
-    const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode);
+    const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode, isMacHost);
     const mods = {
       ctrl: e.ctrlKey,
       alt: e.altKey,
@@ -2254,7 +2264,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const agentUpToDate = Boolean(currentAgentVer && effectiveLatest && !isVersionOlder(currentAgentVer, effectiveLatest));
   const clientNeedsUpgrade = Boolean(currentClientVer && effectiveLatest && isVersionOlder(currentClientVer, effectiveLatest));
 
-  const isWindowsHost = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'windows';
+  useEffect(() => {
+    if (isMacHost && !userToggledKeymapRef.current) {
+      setKeymapMode(isMac ? 'raw' : 'cmd-to-ctrl');
+    }
+  }, [isMacHost, isMac]);
   const scaleLabel = winScalePct > 0 ? `${winScalePct}%` : '缩放';
 
   const toggleScaleMenu = () => {
@@ -2584,7 +2598,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                   : '';
                 const zeroCopyHint =
                   activeMode !== 'jpeg' && hostInfo.zero_copy_capture
-                    ? encInfo === 'libx264'
+                    ? isMacHost
+                      ? ' · ScreenCaptureKit 零拷贝'
+                      : encInfo === 'libx264'
                       ? ' · X11 共享内存直采'
                       : ' · GPU 零拷贝'
                     : '';
@@ -2604,22 +2620,56 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               })()}
 
               <button
-                className={`btn btn-sm toolbar-btn-keymap ${keymapMode === 'cmd-to-ctrl' ? 'btn-primary' : ''}`}
-                title="切换 Mac Command 键映射到 Ctrl（复制粘贴更顺手）还是 Win/Super"
+                className={`btn btn-sm toolbar-btn-keymap ${
+                  isMacHost
+                    ? isMac
+                      ? keymapMode === 'raw'
+                        ? 'btn-primary'
+                        : ''
+                      : keymapMode === 'cmd-to-ctrl'
+                      ? 'btn-primary'
+                      : ''
+                    : keymapMode === 'cmd-to-ctrl'
+                    ? 'btn-primary'
+                    : ''
+                }`}
+                title={
+                  isMacHost
+                    ? isMac
+                      ? '当前目标为 macOS：推荐原样映射 ⌘→⌘（Command 快捷键直通远程 Mac）'
+                      : '当前目标为 macOS：切换本机 Ctrl 映射为远程 Command（Ctrl+C/V 当作 ⌘C/V）或原样传递'
+                    : '切换 Mac Command 键映射到 Ctrl（复制粘贴更顺手）还是 Win/Super'
+                }
                 onClick={() => {
+                  userToggledKeymapRef.current = true;
                   const next = keymapMode === 'cmd-to-ctrl' ? 'raw' : 'cmd-to-ctrl';
                   setKeymapMode(next);
                   refocusDesktop();
-                  showTimedDropToast(
-                    {
-                      kind: 'done',
-                      title: next === 'cmd-to-ctrl' ? '键位模式：⌘ → Ctrl' : '键位模式：⌘ → Win（原样映射）',
-                    },
-                    1800
-                  );
+                  const toastTitle = isMacHost
+                    ? isMac
+                      ? next === 'raw'
+                        ? '键位模式：⌘ → ⌘（macOS 原生直通）'
+                        : '键位模式：⌘ → Ctrl'
+                      : next === 'cmd-to-ctrl'
+                      ? '键位模式：Ctrl → ⌘（适配远程 Mac）'
+                      : '键位模式：原样键位传递'
+                    : next === 'cmd-to-ctrl'
+                    ? '键位模式：⌘ → Ctrl'
+                    : '键位模式：⌘ → Win（原样映射）';
+                  showTimedDropToast({ kind: 'done', title: toastTitle }, 1800);
                 }}
               >
-                {keymapMode === 'cmd-to-ctrl' ? '⌘→Ctrl' : '⌘→Win'}
+                {isMacHost
+                  ? isMac
+                    ? keymapMode === 'raw'
+                      ? '⌘→⌘'
+                      : '⌘→Ctrl'
+                    : keymapMode === 'cmd-to-ctrl'
+                    ? 'Ctrl→⌘'
+                    : '原样键位'
+                  : keymapMode === 'cmd-to-ctrl'
+                  ? '⌘→Ctrl'
+                  : '⌘→Win'}
               </button>
 
               <button
@@ -2657,18 +2707,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
               <span className="toolbar-sep" />
 
-              <button
-                className="btn btn-sm"
-                title="发送系统级 Ctrl+Alt+Del（由 Windows LocalSystem 服务直接下发 SAS）"
-                disabled={status !== 'connected'}
-                onClick={() => {
-                  sessionRef.current?.sendInput({ kind: 'action', action: 'ctrl_alt_del' });
-                  refocusDesktop();
-                  showTimedDropToast({ kind: 'done', title: '已发送系统级 Ctrl+Alt+Del' }, 2000);
-                }}
-              >
-                Ctrl+Alt+Del
-              </button>
+              {!isMacHost && (
+                <button
+                  className="btn btn-sm"
+                  title="发送系统级 Ctrl+Alt+Del（由 Windows LocalSystem 服务直接下发 SAS）"
+                  disabled={status !== 'connected'}
+                  onClick={() => {
+                    sessionRef.current?.sendInput({ kind: 'action', action: 'ctrl_alt_del' });
+                    refocusDesktop();
+                    showTimedDropToast({ kind: 'done', title: '已发送系统级 Ctrl+Alt+Del' }, 2000);
+                  }}
+                >
+                  Ctrl+Alt+Del
+                </button>
+              )}
 
               <button
                 className="btn btn-sm btn-toolbar-icon"

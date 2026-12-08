@@ -174,6 +174,39 @@ function buildUnraidDeployCommand(
   return `(curl -fsSL --max-time 20 ${rawUrl} -o /tmp/wc-unraid.sh || curl -fsSL --max-time 60 https://gh-proxy.com/${rawUrl} -o /tmp/wc-unraid.sh) && bash /tmp/wc-unraid.sh ${args.join(' ')}`;
 }
 
+function buildMacAgentDeployCommand(
+  relays: RelayEntry[],
+  repo: string,
+  opts?: { name?: string; accessSecret?: string; group?: string; virtualDisplay?: string }
+): string {
+  const cleanRepo = (repo || 'wwintj/wangcontrol').trim();
+  const active = relays.filter((r) => r.enabled && r.url.trim());
+  const groupName = (opts?.group || 'Home LAN').trim() || 'Home LAN';
+  const args: string[] = ['install', '--group', shellSafeArg(groupName)];
+  if (opts?.name && opts.name.trim()) {
+    args.push('--name', shellSafeArg(opts.name.trim()));
+  }
+  if (opts?.accessSecret && opts.accessSecret.trim()) {
+    args.push('--access-secret', shellSafeArg(opts.accessSecret.trim()));
+  }
+  if (opts?.virtualDisplay && opts.virtualDisplay.trim()) {
+    args.push('--virtual-display', shellSafeArg(opts.virtualDisplay.trim()));
+  }
+  if (active.length > 0) {
+    args.push('--relay', shellSafeArg(active[0].url.trim()));
+    const firstSec = active[0].secret.trim();
+    if (firstSec) {
+      args.push('--relay-secret', shellSafeArg(firstSec));
+    }
+    for (let i = 1; i < active.length; i++) {
+      const pair = `${active[i].url.trim()}|${active[i].secret.trim()}`;
+      args.push('--extra-relay', shellSafeArg(pair));
+    }
+  }
+  const rawUrl = `https://github.com/${cleanRepo}/releases/latest/download/wangcontrol-mac-agent.sh`;
+  return `(curl -fsSL --max-time 20 ${rawUrl} -o /tmp/wc-mac-agent.sh || curl -fsSL --max-time 60 https://gh-proxy.com/${rawUrl} -o /tmp/wc-mac-agent.sh) && bash /tmp/wc-mac-agent.sh ${args.join(' ')}`;
+}
+
 export interface HostRelayStatusSummary {
   id: string;
   name: string;
@@ -1486,7 +1519,7 @@ interface AddManualModalProps {
   enabledRelays?: RelayEntry[];
   defaultAccessSecret?: string;
   githubRepo?: string;
-  initialMode?: 'vps' | 'unraid' | 'lan';
+  initialMode?: 'vps' | 'unraid' | 'macos' | 'lan';
   onOpenRelaySettings?: () => void;
   onAdd: (dev: ManualDevice) => void;
   onClose: () => void;
@@ -1520,7 +1553,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
     [enabledRelays]
   );
 
-  const [mode, setMode] = useState<'vps' | 'unraid' | 'lan'>(
+  const [mode, setMode] = useState<'vps' | 'unraid' | 'macos' | 'lan'>(
     initialMode || (activeRelays.length > 0 ? 'vps' : 'lan')
   );
   const [vpsName, setVpsName] = useState('');
@@ -1532,6 +1565,12 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
   const [unraidSecret, setUnraidSecret] = useState(defaultAccessSecret.trim());
   const [showUnraidSec, setShowUnraidSec] = useState(false);
   const [copiedUnraidCmd, setCopiedUnraidCmd] = useState(false);
+
+  const [macName, setMacName] = useState('');
+  const [macSecret, setMacSecret] = useState(defaultAccessSecret.trim());
+  const [macVirtualDisplay, setMacVirtualDisplay] = useState('auto');
+  const [showMacSec, setShowMacSec] = useState(false);
+  const [copiedMacCmd, setCopiedMacCmd] = useState(false);
 
   const [name, setName] = useState('家庭主机');
   const [group, setGroup] = useState(normalizedGroups[0] || 'Home LAN');
@@ -1563,6 +1602,31 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
       }),
     [activeRelays, githubRepo, unraidName, unraidSecret]
   );
+
+  const macJoinCommand = React.useMemo(
+    () =>
+      buildMacAgentDeployCommand(activeRelays, githubRepo, {
+        name: macName,
+        accessSecret: macSecret,
+        group: 'Home LAN',
+        virtualDisplay: macVirtualDisplay,
+      }),
+    [activeRelays, githubRepo, macName, macSecret, macVirtualDisplay]
+  );
+
+  const handleCopyMacCmd = async () => {
+    try {
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(macJoinCommand);
+      } else {
+        await navigator.clipboard.writeText(macJoinCommand);
+      }
+      setCopiedMacCmd(true);
+      window.setTimeout(() => setCopiedMacCmd(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const handleCopyUnraidCmd = async () => {
     try {
@@ -1631,7 +1695,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card" style={{ width: 516 }}>
+      <div className="modal-card" style={{ width: 560 }}>
         <div className="modal-title" style={{ marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <span className="settings-nav-icon blue">
@@ -1664,6 +1728,16 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
           >
             <HardDrive size={13} />
             <span>UNRAID 主机</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'macos'}
+            className={`add-host-tab ${mode === 'macos' ? 'active' : ''}`}
+            onClick={() => setMode('macos')}
+          >
+            <Laptop size={13} />
+            <span>macOS 主机</span>
           </button>
           <button
             type="button"
@@ -1894,6 +1968,119 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
               </button>
             </div>
           </>
+        ) : mode === 'macos' ? (
+          <>
+            <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+              专为 <b>Apple Silicon M 芯片 Mac / 无显示器 Mac mini</b> 与 Intel Mac 打造：内置原生 <b>ScreenCaptureKit + VideoToolbox</b> 硬件零拷贝（H.264/H.265，免装 FFmpeg），支持<b>动态虚拟显示器</b>与顶部菜单栏状态图标，可与主控端同机共存。
+            </div>
+
+            <div className="settings-group-card" style={{ marginBottom: 12 }}>
+              {activeRelays.length > 0 ? (
+                <div className="vps-relay-pill-list">
+                  <span className="vps-relay-pill-label">自动挂载中转（{activeRelays.length} 台穿透，局域网仍优先直连）：</span>
+                  {activeRelays.map((r, i) => (
+                    <span key={r.id} className="badge badge-blue">
+                      {r.name.trim() || `中转 #${i + 1}`}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="field-hint" style={{ marginTop: 0, marginBottom: 8 }}>
+                  当前未配置中转 VPS，将自动启用局域网直连发现；如需外网远程连回这台 Mac，建议先配置至少 1 台中转节点。
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
+                <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                  <label>Mac 备注名（可选）</label>
+                  <input
+                    value={macName}
+                    onChange={(e) => setMacName(e.target.value)}
+                    placeholder="如 M4-Mac-mini / 办公室Mac"
+                  />
+                </div>
+                <div className="field" style={{ flex: 1.25, marginBottom: 0 }}>
+                  <label>访问密钥（可选，留空随机生成）</label>
+                  <div className="secret-input-row">
+                    <input
+                      style={{
+                        flex: 1,
+                        fontFamily: showMacSec ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined,
+                      }}
+                      type={showMacSec ? 'text' : 'password'}
+                      value={macSecret}
+                      onChange={(e) => setMacSecret(e.target.value)}
+                      placeholder="留空由脚本随机生成"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title={showMacSec ? '隐藏' : '显示'}
+                      onClick={() => setShowMacSec((v) => !v)}
+                    >
+                      {showMacSec ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="随机生成 16 位密钥"
+                      onClick={() => {
+                        setMacSecret(generateRandomSecret(8));
+                        setShowMacSec(true);
+                      }}
+                    >
+                      <Sparkles size={12} color="#a78bfa" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="field" style={{ marginTop: 10, marginBottom: 0 }}>
+                <label>无显示器 Mac mini 虚拟显示器模式（安装后随时可在顶部菜单栏切换）</label>
+                <select value={macVirtualDisplay} onChange={(e) => setMacVirtualDisplay(e.target.value)}>
+                  <option value="auto">自动（无物理显示器时自动创建 1080p HiDPI 虚拟屏）</option>
+                  <option value="1920x1080">强制开启 1920×1080 (HiDPI 1080p)</option>
+                  <option value="2560x1440">强制开启 2560×1440 (HiDPI 2K)</option>
+                  <option value="3840x2160">强制开启 3840×2160 (4K)</option>
+                  <option value="off">关闭（仅使用物理显示器 / 显卡欺骗器）</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="settings-group-card" style={{ marginBottom: 10 }}>
+              <div className="settings-card-header" style={{ marginBottom: 8 }}>
+                <div className="settings-card-title">macOS 被控端一键安装命令（自动识别 M 芯片 / Intel）</div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm vps-copy-cmd-btn"
+                  onClick={() => void handleCopyMacCmd()}
+                >
+                  {copiedMacCmd ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{copiedMacCmd ? '已复制命令' : '一键复制安装命令'}</span>
+                </button>
+              </div>
+              <pre className="vps-cmd-preview">{macJoinCommand}</pre>
+              <div className="field-hint" style={{ marginTop: 6, marginBottom: 0 }}>
+                在目标 Mac 的终端粘贴回车即可（免 <code>sudo</code>、零依赖）；首次安装后请在系统设置中勾选「<b>屏幕录制</b>」与「<b>辅助功能</b>」权限，顶部菜单栏变绿灯后即自动上线。
+              </div>
+            </div>
+
+            <div className="modal-footer" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              {activeRelays.length === 0 && onOpenRelaySettings ? (
+                <button type="button" className="btn btn-sm" onClick={onOpenRelaySettings}>
+                  <Globe size={12} />
+                  去配置中转 VPS（外网穿透）
+                </button>
+              ) : (
+                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  支持 macOS 12.3+（M 芯片 / Intel）· 随时可用 <code>wangcontrol-agent-ctl</code> 或菜单栏管理
+                </span>
+              )}
+              <button type="button" className="btn" onClick={onClose}>
+                关闭
+              </button>
+            </div>
+          </>
         ) : (
           <>
             <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
@@ -2008,7 +2195,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
             <div className="field">
               <label>目标系统</label>
-              <div className="option-card-grid compact">
+              <div className="option-card-grid compact" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
                 <button
                   type="button"
                   className={`option-card compact ${os === 'windows' ? 'selected' : ''}`}
@@ -2024,6 +2211,14 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
                 >
                   <Server size={15} color="#fb923c" />
                   <span>Ubuntu / Linux</span>
+                </button>
+                <button
+                  type="button"
+                  className={`option-card compact ${os === 'darwin' ? 'selected' : ''}`}
+                  onClick={() => setOs('darwin')}
+                >
+                  <Laptop size={15} color="#a78bfa" />
+                  <span>macOS</span>
                 </button>
               </div>
             </div>

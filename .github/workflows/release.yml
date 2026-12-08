@@ -71,6 +71,37 @@ jobs:
           name: mac-client
           path: desktop/release/*.dmg
 
+  build-mac-agent:
+    name: Build macOS Agent (arm64 & x64 CGO)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run Go tests on macOS
+        run: go test -v ./...
+      - name: Build native macOS Agents (Apple Silicon & Intel)
+        run: |
+          mkdir -p release-assets
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+            CC="clang -arch arm64" \
+            CGO_CFLAGS="-arch arm64 -mmacosx-version-min=12.3" \
+            CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=12.3" \
+            go build -ldflags="-s -w" -o release-assets/wangcontrol-agent-darwin-arm64 ./cmd/agent
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
+            CC="clang -arch x86_64" \
+            CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=12.3" \
+            CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=12.3" \
+            go build -ldflags="-s -w" -o release-assets/wangcontrol-agent-darwin-amd64 ./cmd/agent
+          cp deploy/mac/wangcontrol-mac-agent.sh release-assets/
+          chmod +x release-assets/wangcontrol-mac-agent.sh
+          file release-assets/wangcontrol-agent-darwin-arm64 release-assets/wangcontrol-agent-darwin-amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-agent
+          path: release-assets/*
+
   build-win-client:
     name: Build Windows Controller (.exe)
     runs-on: windows-latest
@@ -93,7 +124,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-go, build-mac, build-win-client]
+    needs: [build-go, build-mac, build-mac-agent, build-win-client]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -157,6 +188,13 @@ jobs:
               # 以后随时：wangcontrol-ctl status / upgrade / logs / uninstall [--purge]
               ```
               > 推荐直接在客户端点击 **「+ 添加主机 → Unraid 主机」**，自动带入你现有的全部中转节点并一键复制安装命令！
+
+            - **macOS 被控端（M 芯片 / Intel / 无显示器 Mac mini，原生 ScreenCaptureKit + VideoToolbox 零拷贝、动态虚拟显示器、菜单栏图标，免装 FFmpeg & 免 sudo）**：
+              ```bash
+              curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-mac-agent.sh -o /tmp/wc-mac-agent.sh && bash /tmp/wc-mac-agent.sh install
+              # 以后随时：wangcontrol-agent-ctl status / upgrade / permissions / uninstall [--purge]
+              ```
+              > 推荐直接在客户端点击 **「+ 添加主机 → macOS 主机」**，自动带入现有中转节点与无屏 Mac mini 虚拟显示器预设！
 
             - **家庭局域网 Ubuntu / Debian 桌面 / Unraid Ubuntu VM**（免手动 `sudo`，一行零参数自动配 X11 + 防火墙 + 随机密钥）：
               ```bash

@@ -200,7 +200,7 @@ export const App: React.FC = () => {
   const [lanTelemetryById, setLanTelemetryById] = useState<Record<string, DeviceTelemetry>>({});
   const [lanProbesById, setLanProbesById] = useState<Record<string, LanProbeStatus>>({});
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
-  const [addManualMode, setAddManualMode] = useState<'vps' | 'unraid' | 'lan' | null>(null);
+  const [addManualMode, setAddManualMode] = useState<'vps' | 'unraid' | 'macos' | 'lan' | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{
     device: DeviceInfo;
     routeMode: RouteMode;

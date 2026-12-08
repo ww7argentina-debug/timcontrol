@@ -66,7 +66,7 @@ func (a *Agent) acceptWebRTCOffer(offerSDP string) (string, error) {
 				}
 				log.Printf("[agent] WebRTC P2P DataChannel opened! Starting E2EE session directly peer-to-peer.")
 				h := session.NewHandler(transport, a.cfg, a.backend, "P2P")
-				go h.Run()
+				go a.runSessionHandler(h)
 			})
 		}
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {

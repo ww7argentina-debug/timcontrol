@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -45,9 +46,12 @@ type Agent struct {
 	cfg     *config.AgentConfig
 	backend session.DesktopBackend
 
-	relayMu      sync.Mutex
-	relayCtx     context.Context
-	activeRelays map[string]activeRelayLoop
+	relayMu         sync.Mutex
+	relayCtx        context.Context
+	activeRelays    map[string]activeRelayLoop
+	connectedRelays map[string]bool
+
+	activeSessions atomic.Int32
 
 	announceMu  sync.Mutex
 	announceChs map[chan struct{}]struct{}
@@ -55,11 +59,58 @@ type Agent struct {
 
 func NewAgent(cfg *config.AgentConfig, backend session.DesktopBackend) *Agent {
 	return &Agent{
-		cfg:          cfg,
-		backend:      backend,
-		activeRelays: make(map[string]activeRelayLoop),
-		announceChs:  make(map[chan struct{}]struct{}),
+		cfg:             cfg,
+		backend:         backend,
+		activeRelays:    make(map[string]activeRelayLoop),
+		connectedRelays: make(map[string]bool),
+		announceChs:     make(map[chan struct{}]struct{}),
 	}
+}
+
+func (a *Agent) runSessionHandler(h *session.Handler) {
+	a.activeSessions.Add(1)
+	defer a.activeSessions.Add(-1)
+	h.Run()
+}
+
+// ActiveSessionCount returns the number of currently active remote sessions (LAN, Direct, P2P, or Relay).
+func (a *Agent) ActiveSessionCount() int {
+	n := int(a.activeSessions.Load())
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// ConnectedRelaySummary returns (connectedRelays, configuredRelays) for status indicators.
+func (a *Agent) ConnectedRelaySummary() (int, int) {
+	a.relayMu.Lock()
+	defer a.relayMu.Unlock()
+	total := len(a.activeRelays)
+	connected := 0
+	for k := range a.activeRelays {
+		if a.connectedRelays[k] {
+			connected++
+		}
+	}
+	return connected, total
+}
+
+func (a *Agent) setRelayConnected(epURL string, ok bool) {
+	key := strings.ToLower(strings.TrimRight(strings.TrimSpace(epURL), "/"))
+	if key == "" {
+		return
+	}
+	a.relayMu.Lock()
+	if a.connectedRelays == nil {
+		a.connectedRelays = make(map[string]bool)
+	}
+	if ok {
+		a.connectedRelays[key] = true
+	} else {
+		delete(a.connectedRelays, key)
+	}
+	a.relayMu.Unlock()
 }
 
 func (a *Agent) registerAnnounceCh() chan struct{} {
@@ -313,7 +364,7 @@ func (a *Agent) serveDirectLAN(ctx context.Context) {
 		}
 		log.Printf("[agent] direct %s connection from %s", tag, r.RemoteAddr)
 		h := session.NewHandler(session.NewWSTransport(ws), a.cfg, a.backend, tag)
-		go h.Run()
+		go a.runSessionHandler(h)
 	})
 
 	addr := fmt.Sprintf(":%d", a.cfg.LANPort)
@@ -560,6 +611,8 @@ func (a *Agent) connectRelayOnce(ctx context.Context, ep config.RelayEndpoint) (
 		return ws.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(5*time.Second))
 	})
 	log.Printf("[agent] registered with VPS Relay (%s)", ep.URL)
+	a.setRelayConnected(ep.URL, true)
+	defer a.setRelayConnected(ep.URL, false)
 
 	var wsWriteMu sync.Mutex
 	writeRelayJSON := func(v any) error {
@@ -660,5 +713,5 @@ func (a *Agent) openRelayedTunnel(ctx context.Context, ep config.RelayEndpoint, 
 	}
 	log.Printf("[agent] joined VPS Relay tunnel sid=%s via %s", sid[:8], ep.URL)
 	h := session.NewHandler(session.NewWSTransport(ws), a.cfg, a.backend, "Relay")
-	h.Run()
+	a.runSessionHandler(h)
 }

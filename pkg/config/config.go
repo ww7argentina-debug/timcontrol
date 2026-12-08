@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Version           = "1.2.6"
+	Version           = "1.3.0"
 	DefaultGitHubRepo = "wwintj/wangcontrol"
 	DefaultRelayPort  = 17880
 	DefaultAgentPort  = 17890
@@ -63,10 +63,11 @@ type AgentConfig struct {
 	LANPort      int             `json:"lan_port"`                // direct-connect WebSocket port (default 17890)
 	EnableLAN    bool            `json:"enable_lan"`              // allow ultra-low-latency direct TCP connection
 	EnableBeacon bool            `json:"enable_beacon"`           // broadcast presence on local LAN UDP 17891
-	DirectPolicy string          `json:"direct_policy,omitempty"` // ""=auto, "enabled"=direct TCP on, "disabled"=relay-only (--no-lan)
-	GitHubRepo   string          `json:"github_repo,omitempty"`
-	GitHubToken  string          `json:"github_token,omitempty"`
-	ProbeTargets []ProbeTarget   `json:"probe_targets,omitempty"`
+	DirectPolicy   string          `json:"direct_policy,omitempty"`   // ""=auto, "enabled"=direct TCP on, "disabled"=relay-only (--no-lan)
+	VirtualDisplay string          `json:"virtual_display,omitempty"` // macOS headless Mac mini virtual display: ""/"auto", "off", "1920x1080", "2560x1440", "3840x2160"
+	GitHubRepo     string          `json:"github_repo,omitempty"`
+	GitHubToken    string          `json:"github_token,omitempty"`
+	ProbeTargets   []ProbeTarget   `json:"probe_targets,omitempty"`
 }
 
 // AllRelays returns the deduplicated ordered list of all configured relay endpoints.
@@ -337,6 +338,20 @@ func (c *AgentConfig) SetAccessSecret(secret string) {
 	c.AccessSecret = secret
 }
 
+// GetVirtualDisplay returns the configured macOS virtual display preset ("auto", "off", "1920x1080", etc.).
+func (c *AgentConfig) GetVirtualDisplay() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.VirtualDisplay)
+}
+
+// SetVirtualDisplay updates the macOS virtual display preset in memory.
+func (c *AgentConfig) SetVirtualDisplay(mode string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.VirtualDisplay = strings.TrimSpace(mode)
+}
+
 // Save persists the AgentConfig to its ConfigPath (or DefaultAgentConfigPath).
 func (c *AgentConfig) Save() error {
 	c.mu.RLock()
@@ -371,6 +386,12 @@ func DefaultAgentConfigPath() string {
 			return filepath.Join(pd, "WangControl", "agent.json")
 		}
 		return "wangcontrol-agent.json"
+	}
+	if runtime.GOOS == "darwin" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Library", "Application Support", "WangControl", "agent.json")
+		}
+		return "/etc/wangcontrol/agent.json"
 	}
 	return "/etc/wangcontrol/agent.json"
 }

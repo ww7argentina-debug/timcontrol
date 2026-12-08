@@ -1,6 +1,6 @@
 # WANG Control
 
-私有部署、全权限、端到端加密的跨平台远程控制与全球节点监控软件 —— 专为 **macOS & Windows 双平台主控端 + Windows 10/11（物理机 / UNRAID 虚拟机）+ UNRAID NAS + Ubuntu / Debian 桌面版与公网 VPS** 打造。
+私有部署、全权限、端到端加密的跨平台远程控制与全球节点监控软件 —— 专为 **macOS & Windows 双平台主控端 + macOS（M 芯片 / Intel / 无屏 Mac mini）+ Windows 10/11（物理机 / UNRAID 虚拟机）+ UNRAID NAS + Ubuntu / Debian 桌面版与公网 VPS** 打造。
 
 ---
 
@@ -14,6 +14,7 @@
   - Windows 被控端支持 DXGI `ddagrab` → D3D11 显存零拷贝直通 `NVENC / AMF / QSV` 硬件编码（~0% CPU 占用），自动匹配物理显示器刷新率并遵守 H.264 Level 5.2 规范；
   - 控制端支持 **H.264 / H.265 (HEVC) / 分块增量流** 一键切换，macOS 走 Apple VideoToolbox、Windows 走 DXVA/D3D11 WebCodecs 硬件解码 + VSync 合帧渲染。
 - **全权限系统级控制**：
+  - **macOS（M 芯片 / Intel / 无显示器 Mac mini）**：原生调用 `ScreenCaptureKit` + `VideoToolbox` GPU 零拷贝硬编（H.264 / H.265，免装 FFmpeg），内置 `CGVirtualDisplay` 动态虚拟显示器（无物理屏自动启用 1080p/2K/4K HiDPI）、顶部菜单栏状态图标（实时在线/中转状态、一键开权限、弹窗改密）、`CGEvent` 键鼠与中文输入、`NSPasteboard` 双向剪贴板与 `zsh` 终端。
   - **Windows**：以 `LocalSystem` 服务运行（Session 0 + Session 1 桌面工作进程），完整支持 UAC 管理员弹窗、锁屏登录界面、系统级 `Ctrl+Alt+Del`（`SendSAS`）、实时远程锁屏。
   - **Ubuntu / Debian**：以 `root` 权限 `systemd` 服务运行，支持 X11 桌面/登录界面采集、`/dev/uinput` + XTest 精准输入，以及无头虚拟桌面。
   - **UNRAID NAS 专版**：针对 U 盘启动零写入损耗优化，支持实时硬件监控、Root 终端、全盘文件管理，以及**内置网页（`<webview>` 隔离会话）+ 一键内网端口穿透**，直接打开 UNRAID 后台、爱快/OpenWrt 路由器与光猫页面。
@@ -117,7 +118,25 @@ wangcontrol-ctl uninstall   # 卸载服务与防火墙规则（加 -Purge 清理
 
 ---
 
-### 4. UNRAID NAS 被控端（一键接入 + 远程看内网路由器/光猫）
+### 4. macOS 被控端（M 芯片 Mac / Intel Mac / 无显示器 Mac mini）
+
+> 可与 macOS 主控端 `WangControl.app` 在同一台 Mac 上完美共存（应用与配置目录互相独立，免 `sudo`，零外部依赖）。
+
+1. **推荐方式**：在任意主控端点击左侧 **「+ 添加主机 → macOS 主机」**，可自定义备注名、密码和**无屏 Mac mini 虚拟显示器模式**，一键复制带全套中转节点的安装命令。
+2. 或直接在目标 Mac 终端运行：
+   ```bash
+   curl -fsSL https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-mac-agent.sh -o /tmp/wc-mac-agent.sh && bash /tmp/wc-mac-agent.sh install
+   ```
+3. 首次安装后，点击屏幕右上角 **WANG Control 菜单栏图标** 即可：
+   - 一眼查看在线/中转/连接状态（绿/蓝/橙灯）；
+   - 点击权限条目一键跳转系统设置勾选 **「屏幕录制」** 与 **「辅助功能」**；
+   - 随时切换 **无显示器 Mac mini 虚拟显示器**（自动 / 1080p HiDPI / 2K HiDPI / 4K / 关闭）；
+   - 一键复制密钥、弹窗实时改密、检查升级与查看日志；
+   - 命令行也可随时运行 `wangcontrol-agent-ctl status | upgrade | permissions | restart | uninstall`。
+
+---
+
+### 5. UNRAID NAS 被控端（一键接入 + 远程看内网路由器/光猫）
 
 1. 在主控端点击左侧边栏 **「UNRAID」** 分组旁的 **`+ 添加`**，一键复制安装命令；
 2. 打开 UNRAID 网页终端粘贴回车即可（自动持久化到 `/boot/config/plugins/wangcontrol/` 并随开机自启，运行时流量日志存放在内存盘 `/var/run/wangcontrol/`，**零 U 盘写入损耗**）；
