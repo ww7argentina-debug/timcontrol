@@ -17,8 +17,10 @@ func collectLanNetworkInfo() *protocol.LanNetworkInfo {
 			gw = net.IPv4(parsed[0], parsed[1], parsed[2], 1).String()
 		}
 	}
-	return &protocol.LanNetworkInfo{
+	info := &protocol.LanNetworkInfo{
 		LANIPs:    ips,
 		GatewayIP: gw,
 	}
+	info.DiscoveredServices = discoverLanWebServices(info.LANIPs, info.GatewayIP)
+	return info
 }

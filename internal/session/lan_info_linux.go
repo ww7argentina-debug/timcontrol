@@ -48,6 +48,7 @@ func collectLanNetworkInfo() *protocol.LanNetworkInfo {
 			}
 		}
 	}
+	info.DiscoveredServices = discoverLanWebServices(info.LANIPs, info.GatewayIP)
 	return info
 }
 

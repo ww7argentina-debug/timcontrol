@@ -506,15 +506,29 @@ type ControlResp struct {
 	LanNetwork       *LanNetworkInfo   `json:"lan_network,omitempty"`
 }
 
+// LanDiscoveredService represents a real reachable router, modem, NAS, or hypervisor WebUI
+// discovered on the remote host's local LAN subnet (deduplicated 1 primary entry per host).
+type LanDiscoveredService struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"` // "router" | "modem" | "hypervisor" | "nas"
+	Vendor    string `json:"vendor,omitempty"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Proto     string `json:"proto"` // "http" | "https"
+	IsGateway bool   `json:"is_gateway,omitempty"`
+}
+
 // LanNetworkInfo describes the remote host's local LAN environment (default router gateway,
-// LAN IPs, and Unraid WebUI ports) to power one-click LAN web UI tunneling.
+// LAN IPs, discovered routers/WebUIs, and Unraid WebUI ports) to power one-click LAN web UI tunneling.
 type LanNetworkInfo struct {
-	LANIPs          []string `json:"lan_ips,omitempty"`
-	GatewayIP       string   `json:"gateway_ip,omitempty"`
-	UnraidVersion   string   `json:"unraid_version,omitempty"`
-	UnraidHTTPPort  int      `json:"unraid_http_port,omitempty"`
-	UnraidHTTPSPort int      `json:"unraid_https_port,omitempty"`
-	UnraidUseSSL    string   `json:"unraid_use_ssl,omitempty"`
+	LANIPs             []string               `json:"lan_ips,omitempty"`
+	GatewayIP          string                 `json:"gateway_ip,omitempty"`
+	UnraidVersion      string                 `json:"unraid_version,omitempty"`
+	UnraidHTTPPort     int                    `json:"unraid_http_port,omitempty"`
+	UnraidHTTPSPort    int                    `json:"unraid_https_port,omitempty"`
+	UnraidUseSSL       string                 `json:"unraid_use_ssl,omitempty"`
+	DiscoveredServices []LanDiscoveredService `json:"discovered_services,omitempty"`
 }
 
 type TunnelOpenMsg struct {

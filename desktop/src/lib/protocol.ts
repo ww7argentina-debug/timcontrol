@@ -390,6 +390,17 @@ export interface ControlResp {
   lan_network?: LanNetworkInfo;
 }
 
+export interface LanDiscoveredService {
+  id: string;
+  name: string;
+  kind: 'router' | 'modem' | 'hypervisor' | 'nas' | string;
+  vendor?: string;
+  host: string;
+  port: number;
+  proto: 'http' | 'https';
+  is_gateway?: boolean;
+}
+
 export interface LanNetworkInfo {
   lan_ips?: string[];
   gateway_ip?: string;
@@ -397,6 +408,7 @@ export interface LanNetworkInfo {
   unraid_http_port?: number;
   unraid_https_port?: number;
   unraid_use_ssl?: string;
+  discovered_services?: LanDiscoveredService[];
 }
 
 export interface TunnelReadyMsg {

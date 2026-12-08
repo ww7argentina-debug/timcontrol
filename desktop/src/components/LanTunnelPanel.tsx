@@ -25,6 +25,8 @@ export interface SavedTunnelRule {
   host: string;
   port: number;
   proto: 'http' | 'https' | 'tcp';
+  shortLabel?: string;
+  serviceKind?: string;
 }
 
 interface ActiveTunnelState {
@@ -423,35 +425,52 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
         list.push({
           id: 'preset-unraid-ui',
           label: `UNRAID 管理后台${info?.unraid_version ? ` (v${info.unraid_version})` : ''}`,
+          shortLabel: 'UNRAID 后台',
           host: '127.0.0.1',
           port: forceSSL ? httpsPort : httpPort,
           proto: forceSSL ? 'https' : 'http',
+          serviceKind: 'unraid',
         });
       }
-      const gw = info?.gateway_ip || '';
-      if (gw) {
-        list.push({
-          id: 'preset-gateway-http',
-          label: '对方路由器 / 爱快后台 (HTTP)',
-          host: gw,
-          port: 80,
-          proto: 'http',
-        });
-        list.push({
-          id: 'preset-gateway-https',
-          label: '对方路由器后台 (HTTPS)',
-          host: gw,
-          port: 443,
-          proto: 'https',
-        });
+
+      const discovered = info?.discovered_services || [];
+      if (discovered.length > 0) {
+        const seenHosts = new Set<string>();
+        for (const svc of discovered) {
+          const hostKey = `${svc.host}:${svc.port}`;
+          if (seenHosts.has(hostKey)) continue;
+          seenHosts.add(hostKey);
+          const lastOctet = svc.host.split('.').pop() || svc.host;
+          const compactName = svc.name
+            .replace(/\s*路由后台$/, '')
+            .replace(/\s*管理后台$/, '')
+            .replace(/\s*后台$/, '')
+            .trim();
+          list.push({
+            id: `preset-${svc.id}`,
+            label: svc.is_gateway ? `${svc.name}（当前网关）` : svc.name,
+            shortLabel: `${compactName || '路由'} (.${lastOctet})`,
+            host: svc.host,
+            port: svc.port,
+            proto: svc.proto === 'https' ? 'https' : 'http',
+            serviceKind: svc.kind || 'router',
+          });
+        }
+      } else {
+        // Fallback for older agents (< v1.2.5) without live LAN discovery: emit ONE clean gateway entry (no duplicate 80+443)
+        const gw = info?.gateway_ip || '';
+        if (gw) {
+          list.push({
+            id: 'preset-gateway-http',
+            label: '默认网关路由后台',
+            shortLabel: `网关 ${gw}`,
+            host: gw,
+            port: 80,
+            proto: 'http',
+            serviceKind: 'router',
+          });
+        }
       }
-      list.push({
-        id: 'preset-ont',
-        label: '常见光猫后台 (192.168.100.1)',
-        host: '192.168.100.1',
-        port: 80,
-        proto: 'http',
-      });
       return list;
     },
     [device]
@@ -460,34 +479,18 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
   const quickPresets = useMemo(() => buildPresets(lanInfo), [buildPresets, lanInfo]);
   const allDisplayRules = useMemo(() => [...quickPresets, ...savedRules], [quickPresets, savedRules]);
 
-  // Publish quick-switcher targets for EmbeddedWebView's top pill bar
+  // Publish quick-switcher targets for EmbeddedWebView's top pill bar (UNRAID + all discovered routers/services + custom rules)
   useEffect(() => {
     if (!onQuickWebTargetsChange) return;
     const items: QuickWebTargetItem[] = [];
     for (const r of allDisplayRules) {
       if (r.proto === 'tcp') continue;
-      if (r.id === 'preset-unraid-ui') {
-        items.push({
-          id: r.id,
-          shortLabel: 'UNRAID 后台',
-          title: `${r.label} (${r.host}:${r.port})`,
-          running: Boolean(activeTunnels[r.id]),
-        });
-      } else if (r.id === 'preset-gateway-http') {
-        items.push({
-          id: r.id,
-          shortLabel: `主路由 ${r.host}`,
-          title: `${r.label} (${r.host}:${r.port})`,
-          running: Boolean(activeTunnels[r.id]),
-        });
-      } else if (!r.id.startsWith('preset-') || activeTunnels[r.id]) {
-        items.push({
-          id: r.id,
-          shortLabel: r.label,
-          title: `${r.label} (${r.host}:${r.port})`,
-          running: Boolean(activeTunnels[r.id]),
-        });
-      }
+      items.push({
+        id: r.id,
+        shortLabel: r.shortLabel || r.label,
+        title: `${r.label} (${r.host}:${r.port})`,
+        running: Boolean(activeTunnels[r.id]),
+      });
     }
     onQuickWebTargetsChange(items);
   }, [allDisplayRules, activeTunnels, onQuickWebTargetsChange]);
@@ -591,8 +594,17 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
             </span>
           </div>
           <div className="lan-tunnel-env-item">
-            <span className="lan-tunnel-env-label">自动识别默认网关（主路由）</span>
-            <span className="lan-tunnel-env-val accent">{lanInfo?.gateway_ip || '未探测到'}</span>
+            <span className="lan-tunnel-env-label">当前默认网关</span>
+            <span className="lan-tunnel-env-val accent">
+              {(() => {
+                const gw = lanInfo?.gateway_ip;
+                if (!gw) return '未探测到';
+                const gwSvc = lanInfo?.discovered_services?.find((s) => s.host === gw);
+                if (!gwSvc) return gw;
+                const shortName = gwSvc.name.replace(/\s*(路由|管理)?后台$/, '').trim();
+                return shortName ? `${gw} · ${shortName}` : gw;
+              })()}
+            </span>
           </div>
           {lanInfo?.unraid_version && (
             <div className="lan-tunnel-env-item">
