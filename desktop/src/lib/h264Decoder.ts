@@ -13,7 +13,9 @@ async function probeSupportedHEVCCodec(): Promise<string | null> {
     return null;
   }
   const candidates = [
-    'hvc1.1.6.L153.B0', // HEVC Main Level 5.1 (4K 60fps+)
+    'hvc1.1.6.L156.B0', // HEVC Main Level 5.2 (4K 120fps native Apple Silicon VideoToolbox!)
+    'hev1.1.6.L156.B0',
+    'hvc1.1.6.L153.B0', // HEVC Main Level 5.1 (4K 60fps)
     'hev1.1.6.L153.B0',
     'hvc1.1.6.L120.90', // HEVC Main Level 4.0
     'hev1.1.6.L120.90',
@@ -46,9 +48,10 @@ export class WebCodecsH264Decoder {
   private awaitingKeyframe = true;
   private preferSoftware = false;
   private activeHEVC = false;
-  private hevcCodecString = 'hvc1.1.6.L153.B0';
+  private hevcCodecString = 'hvc1.1.6.L156.B0';
   private consecutiveErrors = 0;
   private fallbackTriggered = false;
+  private lastNeedKeyAt = 0;
 
   public static isSupported(): boolean {
     return typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
@@ -66,10 +69,13 @@ export class WebCodecsH264Decoder {
     return (await WebCodecsH264Decoder.getSupportedHEVCCodec()) !== null;
   }
 
+  // Ownership of each decoded VideoFrame transfers to `onFrame`, which MUST call `frame.close()`
+  // (allowing zero-copy VSync requestAnimationFrame coalescing without blocking decode output!).
   constructor(
     private readonly onFrame: (frame: VideoFrame) => void,
     private readonly onFatalFallback?: (reason: string) => void,
-    private readonly onHEVCFallback?: (reason: string) => void
+    private readonly onHEVCFallback?: (reason: string) => void,
+    private readonly onNeedKeyframe?: () => void
   ) {
     void WebCodecsH264Decoder.getSupportedHEVCCodec().then((c) => {
       if (c) this.hevcCodecString = c;
@@ -144,8 +150,13 @@ export class WebCodecsH264Decoder {
           this.consecutiveErrors = 0;
           try {
             this.onFrame(frame);
-          } finally {
-            frame.close();
+          } catch (err) {
+            try {
+              frame.close();
+            } catch {
+              // ignore
+            }
+            console.warn('[wangcontrol] VideoFrame render callback error:', err);
           }
         },
         error: (err) => {
@@ -186,6 +197,17 @@ export class WebCodecsH264Decoder {
     if (!this.decoder || this.decoder.state !== 'configured' || this.awaitingKeyframe) {
       return;
     }
+    // Backpressure guard: if decodeQueueSize piles up (>= 8 frames behind on a burst or slow software
+    // fallback), skip waiting delta frames and request an immediate IDR so display latency never balloons!
+    if (!isKeyframe && this.decoder.decodeQueueSize >= 8) {
+      this.awaitingKeyframe = true;
+      const now = performance.now();
+      if (now - this.lastNeedKeyAt > 1200) {
+        this.lastNeedKeyAt = now;
+        this.onNeedKeyframe?.();
+      }
+      return;
+    }
     try {
       // Strictly monotonic real-time microsecond timestamp for smooth 60~144Hz VideoToolbox pacing
       const nowUs = Math.round(performance.now() * 1000);
@@ -220,6 +242,7 @@ export class WebCodecsH264Decoder {
   public reset(): void {
     this.closeDecoderOnly();
     this.awaitingKeyframe = true;
+    this.preferSoftware = false;
     this.consecutiveErrors = 0;
     this.fallbackTriggered = false;
   }

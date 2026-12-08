@@ -27,6 +27,7 @@ var (
 	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
 	procEnumDisplayMonitors           = user32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW               = user32.NewProc("GetMonitorInfoW")
+	procEnumDisplaySettingsW          = user32.NewProc("EnumDisplaySettingsW")
 	procOpenInputDesktop              = user32.NewProc("OpenInputDesktop")
 	procSetThreadDesktop              = user32.NewProc("SetThreadDesktop")
 	procCloseDesktop                  = user32.NewProc("CloseDesktop")
@@ -65,7 +66,43 @@ const (
 	cursorShowing = 0x00000001
 	diNormal      = 0x0003
 	cursorPatchSz = 64
+
+	enumCurrentSettings = 0xFFFFFFFF
 )
+
+// devModeW matches Win32 DEVMODEW (220 bytes) for querying exact monitor refresh rate (DmDisplayFrequency).
+type devModeW struct {
+	DmDeviceName         [32]uint16
+	DmSpecVersion        uint16
+	DmDriverVersion      uint16
+	DmSize               uint16
+	DmDriverExtra        uint16
+	DmFields             uint32
+	DmPositionX          int32
+	DmPositionY          int32
+	DmDisplayOrientation uint32
+	DmDisplayFixedOutput uint32
+	DmColor              int16
+	DmDuplex             int16
+	DmYResolution        int16
+	DmTTOption           int16
+	DmCollate            int16
+	DmFormName           [32]uint16
+	DmLogPixels          uint16
+	DmBitsPerPel         uint32
+	DmPelsWidth          uint32
+	DmPelsHeight         uint32
+	DmDisplayFlags       uint32
+	DmDisplayFrequency   uint32
+	DmICMMethod          uint32
+	DmICMIntent          uint32
+	DmMediaType          uint32
+	DmDitherType         uint32
+	DmReserved1          uint32
+	DmReserved2          uint32
+	DmPanningWidth       uint32
+	DmPanningHeight      uint32
+}
 
 type rect struct {
 	Left, Top, Right, Bottom int32
@@ -133,6 +170,37 @@ func initDPIAwareness() {
 	})
 }
 
+// InputDesktopName inspects the name of the currently active Windows input desktop
+// (Default, Winlogon, ScreenSaver) WITHOUT mutating the caller thread's desktop assignment,
+// making it safe to call from arbitrary net/http goroutines.
+func InputDesktopName() string {
+	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, desktopReadObjects)
+	if hDesk == 0 {
+		hDesk, _, _ = procOpenInputDesktop.Call(0, 0, genericAll)
+	}
+	if hDesk == 0 {
+		return "Default"
+	}
+	defer procCloseDesktop.Call(hDesk)
+
+	name := "Default"
+	var buf [128]uint16
+	var needed uint32
+	r, _, _ := procGetUserObjectInformationW.Call(
+		hDesk,
+		uoiName,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)*2),
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if r != 0 {
+		if s := windows.UTF16ToString(buf[:]); s != "" {
+			name = s
+		}
+	}
+	return name
+}
+
 // SwitchToInputDesktop attaches the current OS thread to whichever Windows desktop
 // is currently receiving input (Default, Winlogon for UAC/Lock screen, ScreenSaver).
 func SwitchToInputDesktop() string {
@@ -174,9 +242,10 @@ type captureResp struct {
 }
 
 type winCapturer struct {
-	reqCh   chan captureReq
-	closeCh chan struct{}
-	once    sync.Once
+	reqCh     chan captureReq
+	releaseCh chan chan struct{}
+	closeCh   chan struct{}
+	once      sync.Once
 
 	mu            sync.RWMutex
 	displays      []protocol.DisplayInfo
@@ -217,6 +286,7 @@ func NewCapturer() (Capturer, error) {
 	initDPIAwareness()
 	c := &winCapturer{
 		reqCh:         make(chan captureReq),
+		releaseCh:     make(chan chan struct{}),
 		closeCh:       make(chan struct{}),
 		desktopStatus: "Default",
 		dxgiDispIdx:   -1,
@@ -239,6 +309,14 @@ func (c *winCapturer) loop(ready chan struct{}) {
 		select {
 		case <-c.closeCh:
 			return
+		case done := <-c.releaseCh:
+			if c.dxgi != nil {
+				c.dxgi.Close()
+				c.dxgi = nil
+				c.dxgiDispIdx = -1
+			}
+			c.hasLastFrame = false
+			close(done)
 		case req := <-c.reqCh:
 			img, disp, err := c.captureOnThread(req.displayIdx)
 			req.respCh <- captureResp{img: img, disp: disp, err: err}
@@ -295,6 +373,18 @@ func (c *winCapturer) Close() error {
 		close(c.closeCh)
 	})
 	return nil
+}
+
+// ReleaseDXGI drops Go's in-process DXGI Desktop Duplication session & staging texture while
+// FFmpeg zero-copy ddagrab owns the display, saving ~120MB RAM and preventing DXGI slot contention.
+func (c *winCapturer) ReleaseDXGI() {
+	done := make(chan struct{})
+	select {
+	case <-c.closeCh:
+		return
+	case c.releaseCh <- done:
+		<-done
+	}
 }
 
 func (c *winCapturer) ensureCursorDIB() bool {
@@ -743,14 +833,16 @@ var (
 			if name == "" {
 				name = fmt.Sprintf("Display %d", len(enumResult)+1)
 			}
+			refreshHz := queryMonitorRefreshRate(&mi.SzDevice[0])
 			enumResult = append(enumResult, protocol.DisplayInfo{
-				Index:   len(enumResult),
-				Name:    name,
-				X:       int(mi.RcMonitor.Left),
-				Y:       int(mi.RcMonitor.Top),
-				Width:   int(mi.RcMonitor.Right - mi.RcMonitor.Left),
-				Height:  int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
-				Primary: (mi.DwFlags & 1) != 0,
+				Index:       len(enumResult),
+				Name:        name,
+				X:           int(mi.RcMonitor.Left),
+				Y:           int(mi.RcMonitor.Top),
+				Width:       int(mi.RcMonitor.Right - mi.RcMonitor.Left),
+				Height:      int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
+				RefreshRate: refreshHz,
+				Primary:     (mi.DwFlags & 1) != 0,
 			})
 		}
 		return 1
@@ -791,4 +883,21 @@ func enumDisplays() []protocol.DisplayInfo {
 		list[i].Index = i
 	}
 	return list
+}
+
+func queryMonitorRefreshRate(devName *uint16) int {
+	if devName == nil || procEnumDisplaySettingsW.Find() != nil {
+		return 0
+	}
+	var dm devModeW
+	dm.DmSize = uint16(unsafe.Sizeof(dm))
+	r, _, _ := procEnumDisplaySettingsW.Call(
+		uintptr(unsafe.Pointer(devName)),
+		uintptr(enumCurrentSettings),
+		uintptr(unsafe.Pointer(&dm)),
+	)
+	if r == 0 || dm.DmDisplayFrequency <= 1 || dm.DmDisplayFrequency > 1000 {
+		return 0
+	}
+	return int(dm.DmDisplayFrequency)
 }

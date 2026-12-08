@@ -38,6 +38,7 @@ export interface DisplayInfo {
   y: number;
   width: number;
   height: number;
+  refresh_rate?: number;
   primary: boolean;
 }
 

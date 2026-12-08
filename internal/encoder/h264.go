@@ -205,6 +205,60 @@ func ProbeDDAGrab() bool {
 	return cachedDDAGrab
 }
 
+// NormalizeMonitorRefreshHz rounds common NTSC/fractional Windows monitor refresh rates
+// (e.g. 59.94Hz reported as 59, 119.88Hz as 119, 143.9Hz as 143) to clean integer streaming targets.
+func NormalizeMonitorRefreshHz(hz int) int {
+	switch {
+	case hz <= 0:
+		return 0
+	case hz >= 58 && hz <= 60:
+		return 60
+	case hz >= 118 && hz <= 120:
+		return 120
+	case hz >= 142 && hz <= 144:
+		return 144
+	case hz >= 163 && hz <= 165:
+		return 165
+	case hz >= 238 && hz <= 240:
+		return 240
+	default:
+		return hz
+	}
+}
+
+// ClampH264Level52FPS limits H.264 capture framerate so the bitstream stays strictly within
+// H.264 Level 5.2 (max 2,073,600 macroblocks/sec -> 4K@60fps, 1440p@120fps, 1080p@144fps).
+// Exceeding Level 5.2 (e.g. 4K@120fps -> Level 6.0 avc1.64003C) breaks Apple VideoToolbox H.264
+// hardware decoding on macOS and forces CPU software decode or JPEG fallback.
+// HEVC (H.265) Level 5.2 natively supports 4K@120fps and does NOT need this clamp.
+func ClampH264Level52FPS(width, height, fps int) int {
+	if fps <= 0 {
+		fps = 30
+	}
+	if width <= 0 || height <= 0 {
+		return fps
+	}
+	mbW := (width + 15) / 16
+	mbH := (height + 15) / 16
+	mbsPerFrame := mbW * mbH
+	if mbsPerFrame <= 0 {
+		return fps
+	}
+	const maxMBPerSecL52 = 2073600
+	maxFPS := maxMBPerSecL52 / mbsPerFrame
+	// Snap 64 (exact 4K L5.2 limit) down to standard 60Hz so NVENC stays firmly inside Level 5.2.
+	if maxFPS >= 60 && maxFPS < 75 {
+		maxFPS = 60
+	}
+	if maxFPS < 15 {
+		maxFPS = 15
+	}
+	if fps > maxFPS {
+		return maxFPS
+	}
+	return fps
+}
+
 // encoderExtraArgs returns vendor-specific ultra-low-latency H.264/HEVC encoder flags shared by
 // ProbeH264/ProbeHEVC self-tests, NewH264Stream, and zero-copy DirectVideoStream.
 func encoderExtraArgs(enc string) []string {
@@ -333,6 +387,7 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 	if fps <= 0 {
 		fps = 30
 	}
+	fps = ClampH264Level52FPS(width, height, fps)
 	if bitrateKbps <= 0 {
 		bitrateKbps = 2500
 	}
@@ -358,14 +413,21 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		// NVENC and AMF convert RGBA->NV12 in GPU hardware; skip CPU swscale for them!
 		args = append(args, "-pix_fmt", "yuv420p")
 	}
+	bufSize := bitrateKbps / 2
+	if bufSize < 1000 {
+		bufSize = bitrateKbps
+	}
 	args = append(args,
 		"-c:v", enc,
 		"-g", strconv.Itoa(fps*2),
 		"-bf", "0",
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-		"-maxrate", fmt.Sprintf("%dk", bitrateKbps*3/2),
-		"-bufsize", fmt.Sprintf("%dk", bitrateKbps),
+		"-maxrate", fmt.Sprintf("%dk", bitrateKbps*4/3),
+		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
+	if enc == "h264_nvenc" {
+		args = append(args, "-level:v", "5.2")
+	}
 
 	args = append(args, encoderExtraArgs(enc)...)
 	args = append(args, "-flush_packets", "1", "-f", "h264", "pipe:1")

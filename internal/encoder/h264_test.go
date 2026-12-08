@@ -200,6 +200,29 @@ func TestAnnexBAssemblerHEVCAndIdleFlush(t *testing.T) {
 	}
 }
 
+func TestClampH264Level52AndMonitorHz(t *testing.T) {
+	if got := NormalizeMonitorRefreshHz(59); got != 60 {
+		t.Fatalf("NormalizeMonitorRefreshHz(59) = %d, want 60", got)
+	}
+	if got := NormalizeMonitorRefreshHz(119); got != 120 {
+		t.Fatalf("NormalizeMonitorRefreshHz(119) = %d, want 120", got)
+	}
+	if got := NormalizeMonitorRefreshHz(144); got != 144 {
+		t.Fatalf("NormalizeMonitorRefreshHz(144) = %d, want 144", got)
+	}
+	// 4K H.264 must clamp 120fps down to 60fps to stay strictly within Apple VideoToolbox Level 5.2
+	if got := ClampH264Level52FPS(3840, 2160, 120); got != 60 {
+		t.Fatalf("ClampH264Level52FPS(4K, 120) = %d, want 60", got)
+	}
+	// 1440p and 1080p easily fit 120fps inside H.264 Level 5.2
+	if got := ClampH264Level52FPS(2560, 1440, 120); got != 120 {
+		t.Fatalf("ClampH264Level52FPS(1440p, 120) = %d, want 120", got)
+	}
+	if got := ClampH264Level52FPS(1920, 1080, 144); got != 144 {
+		t.Fatalf("ClampH264Level52FPS(1080p, 144) = %d, want 144", got)
+	}
+}
+
 func TestProbeHEVCAndDDAGrab(t *testing.T) {
 	hevcOK, hevcEnc := ProbeHEVC()
 	ddaOK := ProbeDDAGrab()

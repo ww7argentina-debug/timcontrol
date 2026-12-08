@@ -38,8 +38,12 @@ func (b *LocalBackend) StreamVideo(
 	if !encoder.ProbeDDAGrab() {
 		return fmt.Errorf("ddagrab unavailable")
 	}
-	if capture.SwitchToInputDesktop() != "Default" {
+	if capture.InputDesktopName() != "Default" {
 		return fmt.Errorf("desktop is not Default (Winlogon/UAC)")
+	}
+	// Release Go's in-process DXGI Desktop Duplication session (~120MB RAM) before FFmpeg ddagrab takes over.
+	if rel, ok := b.capturer.(interface{ ReleaseDXGI() }); ok {
+		rel.ReleaseDXGI()
 	}
 	disps := b.Displays()
 	if len(disps) == 0 {
@@ -63,15 +67,16 @@ func (b *LocalBackend) StreamVideo(
 	dstH &= ^1
 
 	stream, err := encoder.NewDirectVideoStream(encoder.DirectVideoOptions{
-		AdapterIdx:  adapterIdx,
-		OutputIdx:   outputIdx,
-		SrcWidth:    disp.Width,
-		SrcHeight:   disp.Height,
-		DstWidth:    dstW,
-		DstHeight:   dstH,
-		FPS:         maxFPS,
-		BitrateKbps: bitrateKbps,
-		PreferHEVC:  preferHEVC,
+		AdapterIdx:       adapterIdx,
+		OutputIdx:        outputIdx,
+		SrcWidth:         disp.Width,
+		SrcHeight:        disp.Height,
+		DstWidth:         dstW,
+		DstHeight:        dstH,
+		MonitorRefreshHz: disp.RefreshRate,
+		FPS:              maxFPS,
+		BitrateKbps:      bitrateKbps,
+		PreferHEVC:       preferHEVC,
 	})
 	if err != nil {
 		return err
@@ -92,7 +97,7 @@ func (b *LocalBackend) StreamVideo(
 				_ = stream.Close()
 				return
 			case <-ticker.C:
-				if capture.SwitchToInputDesktop() != "Default" {
+				if capture.InputDesktopName() != "Default" {
 					_ = stream.Close()
 					return
 				}
@@ -118,9 +123,15 @@ func (b *LocalBackend) StreamVideo(
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-firstTimer.C:
+				if tail := stream.StderrTail(); tail != "" {
+					return fmt.Errorf("ddagrab initial keyframe timeout: %s", tail)
+				}
 				return fmt.Errorf("ddagrab initial keyframe timeout")
 			case unit, ok := <-stream.Frames():
 				if !ok {
+					if tail := stream.StderrTail(); tail != "" {
+						return fmt.Errorf("ddagrab exited before first frame: %s", tail)
+					}
 					return fmt.Errorf("ddagrab exited before first frame")
 				}
 				gotFirst = true

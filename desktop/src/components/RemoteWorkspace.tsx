@@ -158,8 +158,8 @@ const PRESETS: Record<
   QualityPreset,
   { label: string; quality: number; max_fps: number; maxWidth: number; bitrate_kbps: number }
 > = {
-  'gaming-120': { label: '电竞 120Hz', quality: 86, max_fps: 120, maxWidth: 0, bitrate_kbps: 30000 },
-  'lan-4k': { label: '原生 4K', quality: 84, max_fps: 60, maxWidth: 0, bitrate_kbps: 20000 },
+  'gaming-120': { label: '电竞 120Hz', quality: 86, max_fps: 120, maxWidth: 0, bitrate_kbps: 25000 },
+  'lan-4k': { label: '原生 4K', quality: 84, max_fps: 60, maxWidth: 0, bitrate_kbps: 18000 },
   'lan-fast': { label: '极速 2K', quality: 76, max_fps: 60, maxWidth: 2560, bitrate_kbps: 10000 },
   smooth: { label: '流畅 1080p', quality: 68, max_fps: 60, maxWidth: 1920, bitrate_kbps: 5000 },
   travel: { label: '省流中转', quality: 48, max_fps: 30, maxWidth: 1600, bitrate_kbps: 1500 },
@@ -360,6 +360,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const paintChainRef = useRef<Promise<void>>(Promise.resolve());
   const h264DecoderRef = useRef<WebCodecsH264Decoder | null>(null);
+  const pendingVideoFrameRef = useRef<{ frame: VideoFrame; w: number; h: number } | null>(null);
+  const videoRafRef = useRef<number | null>(null);
+  const lastStreamCfgRef = useRef<Parameters<WangControlSession['sendConfig']>[0] | null>(null);
   const sessionRef = useRef<WangControlSession | null>(null);
   const frameCounterRef = useRef(0);
   const lastMoveTsRef = useRef(0);
@@ -504,28 +507,73 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }).catch(() => {});
   }, []);
 
+  const cancelPendingVideoFrame = useCallback(() => {
+    if (videoRafRef.current !== null) {
+      cancelAnimationFrame(videoRafRef.current);
+      videoRafRef.current = null;
+    }
+    const pending = pendingVideoFrameRef.current;
+    if (pending) {
+      pendingVideoFrameRef.current = null;
+      try {
+        pending.frame.close();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
   const paintH264Frame = useCallback((pkt: H264FramePacket) => {
     if (!h264DecoderRef.current) {
       h264DecoderRef.current = new WebCodecsH264Decoder(
         (videoFrame) => {
-          const canvas = canvasRef.current;
-          if (!canvas) return;
+          // VSync coalescing: keep only the newest decoded VideoFrame and draw once per display VSync
+          // so 60~120fps 4K streams never perform redundant synchronous GPU uploads inside one frame!
+          const prev = pendingVideoFrameRef.current;
+          if (prev) {
+            try {
+              prev.frame.close();
+            } catch {
+              // ignore
+            }
+          }
           const w = videoFrame.displayWidth || pkt.width;
           const h = videoFrame.displayHeight || pkt.height;
-          if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
-            canvasCtxRef.current = null;
+          pendingVideoFrameRef.current = { frame: videoFrame, w, h };
+
+          if (videoRafRef.current === null) {
+            videoRafRef.current = requestAnimationFrame(() => {
+              videoRafRef.current = null;
+              const cur = pendingVideoFrameRef.current;
+              if (!cur) return;
+              pendingVideoFrameRef.current = null;
+              try {
+                const canvas = canvasRef.current;
+                if (!canvas) return;
+                if (canvas.width !== cur.w || canvas.height !== cur.h) {
+                  canvas.width = cur.w;
+                  canvas.height = cur.h;
+                  canvasCtxRef.current = null;
+                }
+                const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false, desynchronized: true });
+                if (ctx) {
+                  canvasCtxRef.current = ctx;
+                  ctx.drawImage(cur.frame, 0, 0, cur.w, cur.h);
+                }
+                frameCounterRef.current += 1;
+              } finally {
+                try {
+                  cur.frame.close();
+                } catch {
+                  // ignore
+                }
+              }
+            });
           }
-          const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false, desynchronized: true });
-          if (ctx) {
-            canvasCtxRef.current = ctx;
-            ctx.drawImage(videoFrame, 0, 0, w, h);
-          }
-          frameCounterRef.current += 1;
         },
         (reason) => {
           // Auto-fallback to incremental JPEG if hardware/software H.264 decoder encounters persistent errors
+          cancelPendingVideoFrame();
           setVideoCodec('jpeg');
           h264DecoderRef.current?.reset();
           if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
@@ -538,6 +586,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         (reason) => {
           // If HEVC encounters an error on this platform, cleanly step down to H.264 instead of JPEG
+          cancelPendingVideoFrame();
           setVideoCodec('h264');
           h264DecoderRef.current?.reset();
           if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
@@ -547,11 +596,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             detail: reason || undefined,
           });
           dropToastTimerRef.current = window.setTimeout(() => setDropToast(null), 4000);
+        },
+        () => {
+          const lastCfg = lastStreamCfgRef.current;
+          if (lastCfg && !lastCfg.pause_video && sessionRef.current) {
+            sessionRef.current.sendConfig({ ...lastCfg, request_keyframe: true });
+          }
         }
       );
     }
     h264DecoderRef.current.decode(pkt.width, pkt.height, pkt.keyframe, pkt.data, pkt.hevc);
-  }, []);
+  }, [cancelPendingVideoFrame]);
 
   useEffect(() => {
     let alive = true;
@@ -565,10 +620,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   useEffect(() => {
     return () => {
+      cancelPendingVideoFrame();
       h264DecoderRef.current?.reset();
       h264DecoderRef.current = null;
     };
-  }, []);
+  }, [cancelPendingVideoFrame]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1361,7 +1417,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (p.maxWidth > 0 && dispW > p.maxWidth) {
       effectiveScale = Math.max(0.45, Math.min(1.0, p.maxWidth / dispW));
     }
-    sessionRef.current.sendConfig({
+    // Reset decoder cleanly on preset/display/codec transitions so software-fallback or stale refs never linger.
+    cancelPendingVideoFrame();
+    h264DecoderRef.current?.reset();
+    const cfgPayload = {
       display_index: displayIdx,
       quality: p.quality,
       max_fps: p.max_fps,
@@ -1371,7 +1430,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       prefer_h264: useH264 || useHEVC,
       prefer_hevc: useHEVC,
       bitrate_kbps: p.bitrate_kbps,
-    });
+    };
+    lastStreamCfgRef.current = cfgPayload;
+    sessionRef.current.sendConfig(cfgPayload);
   }, [
     status,
     visible,
@@ -1384,6 +1445,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     hostInfo?.h264_available,
     hostInfo?.hevc_available,
     hostInfo?.displays,
+    cancelPendingVideoFrame,
   ]);
 
   // Auto-sync Mac clipboard (screenshots + text) to Windows on focus and gentle 1s background poll
@@ -2427,7 +2489,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 >
                   {hostInfo.displays.map((d) => (
                     <option key={d.index} value={d.index}>
-                      屏{d.index + 1} ({d.width}×{d.height})
+                      屏{d.index + 1} ({d.width}×{d.height}{d.refresh_rate ? ` @ ${d.refresh_rate}Hz` : ''})
                     </option>
                   ))}
                 </select>
@@ -2437,13 +2499,36 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 className="select-sm toolbar-select-quality no-drag"
                 value={preset}
                 onChange={(e) => {
+                  const nextPreset = e.target.value as QualityPreset;
                   userPickedPresetTierRef.current =
                     transport === 'LAN' ? 'lan' : transport === 'Relay' ? 'relay' : 'direct';
-                  setPreset(e.target.value as QualityPreset);
+                  setPreset(nextPreset);
+                  // On a true 4K high-refresh (>65Hz) display, H.264 Level 5.2 caps at 60fps whereas
+                  // HEVC (H.265) Level 5.2 natively decodes 4K 120Hz on Apple Silicon VideoToolbox.
+                  const curDisp = hostInfo?.displays?.[displayIdx];
+                  const canHEVC = Boolean(hostInfo?.hevc_available) && clientHEVCSupported;
+                  if (
+                    nextPreset === 'gaming-120' &&
+                    curDisp &&
+                    curDisp.width >= 3000 &&
+                    (curDisp.refresh_rate || 0) > 65 &&
+                    canHEVC &&
+                    videoCodec === 'h264'
+                  ) {
+                    setVideoCodec('hevc');
+                    showTimedDropToast(
+                      {
+                        kind: 'done',
+                        title: `检测到 4K ${curDisp.refresh_rate}Hz 高刷屏，已自动切换 H.265 硬解`,
+                        detail: 'H.265 原生支持 4K 120Hz 零拷贝低延迟串流',
+                      },
+                      3600
+                    );
+                  }
                   e.currentTarget.blur();
                   refocusDesktop();
                 }}
-                title="画质与帧率策略（局域网推荐极速 2K 或原生 4K）"
+                title="画质与帧率策略（60Hz 显示器推荐「原生 4K」，120Hz+ 高刷屏可选「电竞 120Hz」）"
               >
                 {Object.entries(PRESETS).map(([k, v]) => (
                   <option key={k} value={k}>
@@ -2486,12 +2571,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                     : activeMode === 'h264'
                     ? hostInfo.h264_encoder || 'H.264'
                     : '脏矩形分块';
+                const curDisp = hostInfo?.displays?.[displayIdx];
+                const dispHzHint = curDisp?.refresh_rate
+                  ? ` · 屏 ${curDisp.width}×${curDisp.height}@${curDisp.refresh_rate}Hz`
+                  : '';
                 const zeroCopyHint =
                   activeMode !== 'jpeg' && hostInfo.zero_copy_capture ? ' · GPU 零拷贝' : '';
                 return (
                   <button
                     className={`btn btn-sm toolbar-btn-codec ${activeMode !== 'jpeg' ? 'btn-primary' : ''}`}
-                    title={`当前编码：${label} (${encInfo}${zeroCopyHint}) · 点击切换 ${canHEVC ? 'H.264 / H.265 / 分块' : 'H.264 / 分块'}`}
+                    title={`当前编码：${label} (${encInfo}${zeroCopyHint}${dispHzHint}) · 点击切换 ${canHEVC ? 'H.264 / H.265 / 分块' : 'H.264 / 分块'}`}
                     onClick={() => {
                       h264DecoderRef.current?.reset();
                       setVideoCodec(nextMode);

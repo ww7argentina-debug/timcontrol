@@ -49,13 +49,14 @@ const (
 
 // DisplayInfo describes a single monitor on the remote host.
 type DisplayInfo struct {
-	Index   int    `json:"index"`
-	Name    string `json:"name"`
-	X       int    `json:"x"`
-	Y       int    `json:"y"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-	Primary bool   `json:"primary"`
+	Index       int    `json:"index"`
+	Name        string `json:"name"`
+	X           int    `json:"x"`
+	Y           int    `json:"y"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	RefreshRate int    `json:"refresh_rate,omitempty"` // Monitor hardware Hz (e.g. 60, 120, 144)
+	Primary     bool   `json:"primary"`
 }
 
 // ProbeTargetSpec defines a customizable TCPing carrier probe target (e.g. CT / CU / CM).

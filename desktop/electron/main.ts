@@ -918,9 +918,9 @@ app.whenReady().then(() => {
               : Array.isArray(data)
                 ? Buffer.concat(data)
                 : Buffer.from(data);
-            const copy = new Uint8Array(buf.byteLength);
-            copy.set(buf);
-            sender.send('wangcontrol:ws-event', { id, type: 'binary', binary: copy });
+            // Pass a zero-copy Uint8Array view directly to synchronous structured-clone IPC (halves 60~120fps heap churn)
+            const view = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+            sender.send('wangcontrol:ws-event', { id, type: 'binary', binary: view });
           } else {
             sender.send('wangcontrol:ws-event', { id, type: 'text', text: data.toString() });
           }

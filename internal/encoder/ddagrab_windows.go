@@ -3,25 +3,51 @@
 package encoder
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 )
 
 // DirectVideoOptions configures a Windows zero-copy GPU capture+encode FFmpeg pipeline
 // using DXGI Desktop Duplication (ddagrab) -> D3D11 VRAM -> NVENC/AMF/QSV.
 type DirectVideoOptions struct {
-	AdapterIdx  int
-	OutputIdx   int
-	SrcWidth    int
-	SrcHeight   int
-	DstWidth    int // 0 or equal to SrcWidth for pure zero-copy native resolution
-	DstHeight   int
-	FPS         int
-	BitrateKbps int
-	PreferHEVC  bool
+	AdapterIdx       int
+	OutputIdx        int
+	SrcWidth         int
+	SrcHeight        int
+	DstWidth         int // 0 or equal to SrcWidth for pure zero-copy native resolution
+	DstHeight        int
+	MonitorRefreshHz int // Actual monitor hardware refresh rate (0 = unknown); prevents useless duplicate-frame flooding!
+	FPS              int
+	BitrateKbps      int
+	PreferHEVC       bool
+}
+
+// tailBuffer keeps the last N bytes written to it (thread-safe) for capturing FFmpeg stderr diagnostics.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(bytes.ReplaceAll(t.buf, []byte{'\r'}, []byte{' '})))
 }
 
 // DirectVideoStream wraps a persistent zero-copy ddagrab -> GPU hardware encoder stream.
@@ -35,6 +61,7 @@ type DirectVideoStream struct {
 
 	cmd     *exec.Cmd
 	stdout  io.ReadCloser
+	stderr  *tailBuffer
 	outCh   chan H264Unit
 	closeCh chan struct{}
 	once    sync.Once
@@ -78,6 +105,13 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 	if fps > 144 {
 		fps = 144
 	}
+	// Never capture & duplicate faster than the physical monitor's actual refresh rate!
+	// E.g. on a 59/60Hz 4K monitor, capturing at 120fps with dup_frames=1 only wastes 2x bandwidth,
+	// AES-GCM CPU, Electron IPC, and Mac GPU draws with zero extra real frames.
+	if monHz := NormalizeMonitorRefreshHz(opts.MonitorRefreshHz); monHz >= 30 && fps > monHz {
+		fps = monHz
+	}
+
 	bitrate := opts.BitrateKbps
 	if bitrate <= 0 {
 		bitrate = 15000
@@ -94,12 +128,19 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 	needScale := opts.SrcWidth > 0 && opts.SrcHeight > 0 && outW > 0 && outH > 0 &&
 		(outW != (opts.SrcWidth&^1) || outH != (opts.SrcHeight&^1))
 
+	// For H.264, strictly stay inside Level 5.2 (4K@60fps, 1440p@120fps, 1080p@144fps) so Apple
+	// VideoToolbox hardware decoding NEVER rejects Level 6.0 (avc1.64003C) and drops to JPEG!
+	// HEVC (H.265) Level 5.2 natively supports 4K@120fps.
+	if !useHEVC {
+		fps = ClampH264Level52FPS(outW, outH, fps)
+	}
+
 	supportsDirectD3D11 := enc == "h264_nvenc" || enc == "hevc_nvenc" || enc == "h264_amf" || enc == "hevc_amf"
 	supportsDirectBGRA := supportsDirectD3D11
 
-	// dup_frames=1 keeps a steady 60/120fps D3D11 VRAM cadence (zero CPU cost: reuses existing VRAM
-	// texture pointer, static P-skip frames are ~200B) so NVENC never stalls on a static desktop!
-	ddaSpec := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d:draw_mouse=1:dup_frames=1", opts.OutputIdx, fps)
+	// dup_frames=1 keeps a steady D3D11 VRAM cadence (zero CPU cost: reuses existing VRAM texture,
+	// static 4K60 P-frames are only ~30KB/s); output_fmt=bgra:allow_fallback=1 cleanly handles HDR displays!
+	ddaSpec := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d:draw_mouse=1:output_fmt=bgra:allow_fallback=1:dup_frames=1", opts.OutputIdx, fps)
 	filterGraph := ddaSpec
 	if !needScale && supportsDirectD3D11 {
 		// 100% pure GPU VRAM zero-copy: ddagrab (D3D11 BGRA) -> NVENC/AMF hardware RGB->YUV420 + encode!
@@ -115,6 +156,11 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 		filterGraph = fmt.Sprintf("%s,hwdownload,format=bgra,format=yuv420p", ddaSpec)
 	}
 
+	// Tight VBV buffer (bitrate/2) prevents huge single-keyframe bursts from spiking LAN/Wi-Fi TCP RTT.
+	bufSize := bitrate / 2
+	if bufSize < 1000 {
+		bufSize = bitrate
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-init_hw_device", fmt.Sprintf("d3d11va=d3d:%d", opts.AdapterIdx),
@@ -128,8 +174,11 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 		"-g", strconv.Itoa(fps * 2),
 		"-bf", "0",
 		"-b:v", fmt.Sprintf("%dk", bitrate),
-		"-maxrate", fmt.Sprintf("%dk", bitrate*3/2),
-		"-bufsize", fmt.Sprintf("%dk", bitrate),
+		"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
+		"-bufsize", fmt.Sprintf("%dk", bufSize),
+	}
+	if enc == "h264_nvenc" {
+		args = append(args, "-level:v", "5.2")
 	}
 	args = append(args, encoderExtraArgs(enc)...)
 	outFmt := "h264"
@@ -140,6 +189,8 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 
 	cmd := exec.Command(ffPath, args...)
 	hideConsoleWindow(cmd)
+	stderrTail := &tailBuffer{max: 1024}
+	cmd.Stderr = stderrTail
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -158,6 +209,7 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 		hevc:        useHEVC,
 		cmd:         cmd,
 		stdout:      stdout,
+		stderr:      stderrTail,
 		outCh:       make(chan H264Unit, 16),
 		closeCh:     make(chan struct{}),
 	}
@@ -167,9 +219,16 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 
 func (s *DirectVideoStream) Width() int              { return s.width }
 func (s *DirectVideoStream) Height() int             { return s.height }
+func (s *DirectVideoStream) FPS() int                { return s.fps }
 func (s *DirectVideoStream) Encoder() string         { return s.encoderName }
 func (s *DirectVideoStream) IsHEVC() bool            { return s.hevc }
 func (s *DirectVideoStream) Frames() <-chan H264Unit { return s.outCh }
+func (s *DirectVideoStream) StderrTail() string {
+	if s.stderr == nil {
+		return ""
+	}
+	return s.stderr.String()
+}
 
 func (s *DirectVideoStream) Close() error {
 	s.once.Do(func() {

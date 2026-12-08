@@ -364,16 +364,42 @@ func (h *Handler) sendHostInfo() {
 
 func (h *Handler) adaptiveMaxInFlight() uint32 {
 	ackRTT := h.ackRTTMs.Load()
-	if h.transportTag == "Relay" || ackRTT >= 110 {
+	if h.transportTag == "Relay" {
 		return 1
 	}
-	if h.transportTag == "LAN" || (ackRTT > 0 && ackRTT < 20) {
+	if h.transportTag == "LAN" {
+		if ackRTT >= 80 {
+			return 3 // Gentle LAN throttle under transient Wi-Fi jitter; never collapse to 1!
+		}
 		return 6 // Smooth 60~144fps zero-stall pipelining on LAN!
+	}
+	if ackRTT >= 110 {
+		return 1
+	}
+	if ackRTT > 0 && ackRTT < 20 {
+		return 6
 	}
 	if ackRTT >= 45 {
 		return 2
 	}
 	return 4
+}
+
+func (h *Handler) syncVideoSeqFloor() {
+	// Ensure h264Seq is strictly ahead of any prior JPEG frame seq so in-flight math never underflows.
+	floor := h.lastSentSeq.Load()
+	if ack := h.lastAckSeq.Load(); ack > floor {
+		floor = ack
+	}
+	for {
+		cur := h.h264Seq.Load()
+		if cur >= floor {
+			break
+		}
+		if h.h264Seq.CompareAndSwap(cur, floor) {
+			break
+		}
+	}
 }
 
 func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.SessionConfig) error {
@@ -386,6 +412,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 	}
 	bitrate := resolveH264Bitrate(cfg)
 	h.forceKey.Store(false)
+	h.syncVideoSeqFloor()
 
 	streamCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -419,25 +446,45 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 		}
 	}()
 
+	droppingUntilKey := false
 	return vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
 		if pkt == nil || len(pkt.Data) == 0 {
 			return nil
 		}
-		// Adaptive RTT-aware backpressure: zero stalls on LAN (window=6), anti-bufferbloat on Relay (window=1).
+		if pkt.Keyframe {
+			droppingUntilKey = false
+		} else if droppingUntilKey {
+			// Keep draining FFmpeg stdout immediately so stale frames NEVER pile up in OS pipes!
+			return nil
+		}
+
+		// Non-blocking RTT-aware congestion guard: wait at most 16ms (not 350ms!) so a momentary
+		// Wi-Fi/decoder pause never stalls pipe reads or triggers 400ms TCP head-of-line Ping spikes.
 		maxInFlight := h.adaptiveMaxInFlight()
-		waitStart := time.Now()
-		for {
+		inFlight := func() uint32 {
 			sent := h.lastSentSeq.Load()
 			acked := h.lastAckSeq.Load()
-			if sent <= acked+maxInFlight || time.Since(waitStart) >= 350*time.Millisecond {
-				break
+			if sent <= acked {
+				return 0
 			}
-			select {
-			case <-streamCtx.Done():
-				return streamCtx.Err()
-			case <-h.done:
-				return errors.New("session closed")
-			case <-time.After(2 * time.Millisecond):
+			return sent - acked
+		}
+		if inFlight() > maxInFlight {
+			waitStart := time.Now()
+			for inFlight() > maxInFlight && time.Since(waitStart) < 16*time.Millisecond {
+				select {
+				case <-streamCtx.Done():
+					return streamCtx.Err()
+				case <-h.done:
+					return errors.New("session closed")
+				case <-time.After(2 * time.Millisecond):
+				}
+			}
+			// If still severely backed up on a delta frame, skip cleanly until next IDR instead of
+			// stuffing megabytes into TCP and starving Ping/Pong & mouse input!
+			if !pkt.Keyframe && inFlight() > maxInFlight+4 {
+				droppingUntilKey = true
+				return nil
 			}
 		}
 
@@ -501,7 +548,8 @@ func (h *Handler) screenLoop() {
 						// Clean restart triggered by preset/codec/display/keyframe change
 						continue
 					}
-					// UAC/Lock screen/display change: refresh host info & seamlessly fall back to GDI for 2s
+					// UAC/Lock screen/display change: log, refresh host info & seamlessly fall back to GDI for 2s
+					log.Printf("[session] zero-copy video stream ended (%v); falling back temporarily", err)
 					zeroCopyBackoffUntil = time.Now().Add(2 * time.Second)
 					h.sendHostInfo()
 				}

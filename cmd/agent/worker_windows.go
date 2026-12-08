@@ -160,7 +160,7 @@ func runDesktopWorker(addr, token string) error {
 			http.Error(w, "ddagrab unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if capture.SwitchToInputDesktop() != "Default" {
+		if capture.InputDesktopName() != "Default" {
 			http.Error(w, "non-default desktop", http.StatusConflict)
 			return
 		}
