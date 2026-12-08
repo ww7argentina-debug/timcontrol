@@ -758,12 +758,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className={`settings-nav-item ${activeTab === 'sync' ? 'active' : ''}`}
                 onClick={() => setActiveTab('sync')}
               >
-                <span className="settings-nav-icon blue">
+                <span className="settings-nav-icon cyan">
                   <Cloud size={13} />
                 </span>
                 <span className="settings-nav-label">同步与备份</span>
                 {vaultSync?.meta.enabled && vaultSync.unlocked && (
-                  <span className="settings-nav-pill" title="端到端加密自动同步已开启">
+                  <span className="settings-nav-pill ok" title="端到端加密自动同步已开启">
                     开
                   </span>
                 )}
@@ -1303,7 +1303,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="update-hero-sub">
                         {updateInfo?.hasUpdate
                           ? `检测到新版本 v${updateInfo.latestVersion}，支持自动安装并保留本地网络权限`
-                          : '支持 Mac 客户端与远程 Windows/Linux 被控端一键在线升级'}
+                          : '支持 Mac / Windows 主控端与远程 Windows / Linux / macOS 被控端一键在线升级'}
                       </div>
                     </div>
                   </div>
@@ -1519,7 +1519,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <footer className="settings-pane-footer">
             <span className={`settings-dirty-hint ${isDirty ? 'dirty' : ''}`}>
-              {isDirty ? '● 有尚未保存的更改' : '设置仅保存在本机 Mac，不会上传云端'}
+              {isDirty
+                ? '● 有尚未保存的更改'
+                : vaultSync?.meta.enabled && vaultSync.unlocked
+                ? '已开启端到端加密同步 · 更改将自动密文同步至其他设备'
+                : '设置保存在本机，未开启同步时不会上传云端'}
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button className="btn" onClick={onClose} disabled={installing}>
@@ -1724,7 +1728,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card" style={{ width: 560 }}>
+      <div className="modal-card" style={{ width: 600, maxWidth: '94vw' }}>
         <div className="modal-title" style={{ marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <span className="settings-nav-icon blue">
@@ -1919,11 +1923,11 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
               <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
                 <div className="field" style={{ flex: 1, marginBottom: 0 }}>
-                  <label>UNRAID 备注名（如 我家-UNRAID / 朋友家-UNRAID）</label>
+                  <label>UNRAID 备注名（可选）</label>
                   <input
                     value={unraidName}
                     onChange={(e) => setUnraidName(e.target.value)}
-                    placeholder="留空自动使用 UNRAID 主机名"
+                    placeholder="如 我家-UNRAID / 朋友家-UNRAID"
                   />
                 </div>
                 <div className="field" style={{ flex: 1.25, marginBottom: 0 }}>

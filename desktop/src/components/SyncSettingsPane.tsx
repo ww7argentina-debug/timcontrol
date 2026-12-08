@@ -149,7 +149,8 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
       showMsg('err', '请先在下方「解密/加密密码」输入框填写同步主密码，再点恢复');
       return;
     }
-    const res = await vaultSync.restoreFromGDrive(pass || (await window.wangcontrol?.vaultSecretGet?.('sync_passphrase')) || '', restoreMode);
+    const resolved = pass || (await window.wangcontrol?.vaultSecretGet?.('sync_passphrase')) || '';
+    const res = await vaultSync.restoreFromGDrive(resolved, restoreMode);
     if (res.ok) showMsg('ok', res.message || '已从 Google 云盘恢复配置');
     else showMsg('err', res.error || '从 Google 云盘恢复失败');
   };
@@ -162,7 +163,10 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
   };
 
   const handleImportFile = async () => {
-    const pass = standalonePass.trim() || passInput.trim() || (unlocked ? (await window.wangcontrol?.vaultSecretGet?.('sync_passphrase')) || '' : '');
+    const pass =
+      standalonePass.trim() ||
+      passInput.trim() ||
+      (unlocked ? (await window.wangcontrol?.vaultSecretGet?.('sync_passphrase')) || '' : '');
     if (!pass) {
       showMsg('err', '请先在下方「解密/加密密码」输入框填写该备份文件的同步主密码');
       return;
@@ -180,7 +184,10 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
   };
 
   const handleRestoreMirror = async () => {
-    const pass = standalonePass.trim() || passInput.trim() || (unlocked ? (await window.wangcontrol?.vaultSecretGet?.('sync_passphrase')) || '' : '');
+    const pass =
+      standalonePass.trim() ||
+      passInput.trim() ||
+      (unlocked ? (await window.wangcontrol?.vaultSecretGet?.('sync_passphrase')) || '' : '');
     if (!pass) {
       showMsg('err', '请先填写解密主密码，再从本地云盘目录恢复');
       return;
@@ -196,14 +203,14 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
       ? `自动同步中 · rev #${meta.lastRev || 0}`
       : meta.enabled
       ? '已开启 · 待解锁'
-      : '未开启自动同步';
+      : '未开启';
 
   return (
     <>
       {feedback && (
         <div
           className={`modal-feedback ${feedback.kind === 'err' ? 'err' : feedback.kind === 'ok' ? 'ok' : ''}`}
-          style={{ marginTop: 0, marginBottom: 12 }}
+          style={{ margin: 0 }}
         >
           {feedback.text}
         </div>
@@ -213,8 +220,8 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
       <div className="settings-group-card">
         <div className="settings-card-header" style={{ marginBottom: 8 }}>
           <div className="settings-group-title" style={{ marginBottom: 0 }}>
-            <ShieldCheck size={14} color="#34d399" />
-            <span>端到端加密自动同步（Mac ↔ Win 秒级实时互推）</span>
+            <ShieldCheck size={14} color="#34d399" style={{ flexShrink: 0 }} />
+            <span>端到端加密自动同步</span>
           </div>
           <span className={`badge ${statusTone}`} style={{ fontVariantNumeric: 'tabular-nums' }}>
             {statusText}
@@ -222,46 +229,27 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
         </div>
 
         <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.55 }}>
-          本地使用 <b>PBKDF2-SHA256 (310,000 次) + AES-256-GCM</b> 加密全部中转节点、主机密钥、手动主机、分组排序、大屏设置与内网穿透书签；中转 VPS 与 Google 云盘仅存密文，绝不触碰明文。本机解锁状态安全保存在系统钥匙串 / Windows DPAPI 中。
+          本地使用 <b>PBKDF2-SHA256 + AES-256-GCM</b> 加密全部中转节点、主机密钥、分组排序、监控大屏与内网穿透书签；中转 VPS 与云盘只存密文。解锁状态安全保管在系统钥匙串 / DPAPI 中。
         </div>
 
         {meta.enabled && unlocked ? (
           <>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr auto',
-                gap: 10,
-                alignItems: 'center',
-                padding: '10px 12px',
-                borderRadius: 10,
-                background: 'rgba(15, 23, 42, 0.45)',
-                border: '1px solid rgba(148, 163, 184, 0.14)',
-                marginBottom: 10,
-              }}
-            >
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: '#e2e8f0', fontVariantNumeric: 'tabular-nums' }}>
-                  当前版本 rev #{meta.lastRev || 0} · 上次同步：{formatSyncTime(meta.lastSyncAt)}
+            <div className="sync-status-panel">
+              <div className="sync-status-meta-row">
+                <div className="sync-status-meta-left">
+                  <span className="sync-status-rev-tag">rev #{meta.lastRev || 0}</span>
+                  <span>上次同步：{formatSyncTime(meta.lastSyncAt)}</span>
                 </div>
-                <div
-                  style={{
-                    fontSize: 11.5,
-                    color: 'var(--text-secondary)',
-                    marginTop: 2,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  最近变更来源：{meta.lastUpdatedBy || meta.clientLabel}
-                </div>
+                <span className="sync-status-source" title={meta.lastUpdatedBy || meta.clientLabel}>
+                  来源：{meta.lastUpdatedBy || meta.clientLabel}
+                </span>
               </div>
-              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+
+              <div className="sync-status-actions">
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  style={{ width: 92, justifyContent: 'center' }}
+                  style={{ width: 96, justifyContent: 'center' }}
                   disabled={busy}
                   onClick={() => void handleSyncNow()}
                 >
@@ -271,15 +259,17 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                 <button
                   type="button"
                   className="btn btn-sm"
+                  style={{ width: 108, justifyContent: 'center' }}
                   disabled={busy}
                   onClick={() => setChangingPass((v) => !v)}
                 >
                   <KeyRound size={12} />
-                  改主密码
+                  修改主密码
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
+                  style={{ width: 94, justifyContent: 'center' }}
                   disabled={busy}
                   title="清除本机钥匙串中的主密码并暂停自动同步"
                   onClick={() => {
@@ -288,16 +278,17 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                   }}
                 >
                   <Lock size={12} />
-                  暂停
+                  暂停同步
                 </button>
               </div>
             </div>
 
             {changingPass && (
               <div className="field" style={{ marginBottom: 10 }}>
-                <label>输入新的同步主密码（会立即重新加密并推送到所有同步目标）</label>
+                <label>输入新的同步主密码（立即重新加密并推送到所有同步目标）</label>
                 <div className="secret-input-row">
                   <input
+                    className="glass-input"
                     style={{ flex: 1 }}
                     type={showNewPass ? 'text' : 'password'}
                     value={newPassInput}
@@ -310,6 +301,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
+                    style={{ width: 88, justifyContent: 'center' }}
                     disabled={busy || newPassInput.trim().length < 4}
                     onClick={() => void handleChangePass()}
                   >
@@ -319,74 +311,81 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', marginBottom: 10 }}>
-              <div className="field" style={{ flex: 1, marginBottom: 0 }}>
-                <label>本机标识名（用于识别是谁更新了云端配置）</label>
-                <input
-                  value={labelDraft}
-                  onChange={(e) => setLabelDraft(e.target.value)}
-                  onBlur={() => {
-                    const clean = labelDraft.trim();
-                    if (clean && clean !== meta.clientLabel) {
-                      vaultSync.updateMeta({ clientLabel: clean });
-                    }
-                  }}
-                  placeholder="如 MacBook-Pro (macOS)"
-                />
-              </div>
+            <div className="field" style={{ marginBottom: 10 }}>
+              <label>本机标识名（用于区分哪台电脑更新了配置）</label>
+              <input
+                className="glass-input"
+                value={labelDraft}
+                onChange={(e) => setLabelDraft(e.target.value)}
+                onBlur={() => {
+                  const clean = labelDraft.trim();
+                  if (clean && clean !== meta.clientLabel) {
+                    vaultSync.updateMeta({ clientLabel: clean });
+                  }
+                }}
+                placeholder="如 MacBook-Pro (macOS)"
+              />
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={meta.autoRelay}
-                  onChange={(e) => vaultSync.updateMeta({ autoRelay: e.target.checked })}
-                />
-                <span>
-                  自动镜像到全部已启用中转 VPS（当前 {enabledRelayCount} 台 · 支持 WebSocket 秒级热同步）
+            <div className="sync-toggle-list">
+              <label className="sync-toggle-row">
+                <div className="sync-toggle-text">
+                  <span className="sync-toggle-title">多中转 VPS 自动镜像（秒级热推送）</span>
+                  <span className="sync-toggle-sub">
+                    当前已启用 {enabledRelayCount} 台中转 · 任意一端修改后自动推送并实时热更新
+                  </span>
+                </div>
+                <span className={`sync-switch ${meta.autoRelay ? 'checked' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={meta.autoRelay}
+                    onChange={(e) => vaultSync.updateMeta({ autoRelay: e.target.checked })}
+                  />
+                  <span className="sync-switch-knob" />
                 </span>
               </label>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 12.5,
-                  cursor: gdriveStatus.connected ? 'pointer' : 'not-allowed',
-                  opacity: gdriveStatus.connected ? 1 : 0.6,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={meta.autoGDrive && gdriveStatus.connected}
-                  disabled={!gdriveStatus.connected}
-                  onChange={(e) => vaultSync.updateMeta({ autoGDrive: e.target.checked })}
-                />
-                <span>配置变更时顺手自动备份到 Google 云盘{gdriveStatus.email ? `（${gdriveStatus.email}）` : '（需下方先登录）'}</span>
+
+              <label className={`sync-toggle-row ${gdriveStatus.connected ? '' : 'disabled'}`}>
+                <div className="sync-toggle-text">
+                  <span className="sync-toggle-title">同步时顺手备份到 Google 云盘</span>
+                  <span className="sync-toggle-sub">
+                    {gdriveStatus.connected
+                      ? `已绑定 ${gdriveStatus.email || 'Google 账号'} · 自动更新云端密文`
+                      : '请先在下方「Google 云盘备份与恢复」中授权登录'}
+                  </span>
+                </div>
+                <span className={`sync-switch ${meta.autoGDrive && gdriveStatus.connected ? 'checked' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={meta.autoGDrive && gdriveStatus.connected}
+                    disabled={!gdriveStatus.connected}
+                    onChange={(e) => vaultSync.updateMeta({ autoGDrive: e.target.checked })}
+                  />
+                  <span className="sync-switch-knob" />
+                </span>
               </label>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 12.5,
-                  cursor: meta.mirrorDir ? 'pointer' : 'not-allowed',
-                  opacity: meta.mirrorDir ? 1 : 0.6,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={meta.autoMirrorDir && Boolean(meta.mirrorDir)}
-                  disabled={!meta.mirrorDir}
-                  onChange={(e) => vaultSync.updateMeta({ autoMirrorDir: e.target.checked })}
-                />
-                <span>配置变更时自动双写到本地云盘同步目录{meta.mirrorDir ? '' : '（需下方先选目录）'}</span>
+
+              <label className={`sync-toggle-row ${meta.mirrorDir ? '' : 'disabled'}`}>
+                <div className="sync-toggle-text">
+                  <span className="sync-toggle-title">同步时自动双写到本地网盘目录</span>
+                  <span className="sync-toggle-sub">
+                    {meta.mirrorDir ? meta.mirrorDir : '请先在下方选择 iCloud Drive / Google Drive / OneDrive 目录'}
+                  </span>
+                </div>
+                <span className={`sync-switch ${meta.autoMirrorDir && Boolean(meta.mirrorDir) ? 'checked' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={meta.autoMirrorDir && Boolean(meta.mirrorDir)}
+                    disabled={!meta.mirrorDir}
+                    onChange={(e) => vaultSync.updateMeta({ autoMirrorDir: e.target.checked })}
+                  />
+                  <span className="sync-switch-knob" />
+                </span>
               </label>
             </div>
 
             {relayResults.length > 0 && (
-              <div className="vps-relay-pill-list" style={{ marginTop: 6 }}>
+              <div className="vps-relay-pill-list" style={{ marginTop: 4 }}>
                 <span className="vps-relay-pill-label">中转镜像状态：</span>
                 {relayResults.map((r) => (
                   <span
@@ -418,10 +417,11 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
           </>
         ) : (
           <>
-            <div className="field" style={{ marginBottom: 8 }}>
+            <div className="field" style={{ marginBottom: 0 }}>
               <label>设置或输入同步主密码（Mac 与 Windows 填同一密码即可自动互通）</label>
               <div className="secret-input-row">
                 <input
+                  className="glass-input"
                   style={{
                     flex: 1,
                     fontFamily: showPass ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined,
@@ -429,7 +429,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                   type={showPass ? 'text' : 'password'}
                   value={passInput}
                   onChange={(e) => setPassInput(e.target.value)}
-                  placeholder="至少 4 位强密码（如常用主密码或点右侧随机生成）"
+                  placeholder="至少 4 位强密码（或点右侧随机生成）"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !busy) void handleEnableOrUnlock('auto');
                   }}
@@ -451,7 +451,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  style={{ width: 118, justifyContent: 'center' }}
+                  style={{ width: 112, justifyContent: 'center' }}
                   disabled={busy || passInput.trim().length < 4}
                   onClick={() => void handleEnableOrUnlock('auto')}
                 >
@@ -480,14 +480,14 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                     ? ` · 含 ${pendingRemote.summary.relay_count} 台中转 / ${pendingRemote.summary.secret_count} 条主机密钥 / ${pendingRemote.summary.tunnel_count} 条穿透书签`
                     : ''}
                 </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <div className="sync-action-group">
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
                     disabled={busy}
                     onClick={() => void handleEnableOrUnlock('merge')}
                   >
-                    智能合并（推荐，保留双方密钥）
+                    智能合并（推荐）
                   </button>
                   <button
                     type="button"
@@ -495,7 +495,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                     disabled={busy}
                     onClick={() => void handleEnableOrUnlock('pull')}
                   >
-                    以云端完整覆盖本机
+                    以云端覆盖本机
                   </button>
                   <button
                     type="button"
@@ -516,37 +516,26 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
       <div className="settings-group-card">
         <div className="settings-card-header" style={{ marginBottom: 8 }}>
           <div className="settings-group-title" style={{ marginBottom: 0 }}>
-            <Cloud size={14} color="#60a5fa" />
-            <span>Google 云盘备份与恢复（Gmail 登录授权）</span>
+            <Cloud size={14} color="#60a5fa" style={{ flexShrink: 0 }} />
+            <span>Google 云盘备份与恢复</span>
           </div>
           <span className={`badge ${gdriveStatus.connected ? 'badge-green' : 'badge-muted'}`}>
-            {gdriveStatus.connected ? '已连接' : '未连接'}
+            {gdriveStatus.connected ? '已授权' : '未连接'}
           </span>
         </div>
 
-        <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.5 }}>
-          仅申请 Google <b>drive.file</b> 最小权限（只读写 WANG Control 自己生成的加密文件 <code>wangcontrol-vault.wangvault</code>，无法查看你云盘内任何其他文件）。换全新电脑时可免填中转地址，直接登录 Gmail 输主密码一键恢复！
+        <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.55 }}>
+          仅申请 <b>drive.file</b> 最小权限（只读写 <code>wangcontrol-vault.wangvault</code> 密文文件，无法读取云盘其他内容）。换全新电脑时可免填中转，登录 Gmail 输主密码一键恢复。
         </div>
 
         {gdriveStatus.connected ? (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              flexWrap: 'wrap',
-              padding: '9px 12px',
-              borderRadius: 10,
-              background: 'rgba(16, 185, 129, 0.08)',
-              border: '1px solid rgba(52, 211, 153, 0.25)',
-            }}
-          >
+          <div className="sync-gdrive-connected">
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
               <CheckCircle2 size={14} color="#34d399" style={{ flexShrink: 0 }} />
               <span
                 style={{
                   fontSize: 12.5,
+                  fontWeight: 500,
                   color: '#e2e8f0',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
@@ -556,10 +545,11 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                 {gdriveStatus.email || '已授权 Google 账号'}
               </span>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <div className="sync-action-group">
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
+                style={{ width: 96, justifyContent: 'center' }}
                 disabled={busy}
                 onClick={() => void handleBackupGDrive()}
               >
@@ -569,6 +559,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
               <button
                 type="button"
                 className="btn btn-sm"
+                style={{ width: 108, justifyContent: 'center' }}
                 disabled={busy}
                 onClick={() => void handleRestoreGDrive()}
               >
@@ -578,6 +569,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
               <button
                 type="button"
                 className="btn btn-sm"
+                style={{ width: 92, justifyContent: 'center' }}
                 disabled={busy}
                 onClick={() => {
                   void vaultSync.disconnectGDrive();
@@ -590,10 +582,11 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
           </div>
         ) : (
           <>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+            <div style={{ display: 'flex', gap: 10, marginBottom: 10 }}>
               <div className="field" style={{ flex: 1.35, marginBottom: 0 }}>
-                <label>Google OAuth 客户端 ID (Client ID)</label>
+                <label>Google 客户端 ID (Client ID)</label>
                 <input
+                  className="glass-input"
                   value={gdClientId}
                   onChange={(e) => setGdClientId(e.target.value)}
                   placeholder="xxxxxx.apps.googleusercontent.com"
@@ -604,6 +597,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                 <label>客户端密钥 (Client Secret)</label>
                 <div className="secret-input-row">
                   <input
+                    className="glass-input"
                     style={{ flex: 1, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 11.5 }}
                     type={showGdSecret ? 'text' : 'password'}
                     value={gdClientSecret}
@@ -617,44 +611,30 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setShowGdGuide((v) => !v)}
-              >
+            <div className="sync-action-row">
+              <button type="button" className="btn btn-sm" onClick={() => setShowGdGuide((v) => !v)}>
                 {showGdGuide ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                2 分钟免费获取自有 Google OAuth 凭证指引
+                2 分钟获取 Google OAuth 凭证指引
               </button>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
+                style={{ width: 172, justifyContent: 'center' }}
                 disabled={busy || !gdClientId.trim()}
                 onClick={() => void handleConnectGDrive()}
               >
                 <Globe size={12} />
-                {busy ? '等待浏览器授权...' : '使用 Google 账号登录授权'}
+                {busy ? '等待浏览器授权...' : '使用 Google 账号授权'}
               </button>
             </div>
 
             {showGdGuide && (
-              <div
-                style={{
-                  marginTop: 10,
-                  padding: '10px 12px',
-                  borderRadius: 10,
-                  background: 'rgba(15, 23, 42, 0.5)',
-                  border: '1px solid rgba(148, 163, 184, 0.16)',
-                  fontSize: 11.5,
-                  color: '#cbd5e1',
-                  lineHeight: 1.65,
-                }}
-              >
-                <div>1. 打开 Google Cloud 控制台新建免费项目，并在「API 和服务 → 库」中启用 <b>Google Drive API</b>。</div>
-                <div>2. 进入「OAuth 同意屏幕」选 <b>外部</b>，填写应用名后点 <b>发布应用（生产模式）</b>（仅用最小权限，免费免审核，且永久不 7 天过期）。</div>
-                <div>3. 进入「凭据 → 创建凭据 → OAuth 客户端 ID」，应用类型选 <b>桌面应用（Desktop app）</b>。</div>
-                <div>4. 复制生成的 <b>客户端 ID</b> 和 <b>客户端密钥</b> 填到上方即可（该凭证也会随配置库同步，第二台电脑无需再填）。</div>
-                <div style={{ marginTop: 6 }}>
+              <div className="sync-guide-box">
+                <div>1. 打开 Google Cloud 控制台新建免费项目，并在「API 和服务 → 库」启用 <b>Google Drive API</b>。</div>
+                <div>2. 进入「OAuth 同意屏幕」选 <b>外部</b>，填应用名后点击 <b>发布应用（生产模式）</b>（最小权限免费免审核，永久不过期）。</div>
+                <div>3. 进入「凭据 → 创建凭据 → OAuth 客户端 ID」，类型选 <b>桌面应用（Desktop app）</b>。</div>
+                <div>4. 复制 <b>客户端 ID</b> 与 <b>客户端密钥</b> 填到上方（凭证会随配置库同步，第二台电脑免重复填写）。</div>
+                <div style={{ marginTop: 8 }}>
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -674,37 +654,27 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
 
       {/* Card 3: Local Cloud Folder Auto-Mirror & Offline .wangvault Export/Import */}
       <div className="settings-group-card">
-        <div className="settings-group-title" style={{ marginBottom: 6 }}>
-          <FolderOpen size={14} color="#fb923c" />
-          <span>本地网盘目录自动双写 & 离线加密文件备份（.wangvault）</span>
-        </div>
-        <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.5 }}>
-          免登录、永不过期：可将本机 Google Drive 桌面版 / iCloud Drive / OneDrive 目录设为镜像文件夹，每次配置变动自动写入加密文件；也可随时手动导出/导入 <code>.wangvault</code> 备份文件。
+        <div className="settings-card-header" style={{ marginBottom: 8 }}>
+          <div className="settings-group-title" style={{ marginBottom: 0 }}>
+            <FolderOpen size={14} color="#fb923c" style={{ flexShrink: 0 }} />
+            <span>本地网盘双写与离线备份</span>
+          </div>
+          <span className="badge badge-muted">.wangvault</span>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10 }}>
-          <div
-            style={{
-              flex: 1,
-              minWidth: 0,
-              padding: '6px 10px',
-              borderRadius: 8,
-              background: 'rgba(15, 23, 42, 0.5)',
-              border: '1px solid rgba(148, 163, 184, 0.16)',
-              fontSize: 11.5,
-              color: meta.mirrorDir ? '#e2e8f0' : 'var(--text-secondary)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-            }}
-            title={meta.mirrorDir || '尚未选择本地镜像目录'}
-          >
-            {meta.mirrorDir || '尚未选择自动双写目录（如 iCloud Drive / Google Drive 文件夹）'}
-          </div>
+        <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.55 }}>
+          免登录、永不过期：可将 iCloud Drive / Google Drive 桌面版 / OneDrive 目录设为自动双写目录，也可随时导出或导入加密文件。
+        </div>
+
+        <div className={`sync-path-box ${meta.mirrorDir ? '' : 'empty'}`} title={meta.mirrorDir || '尚未选择本地镜像目录'}>
+          {meta.mirrorDir || '尚未选择本地云盘目录（如 iCloud Drive / Google Drive 文件夹）'}
+        </div>
+
+        <div className="sync-action-group" style={{ marginBottom: 12 }}>
           <button
             type="button"
             className="btn btn-sm"
+            style={{ width: 92, justifyContent: 'center' }}
             disabled={busy}
             onClick={() => {
               void vaultSync.pickMirrorDir().then((r) => {
@@ -717,10 +687,22 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
           </button>
           {meta.mirrorDir && (
             <>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleBackupMirror()}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ width: 88, justifyContent: 'center' }}
+                disabled={busy}
+                onClick={() => void handleBackupMirror()}
+              >
                 立即双写
               </button>
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleRestoreMirror()}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ width: 104, justifyContent: 'center' }}
+                disabled={busy}
+                onClick={() => void handleRestoreMirror()}
+              >
                 从此目录恢复
               </button>
             </>
@@ -729,46 +711,63 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
 
         <div
           style={{
-            display: 'flex',
-            gap: 8,
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            paddingTop: 8,
+            paddingTop: 10,
             borderTop: '1px solid rgba(148, 163, 184, 0.12)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
           }}
         >
           {!unlocked && (
-            <div className="secret-input-row" style={{ flex: 1, minWidth: 180 }}>
+            <div className="secret-input-row">
               <input
+                className="glass-input"
                 style={{ flex: 1 }}
                 type={showStandalonePass ? 'text' : 'password'}
                 value={standalonePass}
                 onChange={(e) => setStandalonePass(e.target.value)}
-                placeholder="加密 / 解密密码（未解锁同步时填写）"
+                placeholder="加密 / 解密密码（未开启自动同步时填写）"
               />
               <button type="button" className="btn btn-sm" onClick={() => setShowStandalonePass((v) => !v)}>
                 {showStandalonePass ? <EyeOff size={12} /> : <Eye size={12} />}
               </button>
             </div>
           )}
-          <select
-            className="select-sm"
-            value={restoreMode}
-            onChange={(e) => setRestoreMode(e.target.value as 'merge' | 'replace')}
-            title="恢复或导入时的合并策略"
-            style={{ width: 132 }}
-          >
-            <option value="merge">恢复策略：智能合并</option>
-            <option value="replace">恢复策略：完整覆盖</option>
-          </select>
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void handleExportFile()}>
-            <Upload size={12} />
-            导出加密文件
-          </button>
-          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleImportFile()}>
-            <Download size={12} />
-            导入加密文件
-          </button>
+
+          <div className="sync-action-row">
+            <select
+              className="select-sm"
+              value={restoreMode}
+              onChange={(e) => setRestoreMode(e.target.value as 'merge' | 'replace')}
+              title="恢复或导入时的合并策略"
+              style={{ width: 162 }}
+            >
+              <option value="merge">恢复策略：智能合并</option>
+              <option value="replace">恢复策略：完整覆盖</option>
+            </select>
+            <div className="sync-action-group">
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ width: 118, justifyContent: 'center' }}
+                disabled={busy}
+                onClick={() => void handleExportFile()}
+              >
+                <Upload size={12} />
+                导出加密文件
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ width: 118, justifyContent: 'center' }}
+                disabled={busy}
+                onClick={() => void handleImportFile()}
+              >
+                <Download size={12} />
+                导入加密文件
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </>
