@@ -27,7 +27,7 @@ static WCTrayController *gTray = nil;
 @implementation WCTrayController
 
 - (void)setup {
-    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableLength];
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     if (self.statusItem.button) {
         NSImage *img = nil;
         if (@available(macOS 11.0, *)) {

@@ -3,8 +3,8 @@
 package input
 
 /*
-#cgo CFLAGS: -x objective-c -fobjc-arc -mmacosx-version-min=12.3
-#cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework Foundation -mmacosx-version-min=12.3
+#cgo CFLAGS: -x objective-c -fobjc-arc -mmacosx-version-min=13.0
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework Foundation -mmacosx-version-min=13.0
 #include "input_darwin.h"
 */
 import "C"

@@ -3,8 +3,8 @@
 package capture
 
 /*
-#cgo CFLAGS: -x objective-c -fobjc-arc -mmacosx-version-min=12.3
-#cgo LDFLAGS: -framework AppKit -framework ApplicationServices -framework CoreFoundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework Foundation -framework IOKit -framework IOSurface -framework ScreenCaptureKit -framework VideoToolbox -mmacosx-version-min=12.3
+#cgo CFLAGS: -x objective-c -fobjc-arc -mmacosx-version-min=13.0
+#cgo LDFLAGS: -framework AppKit -framework ApplicationServices -framework CoreFoundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework Foundation -framework IOKit -framework IOSurface -framework ScreenCaptureKit -framework VideoToolbox -mmacosx-version-min=13.0
 #include "screen_darwin.h"
 #include <stdlib.h>
 */
