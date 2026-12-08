@@ -210,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
-  const [appVersion, setAppVersion] = useState('1.0.7');
+  const [appVersion, setAppVersion] = useState('1.0.8');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
   const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
@@ -496,6 +496,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return Boolean(v && targetAgentVer && isVersionOlder(v, targetAgentVer));
   });
   const readyOutdatedHosts = outdatedHosts.filter((h) => h.online && (h.connected || h.hasKey));
+
+  // If a slow host reported a transient timeout but subsequently reconnected on the latest version,
+  // automatically reconcile the batch feedback banner so no stale red error contradicts green rows.
+  useEffect(() => {
+    if (
+      !batchUpgrading &&
+      batchUpgradeFeedback?.kind === 'err' &&
+      hostUpgradeTargets.length > 0 &&
+      outdatedHosts.length === 0 &&
+      targetAgentVer
+    ) {
+      setBatchUpgradeFeedback({
+        kind: 'ok',
+        text: `全部 ${hostUpgradeTargets.length} 台主机均已确认运行最新版 v${targetAgentVer}`,
+      });
+      setHostUpgradeStates({});
+    }
+  }, [
+    batchUpgrading,
+    batchUpgradeFeedback?.kind,
+    hostUpgradeTargets.length,
+    outdatedHosts.length,
+    targetAgentVer,
+  ]);
 
   const runUpgradeForHost = async (host: HostUpgradeTarget): Promise<{ name: string; ok: boolean; error?: string }> => {
     if (!onUpgradeHost) return { name: host.name, ok: false, error: '当前环境不支持远程升级' };
@@ -1245,7 +1269,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         const isUpToDate = Boolean(curVer && targetAgentVer && !isVersionOlder(curVer, targetAgentVer));
                         const st = hostUpgradeStates[h.id];
                         const effectivePhase =
-                          st?.phase === 'restarting' && isUpToDate ? 'done' : st?.phase;
+                          (st?.phase === 'restarting' || st?.phase === 'error') && isUpToDate ? 'done' : st?.phase;
                         const canSingleUpgrade =
                           Boolean(onUpgradeHost) &&
                           h.online &&

@@ -15,7 +15,7 @@ import {
 } from './lib/connection';
 import { isHomeLanDevice } from './lib/regions';
 import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList } from './lib/relayClient';
-import { normalizeVersion } from './lib/version';
+import { compareVersions, normalizeVersion } from './lib/version';
 import { AppSettings, LanProbeStatus, ManualDevice, OpenTab, RelayEntry, RouteMode } from './types';
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
@@ -196,6 +196,8 @@ export const App: React.FC = () => {
   const [appVersion, setAppVersion] = useState<string>('');
   const [latestReleaseVersion, setLatestReleaseVersion] = useState<string>('');
   const [liveAgentVersions, setLiveAgentVersions] = useState<Record<string, string>>({});
+  const liveAgentVersionsRef = useRef<Record<string, string>>({});
+  liveAgentVersionsRef.current = liveAgentVersions;
   const sessionRegistryRef = useRef<
     Map<
       string,
@@ -1097,11 +1099,29 @@ export const App: React.FC = () => {
     ): Promise<AgentUpgradeOutcome> => {
       const repo = settings.githubRepo || DEFAULT_GITHUB_REPO;
       const token = settings.githubToken || '';
+      const targetVer = normalizeVersion(latestReleaseVersion || appVersion);
+      const readLiveVersion = (): string => {
+        const live = liveAgentVersionsRef.current[deviceId];
+        const cur = lanPollDevicesRef.current.find((d) => d.id === deviceId);
+        return normalizeVersion(live || cur?.version || '');
+      };
 
       const existingUpgradeFn = remoteUpgradeMapRef.current.get(deviceId);
       if (existingUpgradeFn) {
         onStage?.('upgrading');
         const res = await existingUpgradeFn(repo, token, false);
+        if (!res.ok && targetVer) {
+          const curVer = readLiveVersion();
+          if (curVer && compareVersions(curVer, targetVer) >= 0) {
+            return {
+              ok: true,
+              updated: true,
+              restarting: false,
+              version: curVer,
+              message: `已确认升级至 v${curVer}`,
+            };
+          }
+        }
         if (res.ok && res.restarting) {
           window.setTimeout(() => void scanLan(true), 7500);
         }
@@ -1125,6 +1145,8 @@ export const App: React.FC = () => {
         githubRepo: repo,
         githubToken: token,
         force: false,
+        targetVersion: targetVer,
+        getLiveVersion: readLiveVersion,
         onStage,
       });
       if (res.ok && res.restarting) {
@@ -1132,7 +1154,7 @@ export const App: React.FC = () => {
       }
       return res;
     },
-    [allDevices, deviceSecrets, enabledRelays, settings.githubRepo, settings.githubToken, settings.relayUrl, settings.relaySecret, scanLan]
+    [allDevices, appVersion, deviceSecrets, enabledRelays, latestReleaseVersion, settings.githubRepo, settings.githubToken, settings.relayUrl, settings.relaySecret, scanLan]
   );
 
   const handleSyncRelaysToHosts = useCallback(

@@ -24,6 +24,7 @@ import {
   TrafficConfigUpdate,
 } from './protocol';
 import { normalizeRelayKey } from './relayClient';
+import { compareVersions, normalizeVersion } from './version';
 import { MainWSEvent, RouteMode } from '../types';
 
 export type SessionStatus =
@@ -1349,6 +1350,8 @@ export function runHeadlessAgentUpgrade(params: {
   githubRepo: string;
   githubToken: string;
   force?: boolean;
+  targetVersion?: string;
+  getLiveVersion?: () => string;
   onStage?: (stage: 'connecting' | 'upgrading') => void;
 }): Promise<AgentUpgradeOutcome> {
   return new Promise((resolve) => {
@@ -1356,11 +1359,30 @@ export function runHeadlessAgentUpgrade(params: {
     let upgradeSent = false;
     const reqId = `bupg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let sess: WangControlSession | null = null;
+    let versionPollTimer: number | null = null;
+    const initialVer = normalizeVersion(params.device.version);
+    const targetVer = normalizeVersion(params.targetVersion);
+
+    const checkConfirmedVersion = (candidate?: string): string | null => {
+      const norm = normalizeVersion(candidate);
+      if (!norm) return null;
+      if (targetVer) {
+        return compareVersions(norm, targetVer) >= 0 ? norm : null;
+      }
+      if (initialVer) {
+        return compareVersions(norm, initialVer) > 0 ? norm : null;
+      }
+      return null;
+    };
 
     const finish = (outcome: AgentUpgradeOutcome) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      if (versionPollTimer !== null) {
+        window.clearInterval(versionPollTimer);
+        versionPollTimer = null;
+      }
       try {
         sess?.disconnect();
       } catch {
@@ -1370,9 +1392,37 @@ export function runHeadlessAgentUpgrade(params: {
       resolve(outcome);
     };
 
+    const startVersionWatcher = () => {
+      if (versionPollTimer !== null || !params.getLiveVersion) return;
+      versionPollTimer = window.setInterval(() => {
+        if (settled) return;
+        const confirmed = checkConfirmedVersion(params.getLiveVersion?.());
+        if (confirmed) {
+          finish({
+            ok: true,
+            updated: true,
+            restarting: false,
+            version: confirmed,
+            message: `已确认升级至 v${confirmed}`,
+          });
+        }
+      }, 1500);
+    };
+
     const timer = window.setTimeout(() => {
-      finish({ ok: false, error: '等待远程主机升级超时（90s）' });
-    }, 90000);
+      const confirmed = checkConfirmedVersion(params.getLiveVersion?.());
+      if (confirmed) {
+        finish({
+          ok: true,
+          updated: true,
+          restarting: false,
+          version: confirmed,
+          message: `已确认升级至 v${confirmed}`,
+        });
+        return;
+      }
+      finish({ ok: false, error: '等待远程主机升级超时（150s）' });
+    }, 150000);
 
     params.onStage?.('connecting');
     sess = new WangControlSession(
@@ -1390,6 +1440,7 @@ export function runHeadlessAgentUpgrade(params: {
           if (st === 'connected' && !upgradeSent) {
             upgradeSent = true;
             params.onStage?.('upgrading');
+            startVersionWatcher();
             sess?.sendConfig({
               display_index: 0,
               quality: 48,
@@ -1401,11 +1452,35 @@ export function runHeadlessAgentUpgrade(params: {
             return;
           }
           if (st === 'error') {
+            const confirmed = upgradeSent ? checkConfirmedVersion(params.getLiveVersion?.()) : null;
+            if (confirmed) {
+              finish({
+                ok: true,
+                updated: true,
+                restarting: false,
+                version: confirmed,
+                message: `已确认升级至 v${confirmed}`,
+              });
+              return;
+            }
             finish({ ok: false, error: detail || '连接远程主机失败' });
             return;
           }
           if (st === 'reconnecting' && !upgradeSent) {
             finish({ ok: false, error: detail || '无法连接到远程主机' });
+          }
+        },
+        onHostInfo: (info) => {
+          if (settled || !upgradeSent) return;
+          const confirmed = checkConfirmedVersion(info?.agent_version);
+          if (confirmed) {
+            finish({
+              ok: true,
+              updated: true,
+              restarting: false,
+              version: confirmed,
+              message: `已确认升级至 v${confirmed}`,
+            });
           }
         },
         onControlResp: (resp) => {

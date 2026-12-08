@@ -230,6 +230,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const confirmDisconnectTimerRef = useRef<number | null>(null);
   const [upgradingAgent, setUpgradingAgent] = useState(false);
+  const pendingUpgradeRef = useRef<{
+    reqId: string;
+    initialVer: string;
+    timer: number;
+    resolve: (outcome: AgentUpgradeOutcome) => void;
+  } | null>(null);
   const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
   const [checkingLatestRelease, setCheckingLatestRelease] = useState(false);
   const [modalLatestRelease, setModalLatestRelease] = useState('');
@@ -500,6 +506,19 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (gotVer) {
             hostVersionRef.current = gotVer;
             onAgentVersionChange?.(deviceRef.current.id, info.agent_version);
+            const pu = pendingUpgradeRef.current;
+            if (pu && (!pu.initialVer || compareVersions(gotVer, pu.initialVer) > 0)) {
+              window.clearTimeout(pu.timer);
+              pendingControlRef.current.delete(pu.reqId);
+              pendingUpgradeRef.current = null;
+              pu.resolve({
+                ok: true,
+                updated: true,
+                restarting: false,
+                version: gotVer,
+                message: `已确认升级至 v${gotVer}`,
+              });
+            }
           }
           if (info.display_scale && info.display_scale > 0) {
             setWinScalePct(info.display_scale);
@@ -837,13 +856,32 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
       }
       const reqId = `bupg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const initialVer = normalizeVersion(hostVersionRef.current || deviceRef.current.version);
       return new Promise((resolve) => {
         const timer = window.setTimeout(() => {
           pendingControlRef.current.delete(reqId);
-          resolve({ ok: false, error: '等待远程主机升级超时（90s）' });
-        }, 90000);
+          if (pendingUpgradeRef.current?.reqId === reqId) {
+            pendingUpgradeRef.current = null;
+          }
+          const latestVer = normalizeVersion(hostVersionRef.current);
+          if (latestVer && initialVer && compareVersions(latestVer, initialVer) > 0) {
+            resolve({
+              ok: true,
+              updated: true,
+              restarting: false,
+              version: latestVer,
+              message: `已确认升级至 v${latestVer}`,
+            });
+            return;
+          }
+          resolve({ ok: false, error: '等待远程主机升级超时（150s）' });
+        }, 150000);
+        pendingUpgradeRef.current = { reqId, initialVer, timer, resolve };
         pendingControlRef.current.set(reqId, (resp) => {
           clearTimeout(timer);
+          if (pendingUpgradeRef.current?.reqId === reqId) {
+            pendingUpgradeRef.current = null;
+          }
           resolve({
             ok: resp.ok,
             updated: resp.updated,
