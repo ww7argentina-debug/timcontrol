@@ -6,6 +6,7 @@ import {
   File,
   Folder,
   FolderPlus,
+  FolderUp,
   HardDrive,
   RefreshCw,
   ShieldAlert,
@@ -14,7 +15,17 @@ import {
   X,
 } from 'lucide-react';
 import { WangControlSession } from '../lib/connection';
-import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
+import {
+  buildBatchDoneSummary,
+  buildUploadBatchFromFileList,
+  captureDroppedPayload,
+  ExpandedUploadBatch,
+  expandDroppedPayload,
+  joinRemoteRelativePath,
+  sanitizeRemoteFileName,
+  streamUploadFile,
+  supportsBinaryUpload,
+} from '../lib/fileUpload';
 import { base64ToBytes, FileChunkAck, FileEntry, FileResp } from '../lib/protocol';
 
 interface FileManagerProps {
@@ -96,6 +107,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const [creatingDir, setCreatingDir] = useState(false);
   const [newDirName, setNewDirName] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const uploadAbortRef = useRef(false);
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
@@ -250,13 +262,12 @@ export const FileManager: React.FC<FileManagerProps> = ({
     });
   };
 
-  const uploadFiles = async (fileList: FileList | File[]) => {
+  const uploadBatch = async (batch: ExpandedUploadBatch) => {
     if (!session || !currentPath) return;
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
+    const { files, mkdirDirs, totalBytes } = batch;
+    if (files.length === 0 && mkdirDirs.length === 0) return;
 
     const targetDir = currentPath;
-    const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
     const startedAt = performance.now();
     const isWin = remoteOS === 'windows' || targetDir.includes('\\');
     const useBin = supportsBinaryUpload(agentVersion);
@@ -267,12 +278,36 @@ export const FileManager: React.FC<FileManagerProps> = ({
     setStatusMsg('');
 
     try {
+      // Step 1: Create top-level dropped folders and empty nested subfolders first
+      for (let d = 0; d < mkdirDirs.length; d++) {
+        if (uploadAbortRef.current) break;
+        const dirParts = mkdirDirs[d];
+        const remoteDirPath = joinRemoteRelativePath(targetDir, dirParts, isWin);
+        const mkResp = await sendUploadReqAndWait({ op: 'mkdir', path: remoteDirPath }, 30000);
+        if (!mkResp.ok) {
+          throw new Error(mkResp.error || `无法创建远程目录 ${dirParts.join('/')}`);
+        }
+        // Immediately reveal newly created top-level folder in the directory list!
+        if (dirParts.length === 1 && currentPathRef.current === targetDir) {
+          const safeDirName = sanitizeRemoteFileName(dirParts[0], isWin);
+          const dirEntry: FileEntry = {
+            name: safeDirName,
+            path: remoteDirPath,
+            is_dir: true,
+            size: 0,
+            mod_time: Math.floor(Date.now() / 1000),
+          };
+          setEntries((prev) => upsertEntrySorted(prev, dirEntry));
+        }
+      }
+
+      // Step 2: Stream-upload every file preserving its relative folder structure
       for (let i = 0; i < files.length; i++) {
         if (uploadAbortRef.current) break;
-        const file = files[i];
+        const item = files[i];
+        const { file, relativeParts, displayPath } = item;
         const tid = `u${Date.now().toString(36)}-${i}`;
-        const safeName = sanitizeRemoteFileName(file.name, isWin);
-        const remotePath = joinPath(targetDir, safeName);
+        const remotePath = joinRemoteRelativePath(targetDir, relativeParts, isWin);
         const startPct =
           totalBytes > 0
             ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
@@ -289,7 +324,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
           totalBytes,
           speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
           eta: curSpeedNum > 0 ? formatETA(totalBytes - completedBytes, curSpeedNum) : '计算中...',
-          detail: file.name,
+          detail: displayPath,
           pct: startPct,
           cancellable: true,
         });
@@ -323,7 +358,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
               totalBytes,
               speed: formatSpeed(bps),
               eta: formatETA(totalBytes - overallDone, bps),
-              detail: file.name,
+              detail: displayPath,
               pct: totalPct,
               cancellable: true,
             });
@@ -335,8 +370,9 @@ export const FileManager: React.FC<FileManagerProps> = ({
         completedBytes += file.size;
         uploadedCount += 1;
 
-        // Immediately reveal each finished file in the directory list without waiting for the whole batch!
-        if (currentPathRef.current === targetDir) {
+        // Immediately reveal each finished top-level file in the directory list without waiting for the whole batch!
+        if (relativeParts.length === 1 && currentPathRef.current === targetDir) {
+          const safeName = sanitizeRemoteFileName(relativeParts[0], isWin);
           const newEntry: FileEntry = {
             name: safeName,
             path: remotePath,
@@ -367,16 +403,22 @@ export const FileManager: React.FC<FileManagerProps> = ({
       }
 
       const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+      const doneTitle = buildBatchDoneSummary(batch, uploadedCount, '上传');
       setTransfer({
         kind: 'done',
-        title: files.length === 1 ? `上传完成` : `全部 ${files.length} 个文件上传完成`,
-        fileIndex: files.length,
-        fileCount: files.length,
+        title: doneTitle,
+        fileIndex: uploadedCount,
+        fileCount: uploadedCount,
         doneBytes: totalBytes,
         totalBytes,
-        speed: `均速 ${formatSpeed(totalBytes / elapsed)}`,
+        speed: totalBytes > 0 ? `均速 ${formatSpeed(totalBytes / elapsed)}` : '目录已创建',
         eta: `耗时 ${elapsed.toFixed(1)}s`,
-        detail: files.length === 1 ? files[0].name : targetDir,
+        detail:
+          batch.topLevelFolders.length > 0 && uploadedCount > 0
+            ? `共 ${uploadedCount} 个文件 → ${targetDir}`
+            : uploadedCount === 1
+            ? files[0].displayPath
+            : targetDir,
         pct: 100,
       });
       window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 4000);
@@ -395,6 +437,83 @@ export const FileManager: React.FC<FileManagerProps> = ({
         pct: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * 100) : 0,
       });
       window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 6000);
+    }
+  };
+
+  const uploadFiles = async (fileList: FileList | File[]) => {
+    const batch = buildUploadBatchFromFileList(fileList);
+    if (batch.files.length === 0 && batch.mkdirDirs.length === 0) return;
+    await uploadBatch(batch);
+  };
+
+  const handleFileDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (!session || !currentPath) return;
+    const captured = captureDroppedPayload(e.dataTransfer);
+    if (captured.entries.length === 0 && captured.fallbackFiles.length === 0) return;
+
+    uploadAbortRef.current = false;
+    if (captured.hasDirectory) {
+      setTransfer({
+        kind: 'uploading',
+        title: '正在扫描文件夹内容',
+        doneBytes: 0,
+        totalBytes: 0,
+        speed: '扫描中',
+        eta: '计算中...',
+        detail: captured.topLevelNames[0] || '正在读取目录结构...',
+        pct: 0,
+        cancellable: true,
+      });
+    }
+
+    try {
+      const batch = await expandDroppedPayload(captured, {
+        shouldAbort: () => uploadAbortRef.current,
+        onProgress: captured.hasDirectory
+          ? (foundFiles, foundFolders) => {
+              setTransfer({
+                kind: 'uploading',
+                title: '正在扫描文件夹内容',
+                doneBytes: 0,
+                totalBytes: 0,
+                speed: '扫描中',
+                eta: `${foundFolders} 个目录`,
+                detail: `已发现 ${foundFiles} 个文件`,
+                pct: 0,
+                cancellable: true,
+              });
+            }
+          : undefined,
+      });
+
+      if (uploadAbortRef.current) {
+        setTransfer(null);
+        return;
+      }
+
+      if (batch.files.length === 0 && batch.mkdirDirs.length === 0) {
+        setTransfer(null);
+        if (batch.skippedUnreadable > 0) {
+          setStatusMsg(`无法读取拖入的内容（${batch.skippedUnreadable} 项无权限或已失效）`);
+        }
+        return;
+      }
+
+      await uploadBatch(batch);
+    } catch (err) {
+      setTransfer({
+        kind: 'error',
+        title: '读取拖入文件夹失败',
+        doneBytes: 0,
+        totalBytes: 0,
+        speed: '出错',
+        eta: '',
+        detail: err instanceof Error ? err.message : String(err),
+        pct: 0,
+      });
+      window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 5000);
     }
   };
 
@@ -451,10 +570,27 @@ export const FileManager: React.FC<FileManagerProps> = ({
           <FolderPlus size={13} />
           新建文件夹
         </button>
+        <button className="btn btn-sm" onClick={() => folderInputRef.current?.click()}>
+          <FolderUp size={13} />
+          上传文件夹
+        </button>
         <button className="btn btn-sm btn-primary" onClick={() => fileInputRef.current?.click()}>
           <Upload size={13} />
           上传文件
         </button>
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            if (e.target.files?.length) {
+              void uploadFiles(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
         <input
           ref={fileInputRef}
           type="file"
@@ -589,18 +725,12 @@ export const FileManager: React.FC<FileManagerProps> = ({
           setDragOver(true);
         }}
         onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          if (e.dataTransfer.files?.length) {
-            void uploadFiles(e.dataTransfer.files);
-          }
-        }}
+        onDrop={(e) => void handleFileDrop(e)}
       >
         <table className="file-table">
           <thead>
             <tr>
-              <th>名称（支持拖拽本地文件到此处直接上传）</th>
+              <th>名称（支持拖拽本地文件或文件夹到此处直接上传）</th>
               <th style={{ width: 108 }}>大小</th>
               <th style={{ width: 168 }}>修改时间</th>
               <th style={{ width: 100, textAlign: 'right' }}>操作</th>

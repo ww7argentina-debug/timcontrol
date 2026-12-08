@@ -40,7 +40,14 @@ import {
   TransportKind,
 } from '../lib/connection';
 import { getEnabledRelays } from '../lib/relayClient';
-import { sanitizeRemoteFileName, streamUploadFile, supportsBinaryUpload } from '../lib/fileUpload';
+import {
+  buildBatchDoneSummary,
+  captureDroppedPayload,
+  expandDroppedPayload,
+  joinRemoteRelativePath,
+  streamUploadFile,
+  supportsBinaryUpload,
+} from '../lib/fileUpload';
 import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
@@ -2056,53 +2063,88 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       }
     }
 
-    const files: File[] = [];
-    let skippedDirs = 0;
-    const items = e.dataTransfer?.items;
-    if (items && items.length > 0) {
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i];
-        if (it.kind !== 'file') continue;
-        const entry = (it as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.();
-        if (entry?.isDirectory) {
-          skippedDirs += 1;
-          continue;
-        }
-        const f = it.getAsFile();
-        if (f) files.push(f);
-      }
-    } else if (e.dataTransfer?.files) {
-      files.push(...Array.from(e.dataTransfer.files));
-    }
-
-    if (files.length === 0) {
-      if (skippedDirs > 0) {
-        showTimedDropToast(
-          {
-            kind: 'error',
-            title: '暂不支持直接拖拽文件夹到桌面',
-            detail: '请拖入单个或多个文件，或切换到顶部「文件」管理目录',
-          },
-          4500
-        );
-      }
+    // Capture dropped FileSystemEntry handles SYNCHRONOUSLY before any await!
+    const captured = captureDroppedPayload(e.dataTransfer);
+    if (captured.entries.length === 0 && captured.fallbackFiles.length === 0) {
       return;
     }
 
     try {
       dropAbortRef.current = false;
-      const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+      if (captured.hasDirectory) {
+        showTimedDropToast({
+          kind: 'uploading',
+          isTransfer: true,
+          title: '正在扫描文件夹内容',
+          doneBytes: 0,
+          totalBytes: 0,
+          speed: '扫描中',
+          eta: '计算中...',
+          detail: captured.topLevelNames[0] || '正在读取目录结构...',
+          pct: 0,
+        });
+      }
+
+      const batch = await expandDroppedPayload(captured, {
+        shouldAbort: () => dropAbortRef.current,
+        onProgress: captured.hasDirectory
+          ? (foundFiles, foundFolders) => {
+              showTimedDropToast({
+                kind: 'uploading',
+                isTransfer: true,
+                title: '正在扫描文件夹内容',
+                doneBytes: 0,
+                totalBytes: 0,
+                speed: '扫描中',
+                eta: `${foundFolders} 个目录`,
+                detail: `已发现 ${foundFiles} 个文件`,
+                pct: 0,
+              });
+            }
+          : undefined,
+      });
+
+      if (dropAbortRef.current) {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            isTransfer: true,
+            title: '已取消文件复制',
+            speed: '已停止',
+            eta: '',
+            detail: '扫描目录已中止',
+          },
+          3000
+        );
+        return;
+      }
+
+      const { files, mkdirDirs, totalBytes } = batch;
+      if (files.length === 0 && mkdirDirs.length === 0) {
+        if (batch.skippedUnreadable > 0) {
+          showTimedDropToast(
+            {
+              kind: 'error',
+              title: '无法读取拖入的内容',
+              detail: `${batch.skippedUnreadable} 个条目无权限或已失效`,
+            },
+            4500
+          );
+        }
+        return;
+      }
+
       showTimedDropToast({
         kind: 'uploading',
         isTransfer: true,
         title: '正在识别目标文件夹',
-        fileIndex: 1,
+        fileIndex: files.length > 0 ? 1 : 0,
         fileCount: files.length,
         doneBytes: 0,
         totalBytes,
         speed: '准备中',
         eta: '计算中...',
-        detail: files[0].name,
+        detail: files[0]?.displayPath || batch.topLevelFolders[0] || '',
         pct: 0,
       });
 
@@ -2112,18 +2154,28 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       const targetLabel =
         target.kind === 'folder' ? `文件夹「${folderBaseName(targetDir)}」` : '远程桌面';
       const isWin = (hostInfo?.os || tab.device.os) === 'windows' || targetDir.includes('\\');
-      const sep = isWin ? '\\' : '/';
       const useBin = supportsBinaryUpload(hostInfo?.agent_version);
       const startedAt = performance.now();
       let completedBytes = 0;
       let uploaded = 0;
       let lastPaintAt = 0;
 
+      // Step 1: Create top-level dropped folders and empty nested subfolders first
+      for (let d = 0; d < mkdirDirs.length; d++) {
+        if (dropAbortRef.current) break;
+        const destDir = joinRemoteRelativePath(targetDir, mkdirDirs[d], isWin);
+        const mkResp = await sendDropFileReq({ op: 'mkdir', path: destDir }, 30000);
+        if (!mkResp.ok) {
+          throw new Error(mkResp.error || `无法创建远程目录 ${mkdirDirs[d].join('/')}`);
+        }
+      }
+
+      // Step 2: Stream-upload all files preserving exact relative directory hierarchy
       for (let i = 0; i < files.length; i++) {
         if (dropAbortRef.current) break;
-        const file = files[i];
-        const safeName = sanitizeRemoteFileName(file.name, isWin);
-        const destPath = targetDir.endsWith(sep) ? targetDir + safeName : targetDir + sep + safeName;
+        const item = files[i];
+        const { file, relativeParts, displayPath } = item;
+        const destPath = joinRemoteRelativePath(targetDir, relativeParts, isWin);
         const tid = `d${Date.now().toString(36)}-${i}`;
 
         const startPct =
@@ -2143,7 +2195,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           totalBytes,
           speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
           eta: curSpeedNum > 0 ? formatETA(totalBytes - completedBytes, curSpeedNum) : '计算中...',
-          detail: file.name,
+          detail: displayPath,
           pct: startPct,
         });
 
@@ -2177,7 +2229,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               totalBytes,
               speed: formatSpeed(bytesPerSec),
               eta: formatETA(totalBytes - overallDone, bytesPerSec),
-              detail: file.name,
+              detail: displayPath,
               pct: totalPct,
             });
           },
@@ -2209,23 +2261,25 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
       const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
       const avgSpeed = totalBytes > 0 ? formatSpeed(totalBytes / elapsedSec) : '完成';
-      const summary =
-        uploaded === 1
-          ? `已复制到${targetLabel}`
-          : `全部 ${uploaded} 个文件已复制到${targetLabel}`;
-      const extra = skippedDirs > 0 ? `（跳过 ${skippedDirs} 个文件夹）` : '';
+      const summary = buildBatchDoneSummary(batch, uploaded, `复制到${targetLabel}`);
+      const doneDetail =
+        batch.topLevelFolders.length > 0 && uploaded > 0
+          ? `共 ${uploaded} 个文件 → ${targetDir}`
+          : uploaded === 1
+          ? `${files[0].displayPath} → ${targetDir}`
+          : targetDir;
       showTimedDropToast(
         {
           kind: 'done',
           isTransfer: true,
-          title: summary + extra,
+          title: summary,
           fileIndex: uploaded,
           fileCount: uploaded,
           doneBytes: totalBytes,
           totalBytes,
-          speed: `均速 ${avgSpeed}`,
+          speed: totalBytes > 0 ? `均速 ${avgSpeed}` : '目录已创建',
           eta: `耗时 ${elapsedSec.toFixed(1)}s`,
-          detail: uploaded === 1 ? `${files[0].name} → ${targetDir}` : targetDir,
+          detail: doneDetail,
           pct: 100,
         },
         5200
@@ -3105,7 +3159,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         {dragOverDesktop && status === 'connected' && (
           <div className="desktop-drop-banner">
             <Upload size={14} color="#60a5fa" />
-            <span>松手即可加密复制 · 拖进打开的文件夹窗口直传该目录，空白处存桌面</span>
+            <span>松手即可加密复制文件或文件夹 · 拖进打开的文件夹窗口直传该目录，空白处存桌面</span>
           </div>
         )}
       </div>
@@ -3235,7 +3289,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               </div>
 
               <div className="transfer-card-info">
-                <div className="transfer-card-title">{dropToast.title}</div>
+                <div className="transfer-card-title" title={dropToast.title}>{dropToast.title}</div>
                 <div className="transfer-card-sub">
                   {typeof dropToast.fileIndex === 'number' && typeof dropToast.fileCount === 'number' && dropToast.fileCount > 1 && (
                     <span className="transfer-count-pill">
