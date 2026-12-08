@@ -864,17 +864,29 @@ export const App: React.FC = () => {
     [allDevices, deviceSecrets, enabledRelays, settings.relayUrl, settings.relaySecret]
   );
 
-  // Keep open tab display names synchronized when a host is renamed from this or another controller
+  // Keep open tab display names and discovered LAN IPs synchronized with live device updates
   useEffect(() => {
     if (allDevices.length === 0) return;
-    const nameById = new Map(allDevices.map((d) => [d.id, d.name]));
+    const byId = new Map(allDevices.map((d) => [d.id, d]));
     setTabs((prev) => {
       let changed = false;
       const next = prev.map((t) => {
-        const liveName = nameById.get(t.device.id);
-        if (liveName && liveName !== t.device.name) {
+        const live = byId.get(t.device.id);
+        if (!live) return t;
+        const nameChanged = Boolean(live.name && live.name !== t.device.name);
+        const oldLan = (t.device.lan_ips || []).join(',');
+        const newLan = (live.lan_ips || []).join(',');
+        const lanChanged = Boolean(newLan && newLan !== oldLan);
+        if (nameChanged || lanChanged) {
           changed = true;
-          return { ...t, device: { ...t.device, name: liveName } };
+          return {
+            ...t,
+            device: {
+              ...t.device,
+              ...(nameChanged ? { name: live.name } : {}),
+              ...(lanChanged ? { lan_ips: live.lan_ips, lan_port: live.lan_port } : {}),
+            },
+          };
         }
         return t;
       });

@@ -842,6 +842,17 @@ export class WangControlSession {
     void this.connect();
   }
 
+  private dropTransportAndReconnect(tr: ClientTransport, reason: string): void {
+    if (this.transportObj !== tr) return;
+    this.transportObj = null;
+    this.cipher = null;
+    this.clearTimers();
+    tr.close();
+    if (!this.closedByUser) {
+      this.scheduleReconnect(reason);
+    }
+  }
+
   // Fast active health probe (used immediately on OS Wi-Fi/Hotspot network change):
   // detects half-open dead TCP sockets in ~1.5s instead of waiting for multiple ping cycles!
   public probeHealthNow(): void {
@@ -856,8 +867,7 @@ export class WangControlSession {
       if (Date.now() - this.lastActivityAt < 1500) {
         return;
       }
-      this.missedPings = 0;
-      tr.close();
+      this.dropTransportAndReconnect(tr, '网络切换导致连接超时');
     });
   }
 
@@ -1127,7 +1137,7 @@ export class WangControlSession {
           }
         } catch (err) {
           console.error('[wangcontrol] decrypt failed:', err);
-          transport.close();
+          this.dropTransportAndReconnect(transport, '加密会话校验异常');
         }
       });
     };
@@ -1313,9 +1323,8 @@ export class WangControlSession {
         this.missedPings += 1;
         if (this.missedPings >= 2) {
           // Half-open dead socket (e.g. Wi-Fi -> 5G hotspot or Mac sleep/wake):
-          // force close so auto-reconnect immediately fails over to the best available path!
-          this.missedPings = 0;
-          tr.close();
+          // force close & explicitly trigger auto-reconnect so it immediately fails over!
+          this.dropTransportAndReconnect(tr, '连接心跳超时');
         }
       });
     };
@@ -1397,6 +1406,10 @@ export class WangControlSession {
 
   public updateAccessSecret(secret: string): void {
     this.params.accessSecret = secret;
+  }
+
+  public updateDevice(device: DeviceInfo): void {
+    this.params.device = device;
   }
 
   public requestRotateSecret(reqId: string, newSecret: string): void {

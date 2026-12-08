@@ -172,8 +172,10 @@ function createWindow() {
     }
   });
 
-  mainWindow.webContents.on('did-start-navigation', (_ev, _url, isInPlace) => {
-    if (!isInPlace && mainWindow) {
+  // Only tear down main-process sockets & tunnels when the MAIN renderer document itself
+  // navigates/reloads — NEVER on subframe / embedded <webview> GuestView navigations!
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument && mainWindow) {
       closeSocketsForSender(mainWindow.webContents);
     }
   });
@@ -737,6 +739,7 @@ function fetchLanHealthDirect(ip: string, port: number, timeoutMs: number): Prom
         path: '/health',
         method: 'GET',
         family: 4,
+        agent: false,
         timeout: timeoutMs,
       },
       (res) => {

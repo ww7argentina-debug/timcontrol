@@ -811,6 +811,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   }, [tab.accessSecret, status]);
 
+  // Keep live device metadata (e.g. freshly discovered lan_ips) synced onto active session without tearing it down
+  useEffect(() => {
+    sessionRef.current?.updateDevice(tab.device);
+  }, [tab.device]);
+
   // Automatic LAN Promotion & Fast Network-Switch Detection:
   // 1. When macOS/Windows switches Wi-Fi SSID / Hotspot / Ethernet, immediately probe active session
   //    health (~1.5s dead-socket failover instead of ~10s) and check if home LAN became reachable.
@@ -825,8 +830,18 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   upgradingAgentRef.current = upgradingAgent;
   const lanProbeInFlightRef = useRef<boolean>(false);
   const lastAutoLanPromoteAtRef = useRef<number>(0);
+  const autoLanPromoteFailsRef = useRef<number>(0);
 
-  const tryPromoteToLan = useCallback(async () => {
+  useEffect(() => {
+    if (status === 'connected' && transport === 'LAN') {
+      autoLanPromoteFailsRef.current = 0;
+    }
+  }, [status, transport]);
+
+  const tryPromoteToLan = useCallback(async (forceResetBackoff = false) => {
+    if (forceResetBackoff) {
+      autoLanPromoteFailsRef.current = 0;
+    }
     const readTransport = (): TransportKind | undefined => transportRef.current;
     if (tab.routeMode !== 'auto') return;
     if (statusRef.current !== 'connected') return;
@@ -834,7 +849,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (!initTransport || initTransport === 'LAN') return;
     if (upgradingAgentRef.current) return;
     if (lanProbeInFlightRef.current) return;
-    if (Date.now() - lastAutoLanPromoteAtRef.current < 30_000) return;
+    const cooldownMs = Math.min(30_000 * Math.pow(2, autoLanPromoteFailsRef.current), 240_000);
+    if (!forceResetBackoff && Date.now() - lastAutoLanPromoteAtRef.current < cooldownMs) return;
 
     const port = tab.device.lan_port === 0 ? 0 : tab.device.lan_port || 17890;
     const lanIPs = port > 0 ? (tab.device.lan_ips || []).filter(Boolean) : [];
@@ -852,9 +868,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             latestTransport &&
             latestTransport !== 'LAN' &&
             !upgradingAgentRef.current &&
-            Date.now() - lastAutoLanPromoteAtRef.current >= 30_000
+            (forceResetBackoff || Date.now() - lastAutoLanPromoteAtRef.current >= cooldownMs)
           ) {
             lastAutoLanPromoteAtRef.current = Date.now();
+            autoLanPromoteFailsRef.current = Math.min(autoLanPromoteFailsRef.current + 1, 4);
             sessionRef.current?.reconnectNow();
           }
           return;
@@ -871,11 +888,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     let followUpTimer: number | null = null;
     const onNetChange = () => {
       sessionRef.current?.probeHealthNow();
-      void tryPromoteToLan();
+      void tryPromoteToLan(true);
       if (followUpTimer !== null) window.clearTimeout(followUpTimer);
       followUpTimer = window.setTimeout(() => {
         followUpTimer = null;
-        void tryPromoteToLan();
+        void tryPromoteToLan(true);
       }, 1800);
     };
     window.addEventListener('online', onNetChange);
