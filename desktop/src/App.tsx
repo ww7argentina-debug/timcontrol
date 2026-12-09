@@ -47,6 +47,7 @@ import { AppSettings, LanProbeStatus, ManualDevice, OpenTab, RelayEntry, RouteMo
 import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
 import { FleetDashboard } from './components/FleetDashboard';
+import { VpsProviderModal } from './components/VpsProviderModal';
 import {
   AddManualModal,
   DirectEndpointModal,
@@ -189,6 +190,7 @@ export const App: React.FC = () => {
   const [hiddenDevices, setHiddenDevices] = useState<Record<string, HiddenDeviceRecord>>(loadHiddenDevices);
   const [directEndpointTarget, setDirectEndpointTarget] = useState<DeviceInfo | null>(null);
   const [removeTarget, setRemoveTarget] = useState<DeviceInfo | null>(null);
+  const [vpsPanelTarget, setVpsPanelTarget] = useState<DeviceInfo | null>(null);
   const [relayDevices, setRelayDevices] = useState<DeviceInfo[]>([]);
   const [lanDevices, setLanDevices] = useState<DeviceInfo[]>([]);
   const [relayConnected, setRelayConnected] = useState(false);
@@ -2465,6 +2467,7 @@ export const App: React.FC = () => {
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
         onRequestRemoveDevice={(dev) => setRemoveTarget(dev)}
+        onOpenVpsPanel={(dev) => setVpsPanelTarget(dev)}
       />
 
       <main className="main-area">
@@ -2537,6 +2540,7 @@ export const App: React.FC = () => {
             onExpandSidebar={() => setSidebarHidden(false)}
             onSelectDevice={(dev, initialView) => handleConnect(dev, 'auto', undefined, initialView)}
             onOpenUpdateSettings={() => setSettingsModalTab('update')}
+            onOpenVpsPanel={(dev) => setVpsPanelTarget(dev)}
             onPushProbeTargets={handlePushProbeTargets}
           />
         </div>
@@ -2621,6 +2625,7 @@ export const App: React.FC = () => {
               onAgentVersionChange={handleAgentVersionChange}
               onOpenSettings={(tabName) => setSettingsModalTab(tabName)}
               onEditSecret={handleEditDeviceSecret}
+              onOpenVpsPanel={(dev) => setVpsPanelTarget(dev)}
               onDisconnect={() => closeTab(t.tabId)}
               settings={settings}
               relayLatencyByUrl={relayLatencyByUrl}
@@ -2665,6 +2670,15 @@ export const App: React.FC = () => {
           }}
           onAdd={addManualDevice}
           onClose={() => setAddManualMode(null)}
+        />
+      )}
+
+      {vpsPanelTarget && (
+        <VpsProviderModal
+          open={true}
+          deviceId={vpsPanelTarget.id}
+          hostLabel={vpsPanelTarget.name}
+          onClose={() => setVpsPanelTarget(null)}
         />
       )}
 

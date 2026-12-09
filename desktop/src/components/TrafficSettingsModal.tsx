@@ -1,10 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, X } from 'lucide-react';
+import { Calendar, CheckCircle2, Cloud, Eye, EyeOff, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { SysStats, SysTrafficStats, TrafficBillingMode, TrafficConfigUpdate } from '../lib/protocol';
-import { formatBytesShort, GIB, TIB } from '../lib/trafficFormat';
+import { formatBytesShort, GIB, meterTone, TIB } from '../lib/trafficFormat';
+import {
+  fetchKiwiLiveInfo,
+  formatKiwiResetDate,
+  getActiveVpsBinding,
+  getCachedKiwiLiveInfo,
+  KiwiLiveInfo,
+  saveVpsBinding,
+} from '../lib/vpsProvider';
 
 export interface TrafficSettingsModalProps {
   open: boolean;
+  deviceId?: string;
   hostLabel: string;
   traffic: SysTrafficStats | null | undefined;
   interfaces: string[];
@@ -12,11 +21,13 @@ export interface TrafficSettingsModalProps {
   onClose: () => void;
   onSave: (cfg: TrafficConfigUpdate) => Promise<{ ok: boolean; stats?: SysStats; error?: string }>;
   onSaved?: (stats?: SysStats) => void;
+  onOpenVpsPanel?: () => void;
 }
 
 // Monthly Traffic Billing & Calibration Modal (Explicit X / Cancel dismissal only; never backdrop-close)
 export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
   open,
+  deviceId,
   hostLabel,
   traffic,
   interfaces,
@@ -24,7 +35,9 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
   onClose,
   onSave,
   onSaved,
+  onOpenVpsPanel,
 }) => {
+  const [activeTab, setActiveTab] = useState<'local' | 'kiwivm'>('local');
   const [cfgResetDay, setCfgResetDay] = useState(1);
   const [cfgQuotaVal, setCfgQuotaVal] = useState('');
   const [cfgQuotaUnit, setCfgQuotaUnit] = useState<'GB' | 'TB'>('GB');
@@ -35,6 +48,15 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
   const [cfgCalibRxGB, setCfgCalibRxGB] = useState('0');
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState('');
+
+  // BandwagonHost KiwiVM API binding state
+  const [hasKiwiBinding, setHasKiwiBinding] = useState(false);
+  const [kiwiVeid, setKiwiVeid] = useState('');
+  const [kiwiApiKey, setKiwiApiKey] = useState('');
+  const [showKiwiKey, setShowKiwiKey] = useState(false);
+  const [kiwiTesting, setKiwiTesting] = useState(false);
+  const [kiwiPreview, setKiwiPreview] = useState<KiwiLiveInfo | null>(null);
+  const [kiwiFeedback, setKiwiFeedback] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -60,7 +82,22 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
     setCfgCalibTxGB(traffic ? (traffic.cycle.tx_bytes / GIB).toFixed(2) : '0');
     setCfgCalibRxGB(traffic ? (traffic.cycle.rx_bytes / GIB).toFixed(2) : '0');
     setSaveErr('');
-  }, [open, traffic]);
+    setActiveTab('local');
+    setShowKiwiKey(false);
+    setKiwiFeedback(null);
+    if (deviceId) {
+      const existing = getActiveVpsBinding(deviceId);
+      setHasKiwiBinding(Boolean(existing));
+      setKiwiVeid(existing?.veid || '');
+      setKiwiApiKey(existing?.apiKey || '');
+      setKiwiPreview(existing ? getCachedKiwiLiveInfo(existing.veid) : null);
+    } else {
+      setHasKiwiBinding(false);
+      setKiwiVeid('');
+      setKiwiApiKey('');
+      setKiwiPreview(null);
+    }
+  }, [open, traffic, deviceId]);
 
   if (!open) return null;
 
@@ -122,9 +159,78 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
 
   const primaryHintNic = bootNic?.name || traffic?.interface || uniqueIfaces[0] || '';
 
+  const applyKiwiQuotaToLocalForm = (info: KiwiLiveInfo) => {
+    const reset = formatKiwiResetDate(info.nextResetTs);
+    if (reset.resetDay >= 1 && reset.resetDay <= 31) {
+      setCfgResetDay(reset.resetDay);
+    }
+    if (info.quotaBytes > 0) {
+      if (info.quotaBytes >= TIB && info.quotaBytes % TIB === 0) {
+        setCfgQuotaVal(String(info.quotaBytes / TIB));
+        setCfgQuotaUnit('TB');
+      } else {
+        setCfgQuotaVal((info.quotaBytes / GIB).toFixed(2).replace(/\.?0+$/, ''));
+        setCfgQuotaUnit('GB');
+      }
+    }
+  };
+
+  const handleTestAndSaveKiwi = async () => {
+    if (!deviceId || kiwiTesting) return;
+    const v = kiwiVeid.trim();
+    const k = kiwiApiKey.trim();
+    if (!v || !k) {
+      setKiwiFeedback({ kind: 'err', text: '请填写完整的 VEID 与 API Key' });
+      return;
+    }
+    setKiwiTesting(true);
+    setKiwiFeedback({ kind: 'info', text: '正在连接搬瓦工 KiwiVM API 验证并拉取官方流量...' });
+    try {
+      const res = await fetchKiwiLiveInfo({ veid: v, apiKey: k }, { force: true });
+      if (!res.ok || !res.info) {
+        setKiwiFeedback({ kind: 'err', text: res.error || '连接失败，请核对 VEID 与 API Key' });
+        return;
+      }
+      saveVpsBinding(deviceId, { provider: 'bandwagon', veid: v, apiKey: k });
+      setHasKiwiBinding(true);
+      setKiwiPreview(res.info);
+      applyKiwiQuotaToLocalForm(res.info);
+      // Also sync the official reset day & monthly quota onto the remote agent's local ledger
+      const reset = formatKiwiResetDate(res.info.nextResetTs);
+      const syncRes = await onSave({
+        reset_day: reset.resetDay,
+        quota_bytes: res.info.quotaBytes,
+        billing_mode: 'both',
+        interface: cfgInterface,
+        calibrate: false,
+        calib_tx_bytes: 0,
+        calib_rx_bytes: 0,
+      }).catch(() => ({ ok: false as const, stats: undefined }));
+      if (syncRes.ok) {
+        onSaved?.(syncRes.stats);
+      }
+      setKiwiFeedback({
+        kind: 'ok',
+        text: `验证成功并已保存（${res.info.nodeDatacenter} · 官方限额 ${formatBytesShort(res.info.quotaBytes)} · 每月 ${reset.resetDay} 号重置）`,
+      });
+    } finally {
+      setKiwiTesting(false);
+    }
+  };
+
+  const handleUnbindKiwi = () => {
+    if (!deviceId) return;
+    saveVpsBinding(deviceId, null);
+    setHasKiwiBinding(false);
+    setKiwiVeid('');
+    setKiwiApiKey('');
+    setKiwiPreview(null);
+    setKiwiFeedback({ kind: 'info', text: '已解除搬瓦工 KiwiVM API 绑定' });
+  };
+
   return (
     <div className="modal-backdrop">
-      <div className="modal-card" style={{ width: 492 }}>
+      <div className="modal-card" style={{ width: 516 }}>
         <div className="modal-title" style={{ marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
             <span className="settings-nav-icon blue">
@@ -137,15 +243,44 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
           <button
             type="button"
             className="btn btn-icon"
-            onClick={() => !saving && onClose()}
-            disabled={saving}
+            onClick={() => !saving && !kiwiTesting && onClose()}
+            disabled={saving || kiwiTesting}
             title="关闭"
             aria-label="关闭"
           >
             <X size={14} />
           </button>
         </div>
-        <div className="settings-pane-sub" style={{ marginBottom: 14 }}>
+
+        {deviceId ? (
+          <div className="trf-modal-tabs">
+            <button
+              type="button"
+              className={`trf-modal-tab ${activeTab === 'local' ? 'active' : ''}`}
+              onClick={() => setActiveTab('local')}
+            >
+              <Calendar size={12} />
+              <span>本地账单设置</span>
+            </button>
+            <button
+              type="button"
+              className={`trf-modal-tab ${activeTab === 'kiwivm' ? 'active' : ''}`}
+              onClick={() => setActiveTab('kiwivm')}
+            >
+              <Cloud size={12} />
+              <span>搬瓦工 API (KiwiVM)</span>
+              {hasKiwiBinding && <span className="dot online" style={{ width: 6, height: 6 }} />}
+            </button>
+          </div>
+        ) : (
+          <div className="settings-pane-sub" style={{ marginBottom: 14 }}>
+            配置保存在该 VPS 本地（重启或升级不丢账本），所有控制端同步展示同一份数据。
+          </div>
+        )}
+
+        {activeTab === 'local' ? (
+        <>
+        <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
           配置保存在该 VPS 本地（重启或升级不丢账本），所有控制端同步展示同一份数据。
         </div>
 
@@ -324,6 +459,156 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
             {saving ? '保存中...' : '保存设置'}
           </button>
         </div>
+        </>
+        ) : (
+        <>
+          <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+            填入搬瓦工 KiwiVM 的 <strong>VEID</strong> 与 <strong>API Key</strong>，自动同步官方精准流量、机房倍率与重置日，并解锁带外电源救援、快照回滚与切换机房。
+          </div>
+
+          <div className="settings-group-card" style={{ marginBottom: 10 }}>
+            <div className="settings-group-head">
+              <div className="settings-group-title">
+                <Cloud size={14} color="#38bdf8" />
+                <span>BandwagonHost · KiwiVM API v1</span>
+              </div>
+              <span className="badge badge-green">E2EE 加密同步</span>
+            </div>
+
+            <div className="field" style={{ marginBottom: 10 }}>
+              <label>Your VEID</label>
+              <input
+                className="glass-input"
+                style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                type="text"
+                placeholder="例如：1234567"
+                value={kiwiVeid}
+                disabled={kiwiTesting}
+                onChange={(e) => setKiwiVeid(e.target.value)}
+              />
+            </div>
+
+            <div className="field" style={{ marginBottom: 10 }}>
+              <label>Your API KEY</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="glass-input"
+                  style={{
+                    flex: 1,
+                    fontFamily: showKiwiKey ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined,
+                  }}
+                  type={showKiwiKey ? 'text' : 'password'}
+                  placeholder="例如：private_xxxxxxxxxxxxxxxxxxxx"
+                  value={kiwiApiKey}
+                  disabled={kiwiTesting}
+                  onChange={(e) => setKiwiApiKey(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowKiwiKey((v) => !v)}
+                >
+                  {showKiwiKey ? <EyeOff size={13} /> : <Eye size={13} />}
+                  {showKiwiKey ? '隐藏' : '显示'}
+                </button>
+              </div>
+            </div>
+
+            <div className="field-hint" style={{ margin: 0, lineHeight: 1.5 }}>
+              凭据仅存于主控端并通过端到端加密在 Mac / Windows 间同步，不落盘到 VPS；即使被控端离线也可查看状态与电源救援。
+            </div>
+          </div>
+
+          {kiwiPreview && (() => {
+            const reset = formatKiwiResetDate(kiwiPreview.nextResetTs);
+            return (
+              <div className="settings-group-card" style={{ marginBottom: 10 }}>
+                <div className="settings-group-head" style={{ marginBottom: 6 }}>
+                  <div className="settings-group-title">
+                    <span className={`dot ${kiwiPreview.suspended ? 'offline' : /running/i.test(kiwiPreview.veStatus) ? 'online' : 'offline'}`} />
+                    <span>{kiwiPreview.nodeDatacenter || kiwiPreview.nodeLocation}</span>
+                    <span className="badge badge-muted">{kiwiPreview.plan}</span>
+                  </div>
+                  <span className="badge badge-blue" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {kiwiPreview.monthlyMultiplier}x · 剩 {reset.daysLeft} 天
+                  </span>
+                </div>
+                <div className="srv-meter-track" style={{ height: 6, marginBottom: 6 }}>
+                  <div
+                    className={`srv-meter-fill ${meterTone(kiwiPreview.usedPct)}`}
+                    style={{ width: `${Math.min(100, Math.max(0, kiwiPreview.usedPct))}%` }}
+                  />
+                </div>
+                <div className="srv-traffic-quota-meta srv-num">
+                  <span>
+                    官方已用 {formatBytesShort(kiwiPreview.usedBytes)} / {formatBytesShort(kiwiPreview.quotaBytes)}
+                  </span>
+                  <span className={`srv-traffic-pct ${meterTone(kiwiPreview.usedPct)}`}>
+                    {kiwiPreview.usedPct.toFixed(1)}%
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
+          {kiwiFeedback && (
+            <div className={`modal-feedback ${kiwiFeedback.kind}`} style={{ marginTop: 0, marginBottom: 10 }}>
+              {kiwiFeedback.kind === 'ok' && <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: 1 }} />}
+              <span>{kiwiFeedback.text}</span>
+            </div>
+          )}
+
+          <div className="modal-footer">
+            {hasKiwiBinding && (
+              <button
+                type="button"
+                className="btn"
+                style={{ marginRight: 'auto', color: '#f87171', borderColor: 'rgba(248,113,113,0.34)' }}
+                disabled={kiwiTesting}
+                onClick={handleUnbindKiwi}
+              >
+                <Trash2 size={12} />
+                解绑
+              </button>
+            )}
+            {hasKiwiBinding && onOpenVpsPanel && (
+              <button
+                type="button"
+                className="btn"
+                disabled={kiwiTesting}
+                onClick={() => {
+                  onClose();
+                  onOpenVpsPanel();
+                }}
+              >
+                打开 VPS 面板
+              </button>
+            )}
+            <button type="button" className="btn" disabled={kiwiTesting} onClick={onClose}>
+              关闭
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ width: 148, justifyContent: 'center' }}
+              disabled={kiwiTesting || !kiwiVeid.trim() || !kiwiApiKey.trim()}
+              onClick={() => void handleTestAndSaveKiwi()}
+            >
+              {kiwiTesting ? (
+                <>
+                  <RefreshCw size={12} className="spin" />
+                  验证中...
+                </>
+              ) : (
+                <>
+                  <ShieldCheck size={13} />
+                  验证并保存绑定
+                </>
+              )}
+            </button>
+          </div>
+        </>
+        )}
       </div>
     </div>
   );

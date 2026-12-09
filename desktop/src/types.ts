@@ -188,6 +188,12 @@ declare global {
         modifiedTime?: string;
         error?: string;
       }>;
+      kiwivmCall?: (opts: {
+        veid: string;
+        apiKey: string;
+        endpoint: string;
+        params?: Record<string, string>;
+      }) => Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }>;
     };
   }
 }

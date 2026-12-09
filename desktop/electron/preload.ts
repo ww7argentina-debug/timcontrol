@@ -124,4 +124,11 @@ contextBridge.exposeInMainWorld('wangcontrol', {
     modifiedTime?: string;
     error?: string;
   }> => ipcRenderer.invoke('wangcontrol:gdrive-download-vault'),
+  kiwivmCall: (opts: {
+    veid: string;
+    apiKey: string;
+    endpoint: string;
+    params?: Record<string, string>;
+  }): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:kiwivm-call', opts),
 });

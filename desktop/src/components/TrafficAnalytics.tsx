@@ -7,6 +7,7 @@ import {
   BarChart3,
   Calendar,
   Check,
+  Cloud,
   Download,
   RefreshCw,
   Settings,
@@ -28,6 +29,14 @@ import {
   meterTone,
 } from '../lib/trafficFormat';
 import { TrafficSettingsModal } from './TrafficSettingsModal';
+import {
+  fetchKiwiLiveInfo,
+  formatKiwiResetDate,
+  getActiveVpsBinding,
+  getCachedKiwiLiveInfo,
+  KiwiLiveInfo,
+  VPS_PROVIDERS_CHANGED_EVENT,
+} from '../lib/vpsProvider';
 
 type RangeMode = '24h' | '30d' | 'cycle' | '12m';
 type TableSort = 'time' | 'peak';
@@ -45,6 +54,7 @@ interface ChartDatum {
 export interface TrafficAnalyticsProps {
   visible: boolean;
   connected: boolean;
+  deviceId: string;
   deviceName: string;
   agentVersion?: string;
   netInterfaces?: SysNetInterface[];
@@ -57,6 +67,7 @@ export interface TrafficAnalyticsProps {
   ) => Promise<{ ok: boolean; stats?: SysStats; error?: string }>;
   onOpenOverview: () => void;
   onRequestUpgrade?: () => void;
+  onOpenVpsPanel?: () => void;
 }
 
 function niceChartPeak(rawMax: number): number {
@@ -68,6 +79,7 @@ function niceChartPeak(rawMax: number): number {
 export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
   visible,
   connected,
+  deviceId,
   deviceName,
   agentVersion,
   netInterfaces = [],
@@ -75,7 +87,13 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
   onUpdateTrafficConfig,
   onOpenOverview,
   onRequestUpgrade,
+  onOpenVpsPanel,
 }) => {
+  const [kiwiInfo, setKiwiInfo] = useState<KiwiLiveInfo | null>(() => {
+    const b = getActiveVpsBinding(deviceId);
+    return b ? getCachedKiwiLiveInfo(b.veid) : null;
+  });
+  const [hasKiwiBinding, setHasKiwiBinding] = useState<boolean>(() => Boolean(getActiveVpsBinding(deviceId)));
   const [report, setReport] = useState<SysTrafficReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -135,6 +153,30 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, connected, selectedYear, selectedNic, loadReport, unsupported]);
+
+  useEffect(() => {
+    let active = true;
+    const syncKiwi = () => {
+      const b = getActiveVpsBinding(deviceId);
+      setHasKiwiBinding(Boolean(b));
+      if (!b) {
+        setKiwiInfo(null);
+        return;
+      }
+      const cached = getCachedKiwiLiveInfo(b.veid);
+      if (cached) setKiwiInfo(cached);
+      if (!visible) return;
+      void fetchKiwiLiveInfo(b, { force: false }).then((res) => {
+        if (active && res.ok && res.info) setKiwiInfo(res.info);
+      });
+    };
+    syncKiwi();
+    window.addEventListener(VPS_PROVIDERS_CHANGED_EVENT, syncKiwi);
+    return () => {
+      active = false;
+      window.removeEventListener(VPS_PROVIDERS_CHANGED_EVENT, syncKiwi);
+    };
+  }, [deviceId, visible]);
 
   const summary = report?.summary;
   const billingMode = summary?.config.billing_mode || 'both';
@@ -405,13 +447,25 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
                 <span>{exportedCsv ? '已导出' : '导出 CSV'}</span>
               </button>
 
+              {hasKiwiBinding && onOpenVpsPanel && (
+                <button
+                  type="button"
+                  className="btn btn-sm srv-kiwi-panel-btn"
+                  onClick={onOpenVpsPanel}
+                  title="打开搬瓦工 KiwiVM 面板（电源 / 快照 / 换机房）"
+                >
+                  <Cloud size={12} />
+                  <span>VPS 面板</span>
+                </button>
+              )}
+
               {onUpdateTrafficConfig && (
                 <button
                   type="button"
                   className="btn btn-sm btn-primary trf-cfg-btn"
                   disabled={!summary}
                   onClick={() => setShowSettingsModal(true)}
-                  title="配置账单重置日、月限额、计费口径与初始校准"
+                  title="配置账单重置日、月限额、搬瓦工 KiwiVM API 与初始校准"
                 >
                   <Settings size={12} />
                   <span>账单设置</span>
@@ -458,18 +512,40 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
             </div>
           </div>
 
-          {/* KPI 2: Current Billing Cycle + Forecast */}
+          {/* KPI 2: Current Billing Cycle + Forecast (prefers BandwagonHost KiwiVM official billing when bound!) */}
           <div className="trf-kpi-card accent">
             <div className="trf-kpi-top">
-              <span className="trf-kpi-label">本账单周期</span>
+              <span className="trf-kpi-label">
+                {kiwiInfo ? '本账单周期 · 官方' : '本账单周期'}
+              </span>
               <span className={`trf-kpi-pill ${overProjected ? 'crit' : 'blue'}`}>
-                {overProjected ? '预计超额' : billingModeLabel(billingMode)}
+                {kiwiInfo
+                  ? `KiwiVM ${kiwiInfo.monthlyMultiplier}x`
+                  : overProjected
+                  ? '预计超额'
+                  : billingModeLabel(billingMode)}
               </span>
             </div>
             <div className="trf-kpi-val">
-              {summary ? formatBytesShort(summary.billed_bytes) : '--'}
+              {kiwiInfo
+                ? formatBytesShort(kiwiInfo.usedBytes)
+                : summary
+                ? formatBytesShort(summary.billed_bytes)
+                : '--'}
             </div>
-            {summary && quotaBytes > 0 ? (
+            {kiwiInfo && kiwiInfo.quotaBytes > 0 ? (
+              <div className="trf-kpi-quota">
+                <div className="srv-meter-track" style={{ height: 5 }}>
+                  <div
+                    className={`srv-meter-fill ${meterTone(kiwiInfo.usedPct)}`}
+                    style={{ width: `${Math.min(100, Math.max(0, kiwiInfo.usedPct))}%` }}
+                  />
+                </div>
+                <span className={`trf-kpi-quota-pct ${meterTone(kiwiInfo.usedPct)}`}>
+                  {kiwiInfo.usedPct.toFixed(1)}%
+                </span>
+              </div>
+            ) : summary && quotaBytes > 0 ? (
               <div className="trf-kpi-quota">
                 <div className="srv-meter-track" style={{ height: 5 }}>
                   <div
@@ -483,11 +559,24 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
               </div>
             ) : null}
             <div className="trf-kpi-sub">
-              <span>日均 {summary ? formatBytesShort(dailyAvg) : '--'}</span>
-              <span className="sep">·</span>
-              <span className={overProjected ? 'warn-txt' : ''}>
-                预计 {summary ? formatBytesShort(projected) : '--'}
-              </span>
+              {kiwiInfo ? (() => {
+                const rst = formatKiwiResetDate(kiwiInfo.nextResetTs);
+                return (
+                  <>
+                    <span>限额 {formatBytesShort(kiwiInfo.quotaBytes)}</span>
+                    <span className="sep">·</span>
+                    <span>剩 {rst.daysLeft} 天重置</span>
+                  </>
+                );
+              })() : (
+                <>
+                  <span>日均 {summary ? formatBytesShort(dailyAvg) : '--'}</span>
+                  <span className="sep">·</span>
+                  <span className={overProjected ? 'warn-txt' : ''}>
+                    预计 {summary ? formatBytesShort(projected) : '--'}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -866,6 +955,7 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
       {onUpdateTrafficConfig && (
         <TrafficSettingsModal
           open={showSettingsModal}
+          deviceId={deviceId}
           hostLabel={deviceName}
           traffic={summary}
           interfaces={availableInterfaces}
@@ -875,6 +965,7 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
           onSaved={() => {
             void loadReport(selectedYear, selectedNic, false);
           }}
+          onOpenVpsPanel={onOpenVpsPanel}
         />
       )}
     </div>

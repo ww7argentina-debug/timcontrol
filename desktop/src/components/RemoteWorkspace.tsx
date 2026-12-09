@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardCopy,
+  Cloud,
   EthernetPort,
   FolderOpen,
   Globe,
@@ -43,6 +44,7 @@ import {
   TransportKind,
 } from '../lib/connection';
 import { getEnabledRelays } from '../lib/relayClient';
+import { getActiveVpsBinding, VPS_PROVIDERS_CHANGED_EVENT } from '../lib/vpsProvider';
 import {
   buildBatchDoneSummary,
   captureDroppedPayload,
@@ -98,6 +100,7 @@ interface RemoteWorkspaceProps {
   onAgentVersionChange?: (deviceId: string, version: string) => void;
   onOpenSettings?: (tab: SettingsTab) => void;
   onEditSecret?: (device: DeviceInfo) => void;
+  onOpenVpsPanel?: (device: DeviceInfo) => void;
   onDisconnect?: () => void;
   settings: AppSettings;
   relayLatencyByUrl?: Record<string, number>;
@@ -223,6 +226,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onAgentVersionChange,
   onOpenSettings,
   onEditSecret,
+  onOpenVpsPanel,
   onDisconnect,
   settings,
   relayLatencyByUrl,
@@ -291,6 +295,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const isUnraidHost = isUnraidDevice(tab.device);
   const [showScaleMenu, setShowScaleMenu] = useState(false);
   const [scaleMenuPos, setScaleMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [hasKiwiBinding, setHasKiwiBinding] = useState<boolean>(() => Boolean(getActiveVpsBinding(tab.device.id)));
+
+  useEffect(() => {
+    const sync = () => setHasKiwiBinding(Boolean(getActiveVpsBinding(tab.device.id)));
+    sync();
+    window.addEventListener(VPS_PROVIDERS_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(VPS_PROVIDERS_CHANGED_EVENT, sync);
+  }, [tab.device.id]);
+
   const [audioEnabled, setAudioEnabled] = useState(false); // Default muted on connect
   const [audioVolume, setAudioVolume] = useState<number>(() => {
     try {
@@ -3098,6 +3111,18 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             </>
           )}
 
+          {hasKiwiBinding && onOpenVpsPanel && (
+            <button
+              type="button"
+              className="btn btn-sm toolbar-btn-kiwi"
+              title="打开搬瓦工 KiwiVM 控制面板（官方流量、电源救援、快照与换机房）"
+              onClick={() => onOpenVpsPanel(tab.device)}
+            >
+              <Cloud size={12} />
+              <span>KiwiVM</span>
+            </button>
+          )}
+
           <button
             className={`btn btn-sm btn-with-dot toolbar-btn-upgrade ${agentNeedsUpgrade && !upgradingAgent ? 'has-update' : ''}`}
             title={
@@ -3421,6 +3446,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             <ServerMonitor
               visible={visible && tab.activeView === 'desktop'}
               connected={status === 'connected'}
+              deviceId={tab.device.id}
               deviceName={tab.device.name}
               agentVersion={currentAgentVer}
               transport={transport}
@@ -3432,6 +3458,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               onOpenTraffic={() => onChangeView('traffic')}
               onOpenTerminal={() => onChangeView('terminal')}
               onRequestUpgrade={() => setShowUpgradeConfirm(true)}
+              onOpenVpsPanel={onOpenVpsPanel ? () => onOpenVpsPanel(tab.device) : undefined}
             />
           </div>
           <div
@@ -3441,6 +3468,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             <TrafficAnalytics
               visible={visible && tab.activeView === 'traffic'}
               connected={status === 'connected'}
+              deviceId={tab.device.id}
               deviceName={tab.device.name}
               agentVersion={currentAgentVer}
               netInterfaces={latestNetInterfaces}
@@ -3448,6 +3476,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               onUpdateTrafficConfig={updateTrafficConfig}
               onOpenOverview={() => onChangeView('desktop')}
               onRequestUpgrade={() => setShowUpgradeConfirm(true)}
+              onOpenVpsPanel={onOpenVpsPanel ? () => onOpenVpsPanel(tab.device) : undefined}
             />
           </div>
         </>
@@ -3646,6 +3675,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 <button className="btn btn-primary" onClick={() => onEditSecret(tab.device)}>
                   <KeyRound size={13} />
                   修改此设备密钥
+                </button>
+              )}
+              {hasKiwiBinding && onOpenVpsPanel && !isTakenOver && (
+                <button className="btn" onClick={() => onOpenVpsPanel(tab.device)}>
+                  <Cloud size={13} color="#38bdf8" />
+                  搬瓦工带外救援
                 </button>
               )}
               <button

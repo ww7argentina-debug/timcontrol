@@ -1,5 +1,12 @@
 import { AppSettings, ManualDevice, RelayEntry } from '../types';
 import { resolveRelayList } from './relayClient';
+import {
+  loadVpsBindings,
+  mergeVpsBindings,
+  VPS_PROVIDERS_CHANGED_EVENT,
+  VPS_PROVIDERS_STORAGE_KEY,
+  VpsProviderBinding,
+} from './vpsProvider';
 
 export const VAULT_FORMAT = 'wangcontrol-vault-v1' as const;
 export const VAULT_KDF_ITERATIONS = 310_000;
@@ -155,6 +162,7 @@ export interface VaultPayload {
   fleet_theme: string;
   fleet_hero_collapsed: boolean;
   hidden_devices?: Record<string, HiddenDeviceRecord>;
+  vps_providers?: Record<string, VpsProviderBinding>;
   google_oauth?: {
     client_id: string;
     client_secret?: string;
@@ -434,6 +442,7 @@ export function collectLocalVaultPayload(
     fleet_theme: localStorage.getItem('wangcontrol_fleet_theme_v1') || 'deep',
     fleet_hero_collapsed: localStorage.getItem('wangcontrol_fleet_hero_collapsed_v1') === '1',
     hidden_devices: loadHiddenDevices(),
+    vps_providers: loadVpsBindings(),
   };
   if (sm.gdriveClientId.trim()) {
     payload.google_oauth = {
@@ -535,6 +544,7 @@ export function mergeVaultPayloads(local: VaultPayload, incoming: VaultPayload):
         ? incoming.fleet_hero_collapsed
         : local.fleet_hero_collapsed,
     hidden_devices: mergeHiddenDevices(local.hidden_devices, incoming.hidden_devices),
+    vps_providers: mergeVpsBindings(local.vps_providers, incoming.vps_providers),
     google_oauth: incoming.google_oauth?.client_id ? incoming.google_oauth : local.google_oauth,
   };
 }
@@ -569,6 +579,10 @@ export function applyVaultPayload(payload: VaultPayload, currentSettings: AppSet
     payload.hidden_devices && typeof payload.hidden_devices === 'object'
       ? { ...payload.hidden_devices }
       : loadHiddenDevices();
+  const nextVpsProviders =
+    payload.vps_providers && typeof payload.vps_providers === 'object'
+      ? { ...payload.vps_providers }
+      : loadVpsBindings();
 
   try {
     localStorage.setItem('wangcontrol_settings_v1', JSON.stringify(nextSettings));
@@ -576,6 +590,7 @@ export function applyVaultPayload(payload: VaultPayload, currentSettings: AppSet
     localStorage.setItem('wangcontrol_manual_devices_v1', JSON.stringify(nextManualDevices));
     localStorage.setItem('wangcontrol_direct_endpoints_v1', JSON.stringify(nextDirectEndpoints));
     localStorage.setItem(HIDDEN_DEVICES_STORAGE_KEY, JSON.stringify(nextHiddenDevices));
+    localStorage.setItem(VPS_PROVIDERS_STORAGE_KEY, JSON.stringify(nextVpsProviders));
     localStorage.setItem('wangcontrol_lan_tunnels_v1', JSON.stringify(payload.lan_tunnels || {}));
     localStorage.setItem('wangcontrol_device_order_v1', JSON.stringify(payload.sidebar_device_order || {}));
     localStorage.setItem('wangcontrol_group_order_v1', JSON.stringify(payload.sidebar_group_order || []));
@@ -595,6 +610,7 @@ export function applyVaultPayload(payload: VaultPayload, currentSettings: AppSet
 
   try {
     window.dispatchEvent(new CustomEvent(VAULT_APPLIED_EVENT));
+    window.dispatchEvent(new CustomEvent(VPS_PROVIDERS_CHANGED_EVENT));
   } catch {
     // ignore
   }

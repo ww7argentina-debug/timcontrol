@@ -2043,6 +2043,98 @@ app.whenReady().then(() => {
     }
   );
 
+  const KIWIVM_ALLOWED_ENDPOINTS = new Set([
+    'getLiveServiceInfo',
+    'getServiceInfo',
+    'start',
+    'stop',
+    'restart',
+    'kill',
+    'snapshot/list',
+    'snapshot/create',
+    'snapshot/restore',
+    'snapshot/delete',
+    'snapshot/toggleSticky',
+    'migrate/getLocations',
+    'migrate/start',
+  ]);
+
+  ipcMain.handle(
+    'wangcontrol:kiwivm-call',
+    async (
+      _event,
+      opts: {
+        veid: string;
+        apiKey: string;
+        endpoint: string;
+        params?: Record<string, string>;
+      }
+    ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> => {
+      const veid = (opts?.veid || '').trim();
+      const apiKey = (opts?.apiKey || '').trim();
+      const endpoint = (opts?.endpoint || '').trim();
+      if (!veid || !apiKey) {
+        return { ok: false, error: '请填写完整的 VEID 和 API Key' };
+      }
+      if (!KIWIVM_ALLOWED_ENDPOINTS.has(endpoint)) {
+        return { ok: false, error: `不支持的 KiwiVM 接口: ${endpoint}` };
+      }
+
+      const body = new URLSearchParams();
+      body.set('veid', veid);
+      body.set('api_key', apiKey);
+      if (opts.params) {
+        for (const [k, v] of Object.entries(opts.params)) {
+          if (v !== undefined && v !== null) {
+            body.set(k, String(v));
+          }
+        }
+      }
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 22_000);
+      try {
+        const resp = await fetch(`https://api.64clouds.com/v1/${endpoint}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': `WANG-Control/${app.getVersion()}`,
+          },
+          body: body.toString(),
+          signal: ctrl.signal,
+        });
+        const text = await resp.text();
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          return {
+            ok: false,
+            error: resp.ok ? 'KiwiVM 返回了无效的 JSON 响应' : `KiwiVM 接口请求失败 (HTTP ${resp.status})`,
+          };
+        }
+        const errCode = Number(parsed.error ?? 0);
+        if (!resp.ok || errCode !== 0) {
+          const rawMsg = typeof parsed.message === 'string' ? parsed.message.trim() : '';
+          let friendly = rawMsg || `KiwiVM 返回错误码 ${errCode || resp.status}`;
+          if (/authentication|invalid.*key|700005|700001/i.test(`${errCode} ${rawMsg}`)) {
+            friendly = `认证失败（VEID 或 API Key 不正确）：${rawMsg || `code ${errCode}`}`;
+          }
+          return { ok: false, data: parsed, error: friendly };
+        }
+        return { ok: true, data: parsed };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/abort/i.test(msg)) {
+          return { ok: false, error: '请求搬瓦工 KiwiVM API 超时（22s），请稍后重试' };
+        }
+        return { ok: false, error: `连接搬瓦工 KiwiVM API 失败：${msg}` };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  );
+
   createWindow();
 
   // Lightweight in-memory OS interface watcher (0 packets, <0.2ms):

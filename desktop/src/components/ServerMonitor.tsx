@@ -7,6 +7,7 @@ import {
   Calendar,
   Check,
   ChevronRight,
+  Cloud,
   Copy,
   Cpu,
   HardDrive,
@@ -27,10 +28,19 @@ import {
   meterTone,
 } from '../lib/trafficFormat';
 import { TrafficSettingsModal } from './TrafficSettingsModal';
+import {
+  fetchKiwiLiveInfo,
+  formatKiwiResetDate,
+  getActiveVpsBinding,
+  getCachedKiwiLiveInfo,
+  KiwiLiveInfo,
+  VPS_PROVIDERS_CHANGED_EVENT,
+} from '../lib/vpsProvider';
 
 interface ServerMonitorProps {
   visible: boolean;
   connected: boolean;
+  deviceId: string;
   deviceName: string;
   agentVersion?: string;
   transport?: TransportKind;
@@ -44,6 +54,7 @@ interface ServerMonitorProps {
   onOpenTraffic?: () => void;
   onOpenTerminal: () => void;
   onRequestUpgrade?: () => void;
+  onOpenVpsPanel?: () => void;
 }
 
 interface NetPoint {
@@ -73,6 +84,7 @@ function formatUptime(sec: number): string {
 export const ServerMonitor: React.FC<ServerMonitorProps> = ({
   visible,
   connected,
+  deviceId,
   deviceName,
   agentVersion,
   transport,
@@ -84,7 +96,13 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
   onOpenTraffic,
   onOpenTerminal,
   onRequestUpgrade,
+  onOpenVpsPanel,
 }) => {
+  const [kiwiInfo, setKiwiInfo] = useState<KiwiLiveInfo | null>(() => {
+    const b = getActiveVpsBinding(deviceId);
+    return b ? getCachedKiwiLiveInfo(b.veid) : null;
+  });
+  const [hasKiwiBinding, setHasKiwiBinding] = useState<boolean>(() => Boolean(getActiveVpsBinding(deviceId)));
   const [stats, setStats] = useState<SysStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -157,6 +175,33 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
       window.clearInterval(timer);
     };
   }, [visible, connected, fetchSysStats, unsupported]);
+
+  // Sync optional BandwagonHost KiwiVM official billing & status (cached 2m TTL)
+  useEffect(() => {
+    let active = true;
+    const syncKiwi = () => {
+      const b = getActiveVpsBinding(deviceId);
+      setHasKiwiBinding(Boolean(b));
+      if (!b) {
+        setKiwiInfo(null);
+        return;
+      }
+      const cached = getCachedKiwiLiveInfo(b.veid);
+      if (cached) setKiwiInfo(cached);
+      if (!visible) return;
+      void fetchKiwiLiveInfo(b, { force: false }).then((res) => {
+        if (active && res.ok && res.info) setKiwiInfo(res.info);
+      });
+    };
+    syncKiwi();
+    window.addEventListener(VPS_PROVIDERS_CHANGED_EVENT, syncKiwi);
+    const timer = visible ? window.setInterval(syncKiwi, 120_000) : null;
+    return () => {
+      active = false;
+      window.removeEventListener(VPS_PROVIDERS_CHANGED_EVENT, syncKiwi);
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [deviceId, visible]);
 
   const activeNic = useMemo(() => {
     const list = stats?.net_interfaces || [];
@@ -619,14 +664,64 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                       type="button"
                       className="btn btn-sm srv-traffic-cfg-btn"
                       onClick={() => setShowTrafficModal(true)}
-                      title="配置流量重置日、月流量限额、计费口径与初始校准"
+                      title="配置流量重置日、月流量限额、搬瓦工 KiwiVM API 与初始校准"
                     >
                       <Settings size={11} />
                       <span>设置</span>
                     </button>
                   )}
+                  {hasKiwiBinding && onOpenVpsPanel && (
+                    <button
+                      type="button"
+                      className="btn btn-sm srv-kiwi-panel-btn"
+                      onClick={onOpenVpsPanel}
+                      title="打开搬瓦工 KiwiVM 控制面板（实时状态、电源救援、快照与切换机房）"
+                    >
+                      <Cloud size={11} />
+                      <span>KiwiVM</span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {kiwiInfo && (() => {
+                const reset = formatKiwiResetDate(kiwiInfo.nextResetTs);
+                return (
+                  <div className="srv-kiwi-strip srv-num">
+                    <div className="srv-kiwi-strip-head">
+                      <div className="srv-kiwi-strip-tags">
+                        <span className="badge badge-blue">搬瓦工官方计费</span>
+                        {kiwiInfo.nodeDatacenter && (
+                          <span className="badge badge-muted">{kiwiInfo.nodeDatacenter}</span>
+                        )}
+                        {kiwiInfo.monthlyMultiplier !== 1 && (
+                          <span className="badge badge-amber">{kiwiInfo.monthlyMultiplier}x 倍率</span>
+                        )}
+                        {kiwiInfo.suspended && <span className="badge badge-red">已暂停</span>}
+                        {kiwiInfo.isCpuThrottled && <span className="badge badge-amber">CPU 限速</span>}
+                      </div>
+                      <span className="srv-kiwi-strip-reset">
+                        重置 {reset.dateStr} · 剩 {reset.daysLeft} 天
+                      </span>
+                    </div>
+                    <div className="srv-meter-track" style={{ height: 6, margin: '6px 0 5px' }}>
+                      <div
+                        className={`srv-meter-fill ${meterTone(kiwiInfo.usedPct)}`}
+                        style={{ width: `${Math.min(100, Math.max(0, kiwiInfo.usedPct))}%` }}
+                      />
+                    </div>
+                    <div className="srv-traffic-quota-meta">
+                      <span>
+                        官方已用 <strong>{formatBytesShort(kiwiInfo.usedBytes)}</strong> /{' '}
+                        {formatBytesShort(kiwiInfo.quotaBytes)}
+                      </span>
+                      <span className={`srv-traffic-pct ${meterTone(kiwiInfo.usedPct)}`}>
+                        {kiwiInfo.usedPct.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {traffic ? (
                 <>
@@ -959,6 +1054,7 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
       {onUpdateTrafficConfig && (
         <TrafficSettingsModal
           open={showTrafficModal}
+          deviceId={deviceId}
           hostLabel={stats?.hostname || deviceName}
           traffic={traffic}
           interfaces={(stats?.net_interfaces || []).map((n) => n.name)}
@@ -968,6 +1064,7 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
           onSaved={(updatedStats) => {
             if (updatedStats) setStats(updatedStats);
           }}
+          onOpenVpsPanel={onOpenVpsPanel}
         />
       )}
     </div>

@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Cloud,
   EthernetPort,
   Eye,
   EyeOff,
@@ -42,6 +43,15 @@ import {
 } from '../lib/regions';
 import { DotGlobe, GlobeClusterPin } from './DotGlobe';
 import { notifyLocalVaultChanged, VAULT_APPLIED_EVENT } from '../lib/vault';
+import {
+  fetchKiwiLiveInfo,
+  getCachedKiwiLiveInfo,
+  isVpsBindingActive,
+  KiwiLiveInfo,
+  loadVpsBindings,
+  VPS_PROVIDERS_CHANGED_EVENT,
+  VpsProviderBinding,
+} from '../lib/vpsProvider';
 
 export interface NodeLocalMeta {
   regionCode?: string; // "AUTO" | "" | ISO-2 | "LAN"
@@ -59,6 +69,7 @@ export interface FleetDashboardProps {
   onExpandSidebar: () => void;
   onSelectDevice: (device: DeviceInfo, initialView?: TabViewKind) => void;
   onOpenUpdateSettings: () => void;
+  onOpenVpsPanel?: (device: DeviceInfo) => void;
   onPushProbeTargets?: (
     targets: ProbeTargetSpec[]
   ) => Promise<{ succeeded: number; failed: number; error?: string }>;
@@ -302,8 +313,20 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   onExpandSidebar,
   onSelectDevice,
   onOpenUpdateSettings,
+  onOpenVpsPanel,
   onPushProbeTargets,
 }) => {
+  const [vpsBindings, setVpsBindings] = useState<Record<string, VpsProviderBinding>>(loadVpsBindings);
+  const [kiwiById, setKiwiById] = useState<Record<string, KiwiLiveInfo>>(() => {
+    const initial: Record<string, KiwiLiveInfo> = {};
+    for (const [id, b] of Object.entries(loadVpsBindings())) {
+      if (isVpsBindingActive(b)) {
+        const c = getCachedKiwiLiveInfo(b.veid);
+        if (c) initial[id] = c;
+      }
+    }
+    return initial;
+  });
   const [theme, setTheme] = useState<'dark' | 'light'>(loadFleetTheme);
   const [heroCollapsed, setHeroCollapsed] = useState<boolean>(loadHeroCollapsed);
   const [customOrder, setCustomOrder] = useState<string[]>(loadFleetOrder);
@@ -344,6 +367,37 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       document.body.classList.remove('fleet-reordering');
     };
   }, []);
+
+  // Load cached/live BandwagonHost KiwiVM official billing & status for bound VPS nodes while Fleet is visible
+  useEffect(() => {
+    let active = true;
+    const refreshBindingsAndKiwi = () => {
+      const bindings = loadVpsBindings();
+      setVpsBindings(bindings);
+      if (!visible) return;
+      for (const dev of devices) {
+        const b = bindings[dev.id];
+        if (!isVpsBindingActive(b)) continue;
+        const cached = getCachedKiwiLiveInfo(b.veid);
+        if (cached) {
+          setKiwiById((prev) => (prev[dev.id]?.fetchedAt === cached.fetchedAt ? prev : { ...prev, [dev.id]: cached }));
+        }
+        void fetchKiwiLiveInfo(b, { force: false }).then((res) => {
+          if (active && res.ok && res.info) {
+            setKiwiById((prev) => ({ ...prev, [dev.id]: res.info! }));
+          }
+        });
+      }
+    };
+    refreshBindingsAndKiwi();
+    window.addEventListener(VPS_PROVIDERS_CHANGED_EVENT, refreshBindingsAndKiwi);
+    const timer = visible ? window.setInterval(refreshBindingsAndKiwi, 120_000) : null;
+    return () => {
+      active = false;
+      window.removeEventListener(VPS_PROVIDERS_CHANGED_EVENT, refreshBindingsAndKiwi);
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [visible, devices]);
 
   useEffect(() => {
     const onVaultApplied = () => {
@@ -1275,8 +1329,11 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 const diskTotal = tel?.disk_total || 0;
                 const diskUsed = tel?.disk_used || 0;
                 const diskPct = tel?.disk_pct || 0;
-                const quota = tel?.cycle_quota || 0;
-                const quotaPct = quota > 0 ? Math.min(100, tel?.cycle_used_pct || 0) : 0;
+                const kiwi = kiwiById[dev.id];
+                const hasKiwi = isVpsBindingActive(vpsBindings[dev.id]);
+                const effBilled = kiwi ? kiwi.usedBytes : n.cycleBilled;
+                const quota = kiwi ? kiwi.quotaBytes : tel?.cycle_quota || 0;
+                const quotaPct = kiwi ? kiwi.usedPct : quota > 0 ? Math.min(100, tel?.cycle_used_pct || 0) : 0;
 
                 const isDraggingCard = fleetDrag?.mode === 'grid' && fleetDrag.sourceId === dev.id;
                 const isDropTargetCard = fleetDrag?.mode === 'grid' && fleetDrag.targetId === dev.id;
@@ -1319,6 +1376,16 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                             中转
                           </span>
                         )}
+                        {kiwi?.suspended && (
+                          <span className="fleet-role-badge" style={{ background: 'rgba(239,68,68,0.2)', color: '#fca5a5' }}>
+                            已暂停
+                          </span>
+                        )}
+                        {!kiwi?.suspended && kiwi?.isCpuThrottled && (
+                          <span className="fleet-role-badge" style={{ background: 'rgba(245,158,11,0.2)', color: '#fcd34d' }}>
+                            CPU限速
+                          </span>
+                        )}
                       </div>
                       <div className="fleet-card-head-right fleet-num">
                         <span className={`fleet-uptime-badge ${dev.online ? 'online' : 'offline'}`}>
@@ -1326,6 +1393,20 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                           {dev.online ? formatUptimeDays(tel?.uptime_sec) : '离线'}
                         </span>
                         <div className="fleet-card-actions">
+                          {hasKiwi && onOpenVpsPanel && (
+                            <button
+                              type="button"
+                              className="fleet-card-edit-btn"
+                              title={`打开「${dev.name}」搬瓦工 KiwiVM 面板（电源 / 快照 / 换机房）`}
+                              aria-label={`打开${dev.name}搬瓦工面板`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenVpsPanel(dev);
+                              }}
+                            >
+                              <Cloud size={11} color="#38bdf8" />
+                            </button>
+                          )}
                           {n.grp === 'unraid' && (
                             <button
                               type="button"
@@ -1477,10 +1558,12 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                         </div>
                       </div>
 
-                      {/* Monthly Traffic */}
+                      {/* Monthly Traffic (prefers official BandwagonHost KiwiVM billing when bound!) */}
                       <div className="fleet-mcell">
                         <div className="fleet-mhead">
-                          <span className="fleet-mlabel">本月流量</span>
+                          <span className="fleet-mlabel">
+                            {kiwi ? '本月流量 · 官方' : '本月流量'}
+                          </span>
                           <span className="fleet-mval">
                             {quota > 0 ? `${quotaPct.toFixed(0)}%` : '无限额'}
                           </span>
@@ -1492,15 +1575,15 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                               width:
                                 quota > 0
                                   ? `${quotaPct}%`
-                                  : n.cycleBilled > 0
+                                  : effBilled > 0
                                   ? '16%'
                                   : '0%',
                             }}
                           />
                         </div>
                         <div className="fleet-mfoot">
-                          {hasTelemetry
-                            ? `${formatBytesShort(n.cycleBilled)} / ${quota > 0 ? formatBytesShort(quota) : '不限'}`
+                          {kiwi || hasTelemetry
+                            ? `${formatBytesShort(effBilled)} / ${quota > 0 ? formatBytesShort(quota) : '不限'}`
                             : '--'}
                         </div>
                       </div>
