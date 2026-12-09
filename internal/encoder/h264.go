@@ -25,6 +25,8 @@ var (
 	hevcProbed        bool
 	cachedDDAGrab     bool
 	ddaGrabProbed     bool
+	cachedAMFCapture  bool
+	amfCaptureProbed  bool
 	cachedX11Grab     bool
 	x11GrabProbed     bool
 )
@@ -128,8 +130,8 @@ func ProbeH264() (bool, string) {
 	text := string(out)
 	var candidates []string
 	if runtime.GOOS == "windows" {
-		// Prefer hardware encoders first (NVIDIA NVENC, Intel QSV, AMD AMF), then Windows MF, then ultrafast libx264
-		candidates = []string{"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"}
+		// Prefer discrete hardware encoders first (NVIDIA NVENC, AMD AMF), then Intel QSV, Windows MF, libx264
+		candidates = []string{"h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264"}
 	} else {
 		// Linux: NVIDIA NVENC, Intel QSV, AMD/Intel VAAPI, then ultrafast libx264
 		candidates = []string{"h264_nvenc", "h264_qsv", "h264_vaapi", "libx264"}
@@ -160,6 +162,7 @@ func ResetProbeCache() {
 	lastProbeMiss = time.Time{}
 	hevcProbed = false
 	ddaGrabProbed = false
+	amfCaptureProbed = false
 	x11GrabProbed = false
 	probeMu.Unlock()
 }
@@ -229,7 +232,42 @@ func ProbeDDAGrab() bool {
 		return false
 	}
 	cachedDDAGrab = bytes.Contains(out, []byte(" ddagrab "))
+	cachedAMFCapture = bytes.Contains(out, []byte(" vsrc_amf ")) && bytes.Contains(out, []byte(" vpp_amf "))
+	amfCaptureProbed = true
 	return cachedDDAGrab
+}
+
+// ProbeAMFCapture reports whether ffmpeg supports native AMD AMF zero-copy screen capture
+// (vsrc_amf -> vpp_amf=format=nv12 -> h264_amf/hevc_amf), avoiding D3D11 BGRA AMF_DIRECTX_FAILED (error 18).
+func ProbeAMFCapture() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	ok, _ := ProbeH264()
+	if !ok {
+		return false
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if amfCaptureProbed {
+		return cachedAMFCapture
+	}
+	amfCaptureProbed = true
+	if cachedFFmpeg == "" {
+		return false
+	}
+	cmd := exec.Command(cachedFFmpeg, "-hide_banner", "-filters")
+	hideConsoleWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	cachedAMFCapture = bytes.Contains(out, []byte(" vsrc_amf ")) && bytes.Contains(out, []byte(" vpp_amf "))
+	if !ddaGrabProbed {
+		cachedDDAGrab = bytes.Contains(out, []byte(" ddagrab "))
+		ddaGrabProbed = true
+	}
+	return cachedAMFCapture
 }
 
 // ProbeX11Grab reports whether ffmpeg supports Linux X11 MIT-SHM direct screen capture (x11grab).
@@ -348,8 +386,9 @@ func encoderExtraArgs(enc string) []string {
 			"-aud", "1",
 			"-forced-idr", "1",
 		}
-	case "h264_amf", "hevc_amf":
-		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700): disable default async_depth=16 frame buffering!
+	case "h264_amf":
+		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700): disable default async_depth=16 frame buffering
+		// and force true IDR keyframes so WebCodecs/VideoToolbox can always recover after any frame drop.
 		return []string{
 			"-usage", "ultralowlatency",
 			"-latency", "1",
@@ -357,6 +396,19 @@ func encoderExtraArgs(enc string) []string {
 			"-rc", "vbr_latency",
 			"-preencode", "0",
 			"-async_depth", "1",
+			"-forced_idr", "1",
+			"-aud", "1",
+		}
+	case "hevc_amf":
+		return []string{
+			"-usage", "ultralowlatency",
+			"-latency", "1",
+			"-quality", "speed",
+			"-rc", "vbr_latency",
+			"-header_insertion_mode", "gop",
+			"-preencode", "0",
+			"-async_depth", "1",
+			"-forced_idr", "1",
 			"-aud", "1",
 		}
 	case "h264_qsv", "hevc_qsv":
@@ -467,8 +519,11 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 	)
 	if enc == "h264_vaapi" {
 		args = append(args, "-vf", "format=nv12,hwupload")
-	} else if enc != "h264_nvenc" && enc != "h264_amf" {
-		// NVENC and AMF convert RGBA->NV12 in GPU hardware; skip CPU swscale for them!
+	} else if enc == "h264_amf" {
+		// AMD AMF prefers NV12 (raw RGBA can fail with AMF_DIRECTX_FAILED on RDNA/RDNA4 drivers)
+		args = append(args, "-pix_fmt", "nv12")
+	} else if enc != "h264_nvenc" {
+		// NVENC converts RGBA->NV12 in GPU hardware; other encoders expect yuv420p
 		args = append(args, "-pix_fmt", "yuv420p")
 	}
 	bufSize := bitrateKbps / 2
@@ -483,7 +538,7 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		"-maxrate", fmt.Sprintf("%dk", bitrateKbps*4/3),
 		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
-	if enc == "h264_nvenc" {
+	if enc == "h264_nvenc" || enc == "h264_amf" {
 		args = append(args, "-level:v", "5.2")
 	}
 

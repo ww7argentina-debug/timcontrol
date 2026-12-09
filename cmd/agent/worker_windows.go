@@ -161,8 +161,8 @@ func runDesktopWorker(addr, token string) error {
 		bitrate, _ := strconv.Atoi(q.Get("bitrate"))
 		preferHEVC := q.Get("hevc") == "1"
 
-		if !encoder.ProbeDDAGrab() {
-			http.Error(w, "ddagrab unavailable", http.StatusServiceUnavailable)
+		if !encoder.ProbeDDAGrab() && !encoder.ProbeAMFCapture() {
+			http.Error(w, "ddagrab/vsrc_amf unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if capture.InputDesktopName() != "Default" {

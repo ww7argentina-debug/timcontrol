@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"time"
 
@@ -21,7 +22,7 @@ func (b *LocalBackend) ProbeVideo() VideoCapabilities {
 		H264Enc:  h264Enc,
 		HEVCOK:   hevcOK,
 		HEVCEnc:  hevcEnc,
-		ZeroCopy: h264OK && encoder.ProbeDDAGrab(),
+		ZeroCopy: h264OK && (encoder.ProbeDDAGrab() || encoder.ProbeAMFCapture()),
 	}
 }
 
@@ -35,8 +36,8 @@ func (b *LocalBackend) StreamVideo(
 	preferHEVC bool,
 	onPacket func(*VideoPacket) error,
 ) error {
-	if !encoder.ProbeDDAGrab() {
-		return fmt.Errorf("ddagrab unavailable")
+	if !encoder.ProbeDDAGrab() && !encoder.ProbeAMFCapture() {
+		return fmt.Errorf("ddagrab/vsrc_amf unavailable")
 	}
 	if capture.InputDesktopName() != "Default" {
 		return fmt.Errorf("desktop is not Default (Winlogon/UAC)")
@@ -66,7 +67,7 @@ func (b *LocalBackend) StreamVideo(
 	dstW &= ^1
 	dstH &= ^1
 
-	stream, err := encoder.NewDirectVideoStream(encoder.DirectVideoOptions{
+	opts := encoder.DirectVideoOptions{
 		AdapterIdx:       adapterIdx,
 		OutputIdx:        outputIdx,
 		SrcWidth:         disp.Width,
@@ -77,11 +78,32 @@ func (b *LocalBackend) StreamVideo(
 		FPS:              maxFPS,
 		BitrateKbps:      bitrateKbps,
 		PreferHEVC:       preferHEVC,
-	})
+	}
+
+	gotFirst, usedAMF, err := b.runDirectVideoOnce(ctx, disp, displayIdx, opts, onPacket)
+	if err != nil && !gotFirst && usedAMF && ctx.Err() == nil && capture.InputDesktopName() == "Default" && encoder.ProbeDDAGrab() {
+		// If native AMD vsrc_amf failed before first frame (e.g. virtual/non-AMD display on hybrid system),
+		// immediately fall back to ddagrab -> hwdownload,format=bgra,format=nv12 -> h264_amf/hevc_amf!
+		log.Printf("[video] AMD native vsrc_amf failed before first frame (%v); retrying with ddagrab->nv12 AMF fallback", err)
+		opts.DisableAMFCapture = true
+		_, _, err = b.runDirectVideoOnce(ctx, disp, displayIdx, opts, onPacket)
+	}
+	return err
+}
+
+func (b *LocalBackend) runDirectVideoOnce(
+	ctx context.Context,
+	disp protocol.DisplayInfo,
+	displayIdx int,
+	opts encoder.DirectVideoOptions,
+	onPacket func(*VideoPacket) error,
+) (gotFirst bool, usedAMF bool, err error) {
+	stream, err := encoder.NewDirectVideoStream(opts)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	defer stream.Close()
+	usedAMF = stream.UsesAMFCapture()
 
 	// Watch for desktop switch (UAC / Lock screen) or display resolution change so we fall back cleanly.
 	watchStop := make(chan struct{})
@@ -113,26 +135,25 @@ func (b *LocalBackend) StreamVideo(
 		}
 	}()
 
-	gotFirst := false
-	firstTimer := time.NewTimer(2000 * time.Millisecond)
+	firstTimer := time.NewTimer(2500 * time.Millisecond)
 	defer firstTimer.Stop()
 
 	for {
 		if !gotFirst {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, usedAMF, ctx.Err()
 			case <-firstTimer.C:
 				if tail := stream.StderrTail(); tail != "" {
-					return fmt.Errorf("ddagrab initial keyframe timeout: %s", tail)
+					return false, usedAMF, fmt.Errorf("direct video initial keyframe timeout: %s", tail)
 				}
-				return fmt.Errorf("ddagrab initial keyframe timeout")
+				return false, usedAMF, fmt.Errorf("direct video initial keyframe timeout")
 			case unit, ok := <-stream.Frames():
 				if !ok {
 					if tail := stream.StderrTail(); tail != "" {
-						return fmt.Errorf("ddagrab exited before first frame: %s", tail)
+						return false, usedAMF, fmt.Errorf("direct video exited before first frame: %s", tail)
 					}
-					return fmt.Errorf("ddagrab exited before first frame")
+					return false, usedAMF, fmt.Errorf("direct video exited before first frame")
 				}
 				gotFirst = true
 				if len(unit.Data) > 0 {
@@ -144,7 +165,7 @@ func (b *LocalBackend) StreamVideo(
 						HEVC:     unit.HEVC,
 						Data:     unit.Data,
 					}); err != nil {
-						return err
+						return true, usedAMF, err
 					}
 				}
 			}
@@ -153,10 +174,10 @@ func (b *LocalBackend) StreamVideo(
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return true, usedAMF, ctx.Err()
 		case unit, ok := <-stream.Frames():
 			if !ok {
-				return fmt.Errorf("ddagrab stream ended")
+				return true, usedAMF, fmt.Errorf("direct video stream ended")
 			}
 			if len(unit.Data) == 0 {
 				continue
@@ -169,7 +190,7 @@ func (b *LocalBackend) StreamVideo(
 				HEVC:     unit.HEVC,
 				Data:     unit.Data,
 			}); err != nil {
-				return err
+				return true, usedAMF, err
 			}
 		}
 	}
