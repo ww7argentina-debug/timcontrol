@@ -2876,7 +2876,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               >
                 <button
                   type="button"
-                  className={`btn btn-sm toolbar-audio-main ${effectiveAudioActive ? 'btn-primary' : ''}`}
+                  className="toolbar-audio-main"
                   disabled={status !== 'connected'}
                   onClick={handleToggleAudioEnabled}
                   onContextMenu={(e) => {
@@ -2899,18 +2899,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                       : '远程声音已静音（默认静音 · 零流量）· 点击开启同步声音'
                   }
                 >
-                  {effectiveAudioActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                  {effectiveAudioActive ? (
+                    <Volume2 size={13} style={{ flexShrink: 0 }} />
+                  ) : (
+                    <VolumeX size={13} style={{ flexShrink: 0 }} />
+                  )}
                 </button>
                 <button
                   type="button"
-                  className={`btn btn-sm toolbar-audio-caret ${showAudioMenu ? 'open' : ''} ${
-                    effectiveAudioActive ? 'btn-primary' : ''
-                  }`}
+                  className={`toolbar-audio-caret ${showAudioMenu ? 'open' : ''}`}
                   disabled={status !== 'connected'}
                   onClick={toggleAudioMenu}
                   title="音量与远程扬声器静音设置"
                 >
-                  <ChevronDown size={11} />
+                  <ChevronDown size={11} style={{ flexShrink: 0 }} />
                 </button>
               </div>
 

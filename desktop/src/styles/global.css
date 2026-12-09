@@ -1078,33 +1078,80 @@ body.sidebar-reordering * {
 
 .toolbar-audio-group {
   display: inline-flex;
-  align-items: center;
-  width: 50px;
+  align-items: stretch;
+  width: 54px;
+  height: 25px;
+  border-radius: 6px;
+  overflow: hidden;
   flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.toolbar-audio-group.active {
+  background: var(--accent);
+  border-color: transparent;
+}
+
+.toolbar-audio-main,
+.toolbar-audio-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .toolbar-audio-main {
-  width: 31px;
-  padding: 4px 0;
-  justify-content: center;
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  border-right: none;
-  flex-shrink: 0;
+  width: 33px;
 }
 
 .toolbar-audio-caret {
   width: 19px;
-  padding: 4px 0;
-  justify-content: center;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.14);
-  flex-shrink: 0;
+  border-left: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.toolbar-audio-main:hover:not(:disabled),
+.toolbar-audio-caret:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
 }
 
 .toolbar-audio-caret.open {
-  background: rgba(59, 130, 246, 0.25);
+  background: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+}
+
+.toolbar-audio-group.active .toolbar-audio-main,
+.toolbar-audio-group.active .toolbar-audio-caret {
+  color: #ffffff;
+}
+
+.toolbar-audio-group.active .toolbar-audio-caret {
+  border-left-color: rgba(255, 255, 255, 0.26);
+}
+
+.toolbar-audio-group.active .toolbar-audio-main:hover:not(:disabled),
+.toolbar-audio-group.active .toolbar-audio-caret:hover:not(:disabled),
+.toolbar-audio-group.active .toolbar-audio-caret.open {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+}
+
+.toolbar-audio-main:disabled,
+.toolbar-audio-caret:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .toolbar-btn-keymap {
