@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Calendar, CheckCircle2, Cloud, Eye, EyeOff, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { SysStats, SysTrafficStats, TrafficBillingMode, TrafficConfigUpdate } from '../lib/protocol';
 import { formatBytesShort, GIB, meterTone, TIB } from '../lib/trafficFormat';
@@ -58,9 +58,14 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
   const [kiwiPreview, setKiwiPreview] = useState<KiwiLiveInfo | null>(null);
   const [kiwiFeedback, setKiwiFeedback] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
 
+  // Keep latest live telemetry in a ref so 2-second stats refreshes never reset activeTab or wipe form input while open.
+  const latestTrafficRef = useRef(traffic);
+  latestTrafficRef.current = traffic;
+
   useEffect(() => {
     if (!open) return;
-    const cfg = traffic?.config;
+    const snapTraffic = latestTrafficRef.current;
+    const cfg = snapTraffic?.config;
     setCfgResetDay(cfg?.reset_day && cfg.reset_day >= 1 && cfg.reset_day <= 31 ? cfg.reset_day : 1);
     const qb = cfg?.quota_bytes || 0;
     if (qb <= 0) {
@@ -79,8 +84,8 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
     setCfgBillingMode(cfg?.billing_mode || 'both');
     setCfgInterface(cfg?.interface || '');
     setCfgCalibrate(false);
-    setCfgCalibTxGB(traffic ? (traffic.cycle.tx_bytes / GIB).toFixed(2) : '0');
-    setCfgCalibRxGB(traffic ? (traffic.cycle.rx_bytes / GIB).toFixed(2) : '0');
+    setCfgCalibTxGB(snapTraffic ? (snapTraffic.cycle.tx_bytes / GIB).toFixed(2) : '0');
+    setCfgCalibRxGB(snapTraffic ? (snapTraffic.cycle.rx_bytes / GIB).toFixed(2) : '0');
     setSaveErr('');
     setActiveTab('local');
     setShowKiwiKey(false);
@@ -97,7 +102,7 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
       setKiwiApiKey('');
       setKiwiPreview(null);
     }
-  }, [open, traffic, deviceId]);
+  }, [open, deviceId]);
 
   if (!open) return null;
 

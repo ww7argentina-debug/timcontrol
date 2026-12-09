@@ -131,11 +131,11 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
       const res = await fetchKiwiSnapshots(b);
       if (res.ok && res.snapshots) {
         setSnapshots(res.snapshots);
-        setSnapLoaded(true);
       } else {
         setFeedback({ kind: 'err', text: res.error || '获取快照列表失败' });
       }
     } finally {
+      setSnapLoaded(true);
       setLoadingSnaps(false);
     }
   }, []);
@@ -146,11 +146,11 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
       const res = await fetchKiwiMigrateLocations(b);
       if (res.ok && res.data) {
         setMigrateData(res.data);
-        setMigrateLoaded(true);
       } else {
         setFeedback({ kind: 'err', text: res.error || '获取可用迁移机房失败' });
       }
     } finally {
+      setMigrateLoaded(true);
       setLoadingMigrate(false);
     }
   }, []);
