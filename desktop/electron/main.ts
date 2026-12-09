@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, safeStorage, session, shell } from 'electron';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
@@ -1145,10 +1145,92 @@ app.whenReady().then(() => {
     }
   });
 
-  // --- E2EE Vault Secure Secret Storage (macOS Keychain / Windows DPAPI via Electron safeStorage) ---
-  const secureStorePath = () => path.join(app.getPath('userData'), 'vault-secure.json');
+  // --- E2EE Vault Secure Secret Storage ---
+  // Windows: native DPAPI via Electron safeStorage (user-bound, zero prompts across upgrades).
+  // macOS/Linux: hardware-bound AES-256-GCM (IOPlatformUUID / machine-id + 0600 per-install salt),
+  // avoiding ad-hoc signature CDHash Keychain prompts on every upgrade while seamlessly migrating legacy records once.
+  type SecureSecretRecord =
+    | { enc: 'hw-v1'; iv: string; tag: string; data: string }
+    | { enc: boolean; data: string };
 
-  const readSecureMap = (): Record<string, { enc: boolean; data: string }> => {
+  const useHardwareBoundStore = process.platform !== 'win32';
+  const secureStorePath = () => path.join(app.getPath('userData'), 'vault-secure.json');
+  const secureSecretCache = new Map<string, string>();
+  let secureCacheHydrated = false;
+  let cachedHardwareKey: Buffer | null = null;
+  let legacyKeychainAborted = false;
+
+  const getHardwareMachineID = (): string => {
+    if (process.platform === 'darwin') {
+      try {
+        const out = execFileSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
+          encoding: 'utf8',
+          timeout: 2500,
+        });
+        const m = out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
+        if (m && m[1]) return m[1].trim();
+      } catch {
+        // fallback below
+      }
+    } else if (process.platform === 'linux') {
+      for (const p of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
+        try {
+          const id = fs.readFileSync(p, 'utf8').trim();
+          if (id) return id;
+        } catch {
+          // continue
+        }
+      }
+    }
+    return `${os.hostname()}:${os.userInfo().username}:${app.getPath('userData')}`;
+  };
+
+  const getHardwareCipherKey = (): Buffer => {
+    if (cachedHardwareKey) return cachedHardwareKey;
+    const saltPath = path.join(app.getPath('userData'), 'vault-hw-salt.bin');
+    let salt: Buffer;
+    try {
+      const existing = fs.readFileSync(saltPath);
+      if (existing.length >= 32) {
+        salt = existing.subarray(0, 32);
+      } else {
+        salt = crypto.randomBytes(32);
+        fs.mkdirSync(path.dirname(saltPath), { recursive: true });
+        fs.writeFileSync(saltPath, salt, { mode: 0o600 });
+      }
+    } catch {
+      salt = crypto.randomBytes(32);
+      fs.mkdirSync(path.dirname(saltPath), { recursive: true });
+      fs.writeFileSync(saltPath, salt, { mode: 0o600 });
+    }
+    const material = `wangcontrol-hw-v1|${getHardwareMachineID()}|${os.userInfo().username}|${app.getPath('userData')}`;
+    cachedHardwareKey = crypto.pbkdf2Sync(material, salt, 100000, 32, 'sha256');
+    return cachedHardwareKey;
+  };
+
+  const encryptHardwareBound = (plaintext: string): SecureSecretRecord => {
+    const key = getHardwareCipherKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      enc: 'hw-v1',
+      iv: iv.toString('base64'),
+      tag: tag.toString('base64'),
+      data: enc.toString('base64'),
+    };
+  };
+
+  const decryptHardwareBound = (rec: { enc: 'hw-v1'; iv: string; tag: string; data: string }): string => {
+    const key = getHardwareCipherKey();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(rec.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(rec.tag, 'base64'));
+    const dec = Buffer.concat([decipher.update(Buffer.from(rec.data, 'base64')), decipher.final()]);
+    return dec.toString('utf8');
+  };
+
+  const readSecureMap = (): Record<string, SecureSecretRecord> => {
     try {
       const p = secureStorePath();
       if (!fs.existsSync(p)) return {};
@@ -1159,7 +1241,7 @@ app.whenReady().then(() => {
     }
   };
 
-  const writeSecureMap = (map: Record<string, { enc: boolean; data: string }>) => {
+  const writeSecureMap = (map: Record<string, SecureSecretRecord>) => {
     const p = secureStorePath();
     fs.mkdirSync(path.dirname(p), { recursive: true });
     const tmp = `${p}.tmp`;
@@ -1167,33 +1249,80 @@ app.whenReady().then(() => {
     fs.renameSync(tmp, p);
   };
 
-  const setSecureSecret = (key: string, value: string) => {
+  const hydrateSecureCache = () => {
+    if (secureCacheHydrated) return;
+    secureCacheHydrated = true;
     const map = readSecureMap();
-    if (safeStorage.isEncryptionAvailable()) {
+    let dirty = false;
+
+    for (const [k, rec] of Object.entries(map)) {
+      if (!rec || !rec.data) continue;
+      try {
+        if (rec.enc === 'hw-v1') {
+          secureSecretCache.set(k, decryptHardwareBound(rec));
+          continue;
+        }
+        if (rec.enc === false) {
+          const plain = Buffer.from(rec.data, 'base64').toString('utf8');
+          secureSecretCache.set(k, plain);
+          if (useHardwareBoundStore) {
+            map[k] = encryptHardwareBound(plain);
+            dirty = true;
+          }
+          continue;
+        }
+        if (rec.enc === true) {
+          if (legacyKeychainAborted) continue;
+          if (!safeStorage.isEncryptionAvailable()) continue;
+          try {
+            const plain = safeStorage.decryptString(Buffer.from(rec.data, 'base64'));
+            secureSecretCache.set(k, plain);
+            if (useHardwareBoundStore) {
+              // One-time silent migration off macOS Keychain into hardware-bound AES-256-GCM
+              map[k] = encryptHardwareBound(plain);
+              dirty = true;
+            }
+          } catch {
+            // Stop immediately if user cancelled/denied legacy Keychain access so we never prompt twice
+            legacyKeychainAborted = true;
+          }
+        }
+      } catch {
+        // ignore corrupted individual entry
+      }
+    }
+
+    if (dirty) {
+      try {
+        writeSecureMap(map);
+      } catch {
+        // non-fatal
+      }
+    }
+  };
+
+  const setSecureSecret = (key: string, value: string) => {
+    hydrateSecureCache();
+    const map = readSecureMap();
+    if (useHardwareBoundStore) {
+      map[key] = encryptHardwareBound(value);
+    } else if (safeStorage.isEncryptionAvailable()) {
       map[key] = { enc: true, data: safeStorage.encryptString(value).toString('base64') };
     } else {
       map[key] = { enc: false, data: Buffer.from(value, 'utf8').toString('base64') };
     }
     writeSecureMap(map);
+    secureSecretCache.set(key, value);
   };
 
   const getSecureSecret = (key: string): string => {
-    const map = readSecureMap();
-    const rec = map[key];
-    if (!rec || !rec.data) return '';
-    try {
-      const buf = Buffer.from(rec.data, 'base64');
-      if (rec.enc) {
-        if (!safeStorage.isEncryptionAvailable()) return '';
-        return safeStorage.decryptString(buf);
-      }
-      return buf.toString('utf8');
-    } catch {
-      return '';
-    }
+    hydrateSecureCache();
+    return secureSecretCache.get(key) || '';
   };
 
   const delSecureSecret = (key: string) => {
+    hydrateSecureCache();
+    secureSecretCache.delete(key);
     const map = readSecureMap();
     if (key in map) {
       delete map[key];
@@ -1204,7 +1333,7 @@ app.whenReady().then(() => {
   ipcMain.handle('wangcontrol:vault-secret-set', (_ev, key: string, value: string) => {
     try {
       setSecureSecret(String(key || ''), String(value || ''));
-      return { ok: true, encrypted: safeStorage.isEncryptionAvailable() };
+      return { ok: true, encrypted: useHardwareBoundStore || safeStorage.isEncryptionAvailable() };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }

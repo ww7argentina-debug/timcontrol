@@ -229,7 +229,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
         </div>
 
         <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.55 }}>
-          本地使用 <b>PBKDF2-SHA256 + AES-256-GCM</b> 加密全部中转节点、主机密钥、分组排序、监控大屏与内网穿透书签；中转 VPS 与云盘只存密文。解锁状态安全保管在系统钥匙串 / DPAPI 中。
+          本地使用 <b>PBKDF2-SHA256 + AES-256-GCM</b> 加密全部中转节点、主机密钥、分组排序、监控大屏与内网穿透书签；中转 VPS 与云盘只存密文。解锁状态以本机硬件绑定加密 / DPAPI 安全保管在本地。
         </div>
 
         {meta.enabled && unlocked ? (
@@ -271,7 +271,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
                   className="btn btn-sm"
                   style={{ width: 94, justifyContent: 'center' }}
                   disabled={busy}
-                  title="清除本机钥匙串中的主密码并暂停自动同步"
+                  title="清除本机保存的主密码并暂停自动同步"
                   onClick={() => {
                     void vaultSync.lockSync(true);
                     showMsg('info', '已暂停自动同步并清除本机记忆的主密码');
