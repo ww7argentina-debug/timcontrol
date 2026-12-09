@@ -93,7 +93,6 @@ interface SidebarProps {
   onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
   onRequestRemoveDevice?: (device: DeviceInfo) => void;
-  onOpenVpsPanel?: (device: DeviceInfo) => void;
 }
 
 function getOrderedMountedRelays(
@@ -338,7 +337,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenRDP,
   onRemoveManual,
   onRequestRemoveDevice,
-  onOpenVpsPanel,
 }) => {
   const [menuState, setMenuState] = useState<{
     kind: 'card' | 'route';
@@ -1793,22 +1791,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <Monitor size={13} />
                     <span>应急微软 RDP (3389)</span>
-                  </button>
-                </>
-              )}
-
-              {onOpenVpsPanel && dev.os === 'linux' && !isHomeLanDevice(dev) && !isUnraidDevice(dev) && (
-                <>
-                  <div className="card-menu-divider" />
-                  <button
-                    className="card-menu-item"
-                    onClick={() => {
-                      setMenuState(null);
-                      onOpenVpsPanel(dev);
-                    }}
-                  >
-                    <Cloud size={13} color="#38bdf8" />
-                    <span>搬瓦工 VPS 面板 (KiwiVM)</span>
                   </button>
                 </>
               )}

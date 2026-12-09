@@ -2467,7 +2467,6 @@ export const App: React.FC = () => {
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
         onRequestRemoveDevice={(dev) => setRemoveTarget(dev)}
-        onOpenVpsPanel={(dev) => setVpsPanelTarget(dev)}
       />
 
       <main className="main-area">

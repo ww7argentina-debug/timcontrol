@@ -88,21 +88,34 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
     setCfgCalibTxGB(snapTraffic ? (snapTraffic.cycle.tx_bytes / GIB).toFixed(2) : '0');
     setCfgCalibRxGB(snapTraffic ? (snapTraffic.cycle.rx_bytes / GIB).toFixed(2) : '0');
     setSaveErr('');
-    setActiveTab('local');
     setShowKiwiKey(false);
     setKiwiFeedback(null);
+    let alive = true;
     if (deviceId) {
       const existing = getActiveVpsBinding(deviceId);
       setHasKiwiBinding(Boolean(existing));
+      setActiveTab(existing ? 'kiwivm' : 'local');
       setKiwiVeid(existing?.veid || '');
       setKiwiApiKey(existing?.apiKey || '');
-      setKiwiPreview(existing ? getCachedKiwiLiveInfo(existing.veid) : null);
+      const cached = existing ? getCachedKiwiLiveInfo(existing.veid) : null;
+      setKiwiPreview(cached);
+      if (existing && !cached) {
+        void fetchKiwiLiveInfo(existing, { force: false }).then((res) => {
+          if (alive && res.ok && res.info) {
+            setKiwiPreview(res.info);
+          }
+        });
+      }
     } else {
       setHasKiwiBinding(false);
+      setActiveTab('local');
       setKiwiVeid('');
       setKiwiApiKey('');
       setKiwiPreview(null);
     }
+    return () => {
+      alive = false;
+    };
   }, [open, deviceId]);
 
   if (!open) return null;

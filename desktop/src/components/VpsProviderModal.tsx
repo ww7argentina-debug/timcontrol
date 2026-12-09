@@ -7,10 +7,7 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
-  Eye,
-  EyeOff,
   Globe,
-  HardDrive,
   Pin,
   PinOff,
   Play,
@@ -18,7 +15,6 @@ import {
   RefreshCw,
   RotateCcw,
   Server,
-  ShieldCheck,
   Square,
   Trash2,
   X,
@@ -40,7 +36,6 @@ import {
   KiwiSnapshotItem,
   restoreKiwiSnapshot,
   runKiwiPowerAction,
-  saveVpsBinding,
   startKiwiMigration,
   toggleKiwiSnapshotSticky,
   VpsProviderBinding,
@@ -51,12 +46,11 @@ export interface VpsProviderModalProps {
   open: boolean;
   deviceId: string;
   hostLabel: string;
-  initialTab?: 'overview' | 'snapshots' | 'migrate' | 'config';
+  initialTab?: 'overview' | 'snapshots' | 'migrate';
   onClose: () => void;
-  onBindingChanged?: () => void;
 }
 
-type PanelTab = 'overview' | 'snapshots' | 'migrate' | 'config';
+type PanelTab = 'overview' | 'snapshots' | 'migrate';
 
 // Full BandwagonHost KiwiVM Out-of-Band Control Panel (Explicit X / Close dismissal ONLY; never backdrop-close)
 export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
@@ -65,21 +59,14 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
   hostLabel,
   initialTab = 'overview',
   onClose,
-  onBindingChanged,
 }) => {
   const [binding, setBinding] = useState<VpsProviderBinding | null>(() => getActiveVpsBinding(deviceId));
   const [tab, setTab] = useState<PanelTab>(initialTab);
 
-  // Config form state
-  const [veidInput, setVeidInput] = useState('');
-  const [apiKeyInput, setApiKeyInput] = useState('');
-  const [showKey, setShowKey] = useState(false);
-  const [testingCfg, setTestingCfg] = useState(false);
-
   // Live info state
   const [liveInfo, setLiveInfo] = useState<KiwiLiveInfo | null>(null);
   const [loadingLive, setLoadingLive] = useState(false);
-  const [copiedIp, setCopiedIp] = useState('');
+  const [copiedKey, setCopiedKey] = useState('');
 
   // Power action state
   const [pendingPower, setPendingPower] = useState<'start' | 'stop' | 'restart' | 'kill' | null>(null);
@@ -160,9 +147,6 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
     if (!open) return;
     const active = getActiveVpsBinding(deviceId);
     setBinding(active);
-    setVeidInput(active?.veid || '');
-    setApiKeyInput(active?.apiKey || '');
-    setShowKey(false);
     setFeedback(null);
     setPendingPower(null);
     setConfirmSnapAction(null);
@@ -171,14 +155,13 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
     setMigrationNewIps([]);
     setSnapLoaded(false);
     setMigrateLoaded(false);
+    setTab(initialTab);
     if (active) {
-      setTab(initialTab);
       const cached = getCachedKiwiLiveInfo(active.veid);
       if (cached) setLiveInfo(cached);
       void loadLive(active, false);
     } else {
       setLiveInfo(null);
-      setTab('config');
     }
   }, [open, deviceId, initialTab, loadLive]);
 
@@ -193,63 +176,18 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
 
   if (!open) return null;
 
-  const handleCopyText = async (txt: string) => {
+  const handleCopyText = async (txt: string, key: string) => {
     try {
       if (window.wangcontrol?.writeClipboard) {
         await window.wangcontrol.writeClipboard(txt);
       } else {
         await navigator.clipboard.writeText(txt);
       }
-      setCopiedIp(txt);
-      window.setTimeout(() => setCopiedIp((cur) => (cur === txt ? '' : cur)), 1800);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1800);
     } catch {
       // ignore
     }
-  };
-
-  const handleTestAndSaveConfig = async () => {
-    const v = veidInput.trim();
-    const k = apiKeyInput.trim();
-    if (!v || !k) {
-      setFeedback({ kind: 'err', text: '请先填写搬瓦工 VEID 和 API Key' });
-      return;
-    }
-    setTestingCfg(true);
-    setFeedback({ kind: 'info', text: '正在连接搬瓦工 KiwiVM API 验证凭据...' });
-    try {
-      const res = await fetchKiwiLiveInfo({ veid: v, apiKey: k }, { force: true });
-      if (!res.ok || !res.info) {
-        setFeedback({ kind: 'err', text: res.error || '验证失败，请核对 VEID 与 API Key' });
-        return;
-      }
-      saveVpsBinding(deviceId, { provider: 'bandwagon', veid: v, apiKey: k });
-      const fresh = getActiveVpsBinding(deviceId);
-      setBinding(fresh);
-      setLiveInfo(res.info);
-      setSnapLoaded(false);
-      setMigrateLoaded(false);
-      onBindingChanged?.();
-      setFeedback({
-        kind: 'ok',
-        text: `已绑定搬瓦工实例 #${res.info.veid}（${res.info.nodeDatacenter} · ${res.info.plan}），已纳入端到端加密同步`,
-      });
-      setTab('overview');
-    } finally {
-      setTestingCfg(false);
-    }
-  };
-
-  const handleUnbind = () => {
-    saveVpsBinding(deviceId, null);
-    setBinding(null);
-    setLiveInfo(null);
-    setVeidInput('');
-    setApiKeyInput('');
-    setSnapshots([]);
-    setMigrateData(null);
-    onBindingChanged?.();
-    setFeedback({ kind: 'info', text: '已解绑该主机的搬瓦工 KiwiVM API 凭据' });
-    setTab('config');
   };
 
   const handleExecutePower = async (action: 'start' | 'stop' | 'restart' | 'kill') => {
@@ -452,17 +390,14 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
             <ArrowRightLeft size={13} />
             <span>切换机房</span>
           </button>
-          <button
-            type="button"
-            className={`kiwi-tab-btn ${tab === 'config' ? 'active' : ''}`}
-            onClick={() => setTab('config')}
-          >
-            <ShieldCheck size={13} />
-            <span>API 凭据</span>
-          </button>
         </div>
 
         <div className="kiwi-modal-body">
+          {!binding && (
+            <div className="kiwi-empty-state" style={{ padding: '44px 20px' }}>
+              当前主机尚未绑定搬瓦工 KiwiVM API，请在「月度流量统计设置 → 搬瓦工 API (KiwiVM)」中填入 VEID 与 API Key 完成绑定。
+            </div>
+          )}
           {feedback && (
             <div className={`modal-feedback ${feedback.kind}`} style={{ marginTop: 0, marginBottom: 12 }}>
               {feedback.kind === 'ok' && <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: 1 }} />}
@@ -542,11 +477,11 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                           <button
                             type="button"
                             className="kiwi-ip-copy"
-                            onClick={() => void handleCopyText(liveInfo.ipAddresses[0])}
+                            onClick={() => void handleCopyText(liveInfo.ipAddresses[0], `ip:${liveInfo.ipAddresses[0]}`)}
                             title="点击复制公网 IP"
                           >
                             <span>{liveInfo.ipAddresses[0]}</span>
-                            {copiedIp === liveInfo.ipAddresses[0] ? (
+                            {copiedKey === `ip:${liveInfo.ipAddresses[0]}` ? (
                               <Check size={11} color="#34d399" />
                             ) : (
                               <Copy size={11} />
@@ -555,7 +490,24 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                         ) : (
                           '--'
                         )}
-                        <span style={{ color: 'var(--text-muted)', marginLeft: 6 }}>:{liveInfo.sshPort}</span>
+                        {liveInfo.sshPort > 0 && (
+                          <>
+                            <span className="kiwi-ip-sep">:</span>
+                            <button
+                              type="button"
+                              className="kiwi-port-copy"
+                              onClick={() => void handleCopyText(String(liveInfo.sshPort), `port:${liveInfo.sshPort}`)}
+                              title="点击复制 SSH 端口号"
+                            >
+                              <span>{liveInfo.sshPort}</span>
+                              {copiedKey === `port:${liveInfo.sshPort}` ? (
+                                <Check size={11} color="#34d399" />
+                              ) : (
+                                <Copy size={11} />
+                              )}
+                            </button>
+                          </>
+                        )}
                       </span>
                     </div>
                     <div className="kiwi-info-cell">
@@ -902,10 +854,10 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                         key={ip}
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => void handleCopyText(ip)}
+                        onClick={() => void handleCopyText(ip, `mig:${ip}`)}
                       >
                         <span className="srv-num">{ip}</span>
-                        {copiedIp === ip ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
+                        {copiedKey === `mig:${ip}` ? <Check size={11} color="#34d399" /> : <Copy size={11} />}
                       </button>
                     ))}
                   </div>
@@ -1007,104 +959,6 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                     </div>
                   </div>
                 )}
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: API Credential Configuration */}
-          {tab === 'config' && (
-            <div className="kiwi-stack">
-              <div className="settings-group-card">
-                <div className="settings-group-head">
-                  <div className="settings-group-title">
-                    <HardDrive size={14} color="#38bdf8" />
-                    <span className="kiwi-card-title-text">搬瓦工 KiwiVM API 凭据</span>
-                  </div>
-                  <span className="badge badge-green">E2EE 加密同步</span>
-                </div>
-
-                <div className="field" style={{ marginBottom: 10 }}>
-                  <label>VEID（KiwiVM 面板 → API 页面中的 Your VEID）</label>
-                  <input
-                    className="glass-input"
-                    style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
-                    type="text"
-                    placeholder="例如：1234567"
-                    value={veidInput}
-                    disabled={testingCfg}
-                    onChange={(e) => setVeidInput(e.target.value)}
-                  />
-                </div>
-
-                <div className="field" style={{ marginBottom: 12 }}>
-                  <label>API Key（KiwiVM 面板 → API 页面中的 Your API KEY）</label>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <input
-                      className="glass-input"
-                      style={{
-                        flex: 1,
-                        fontFamily: showKey ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' : undefined,
-                      }}
-                      type={showKey ? 'text' : 'password'}
-                      placeholder="例如：private_xxxxxxxxxxxxxxxxxxxx"
-                      value={apiKeyInput}
-                      disabled={testingCfg}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setShowKey((v) => !v)}
-                    >
-                      {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
-                      {showKey ? '隐藏' : '显示'}
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  {binding ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ color: '#f87171', borderColor: 'rgba(248,113,113,0.34)' }}
-                      disabled={testingCfg}
-                      onClick={handleUnbind}
-                    >
-                      <Trash2 size={12} />
-                      解除绑定
-                    </button>
-                  ) : (
-                    <span className="field-hint" style={{ margin: 0 }}>
-                      保存后将在 Mac / Windows 间端到端加密同步
-                    </span>
-                  )}
-
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ width: 164, justifyContent: 'center' }}
-                    disabled={testingCfg || !veidInput.trim() || !apiKeyInput.trim()}
-                    onClick={() => void handleTestAndSaveConfig()}
-                  >
-                    {testingCfg ? (
-                      <>
-                        <RefreshCw size={12} className="spin" />
-                        验证中...
-                      </>
-                    ) : (
-                      <>
-                        <ShieldCheck size={13} />
-                        验证并保存绑定
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div className="field-hint" style={{ margin: 0, lineHeight: 1.6 }}>
-                · 凭据仅存于主控端本地与端到端加密配置库，<strong>不会写入被控 VPS</strong>，中转服务器也无法读取。<br />
-                · 绑定后：流量统计卡与全局监控大屏自动展示搬瓦工官方计费流量；即使 VPS 死机或断网，也能直接在此面板强制重启或恢复快照。
               </div>
             </div>
           )}

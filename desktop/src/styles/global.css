@@ -8406,7 +8406,7 @@ body.fleet-reordering * {
 
 .kiwi-tab-bar {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 10px 18px;
   background: rgba(8, 12, 22, 0.48);
@@ -8539,6 +8539,30 @@ body.fleet-reordering * {
 
 .kiwi-ip-copy:hover {
   color: #bfdbfe;
+}
+
+.kiwi-ip-sep {
+  color: var(--text-muted);
+  margin: 0 3px 0 6px;
+  flex-shrink: 0;
+}
+
+.kiwi-port-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.kiwi-port-copy:hover {
+  color: #93c5fd;
 }
 
 .kiwi-traffic-box {
