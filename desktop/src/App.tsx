@@ -3,13 +3,16 @@ import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'luci
 import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from './lib/protocol';
 import {
   AgentRenameOutcome,
+  AgentUninstallOutcome,
   AgentUpgradeOutcome,
+  purgeDeviceFromRelays,
   RelayEnvInspectOutcome,
   RelayRoleSwitchOutcome,
   runHeadlessAgentRename,
   runHeadlessAgentUpgrade,
   runHeadlessInspectRelayEnv,
   runHeadlessRelayRoleSwitch,
+  runHeadlessSelfUninstall,
   runHeadlessSetProbeTargets,
   TransportKind,
 } from './lib/connection';
@@ -22,11 +25,15 @@ import {
   EncryptedVaultEnvelope,
   encryptVault,
   fetchVaultFromRelays,
+  HiddenDeviceRecord,
+  isDeviceHidden,
+  loadHiddenDevices,
   loadSyncMeta,
   mergeVaultPayloads,
   parseEncryptedVaultEnvelope,
   pushVaultToRelays,
   RelayVaultNodeResult,
+  saveHiddenDevices,
   saveSyncMeta,
   SyncMeta,
   VAULT_LOCAL_CHANGE_EVENT,
@@ -45,6 +52,7 @@ import {
   DirectEndpointModal,
   PasswordPromptModal,
   RelayRoleSwitchModal,
+  RemoveHostModal,
   RenameDeviceModal,
   SettingsModal,
   SettingsTab,
@@ -178,7 +186,9 @@ export const App: React.FC = () => {
   const [manualDevices, setManualDevices] = useState<ManualDevice[]>(loadManualDevices);
   const [deviceSecrets, setDeviceSecrets] = useState<Record<string, string>>(loadDeviceSecrets);
   const [directEndpoints, setDirectEndpoints] = useState<Record<string, string>>(loadDirectEndpoints);
+  const [hiddenDevices, setHiddenDevices] = useState<Record<string, HiddenDeviceRecord>>(loadHiddenDevices);
   const [directEndpointTarget, setDirectEndpointTarget] = useState<DeviceInfo | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<DeviceInfo | null>(null);
   const [relayDevices, setRelayDevices] = useState<DeviceInfo[]>([]);
   const [lanDevices, setLanDevices] = useState<DeviceInfo[]>([]);
   const [relayConnected, setRelayConnected] = useState(false);
@@ -263,6 +273,7 @@ export const App: React.FC = () => {
           githubToken?: string;
         }) => Promise<RelayRoleSwitchOutcome>;
         inspectRelayEnvFn?: () => Promise<RelayEnvInspectOutcome>;
+        uninstallFn?: () => Promise<AgentUninstallOutcome>;
         transport?: TransportKind;
         relayName?: string;
         relayUrl?: string;
@@ -303,6 +314,9 @@ export const App: React.FC = () => {
   >(new Map());
   const remoteInspectRelayEnvMapRef = useRef<
     Map<string, () => Promise<RelayEnvInspectOutcome>>
+  >(new Map());
+  const remoteUninstallMapRef = useRef<
+    Map<string, () => Promise<AgentUninstallOutcome>>
   >(new Map());
 
   const handleAgentVersionChange = useCallback((deviceId: string, version: string) => {
@@ -363,7 +377,8 @@ export const App: React.FC = () => {
             githubToken?: string;
           }) => Promise<RelayRoleSwitchOutcome>)
         | null,
-      inspectRelayEnvFn?: (() => Promise<RelayEnvInspectOutcome>) | null
+      inspectRelayEnvFn?: (() => Promise<RelayEnvInspectOutcome>) | null,
+      uninstallFn?: (() => Promise<AgentUninstallOutcome>) | null
     ) => {
       const key = tabId || deviceId;
       if (connected && rotateFn) {
@@ -375,6 +390,7 @@ export const App: React.FC = () => {
           renameFn: renameFn || undefined,
           relayRoleFn: relayRoleFn || undefined,
           inspectRelayEnvFn: inspectRelayEnvFn || undefined,
+          uninstallFn: uninstallFn || undefined,
           transport: routeInfo?.transport,
           relayName: routeInfo?.relayName,
           relayUrl: routeInfo?.relayUrl,
@@ -412,6 +428,7 @@ export const App: React.FC = () => {
         }) => Promise<RelayRoleSwitchOutcome>
       >();
       const nextInspectEnv = new Map<string, () => Promise<RelayEnvInspectOutcome>>();
+      const nextUninstall = new Map<string, () => Promise<AgentUninstallOutcome>>();
       for (const entry of sessionRegistryRef.current.values()) {
         nextRotate.set(entry.deviceId, entry.rotateFn);
         if (entry.syncRelaysFn) {
@@ -429,6 +446,9 @@ export const App: React.FC = () => {
         if (entry.inspectRelayEnvFn) {
           nextInspectEnv.set(entry.deviceId, entry.inspectRelayEnvFn);
         }
+        if (entry.uninstallFn) {
+          nextUninstall.set(entry.deviceId, entry.uninstallFn);
+        }
       }
       remoteRotateMapRef.current = nextRotate;
       remoteSyncRelaysMapRef.current = nextSync;
@@ -436,6 +456,7 @@ export const App: React.FC = () => {
       remoteRenameMapRef.current = nextRename;
       remoteRelayRoleMapRef.current = nextRelayRole;
       remoteInspectRelayEnvMapRef.current = nextInspectEnv;
+      remoteUninstallMapRef.current = nextUninstall;
       setConnectedDeviceIds(Array.from(nextRotate.keys()));
       setSessionRouteVersion((v) => v + 1);
     },
@@ -510,11 +531,49 @@ export const App: React.FC = () => {
     scheduleVaultAutoPushRef.current();
   };
 
+  const clearDeviceLocalMetadata = useCallback((deviceId: string) => {
+    setDeviceSecrets((prev) => {
+      if (!(deviceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[deviceId];
+      try {
+        localStorage.setItem(DEVICE_SECRETS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setDirectEndpoints((prev) => {
+      if (!(deviceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[deviceId];
+      try {
+        localStorage.setItem(DIRECT_ENDPOINTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
   const removeManualDevice = (id: string) => {
+    const target = manualDevices.find((d) => d.id === id);
     const next = manualDevices.filter((d) => d.id !== id);
     setManualDevices(next);
     localStorage.setItem(MANUAL_KEY, JSON.stringify(next));
+    setTabs((prev) => {
+      const remain = prev.filter((t) => t.device.id !== id);
+      setActiveTabId((cur) => {
+        if (cur && remain.some((t) => t.tabId === cur)) return cur;
+        return remain.length > 0 ? remain[remain.length - 1].tabId : null;
+      });
+      return remain;
+    });
+    clearDeviceLocalMetadata(id);
     scheduleVaultAutoPushRef.current();
+    if (target) {
+      showScanHint(`已删除手动主机「${target.name}」`, 3200);
+    }
   };
 
   // --- Unified E2EE Config Sync Controller (Multi-Relay + Google Drive + Local Cloud Mirror + .wangvault) ---
@@ -565,17 +624,27 @@ export const App: React.FC = () => {
       manualDevicesRef.current = applied.nextManualDevices;
       setDirectEndpoints(applied.nextDirectEndpoints);
       directEndpointsRef.current = applied.nextDirectEndpoints;
-      setTabs((prev) =>
-        prev.map((t) => {
-          const sec = applied.nextDeviceSecrets[t.device.id];
-          const ep = applied.nextDirectEndpoints[t.device.id];
-          return {
-            ...t,
-            accessSecret: sec || t.accessSecret,
-            directEndpoint: ep || t.directEndpoint,
-          };
-        })
-      );
+      setHiddenDevices(applied.nextHiddenDevices);
+      setTabs((prev) => {
+        const filtered = prev
+          .filter((t) => !isDeviceHidden(applied.nextHiddenDevices[t.device.id]))
+          .map((t) => {
+            const sec = applied.nextDeviceSecrets[t.device.id];
+            const ep = applied.nextDirectEndpoints[t.device.id];
+            return {
+              ...t,
+              accessSecret: sec || t.accessSecret,
+              directEndpoint: ep || t.directEndpoint,
+            };
+          });
+        if (filtered.length !== prev.length) {
+          setActiveTabId((cur) => {
+            if (cur && filtered.some((t) => t.tabId === cur)) return cur;
+            return filtered.length > 0 ? filtered[filtered.length - 1].tabId : null;
+          });
+        }
+        return filtered;
+      });
       const metaPatch: Partial<SyncMeta> = {
         lastSyncAt: Date.now(),
       };
@@ -1397,12 +1466,14 @@ export const App: React.FC = () => {
         access_secret: m.accessSecret,
       });
     }
-    return Array.from(byId.values()).map((d) => {
-      const lanTel = lanTelemetryById[d.id];
-      const mergedTel = pickTelemetry(d.telemetry, lanTel);
-      return mergedTel !== d.telemetry ? { ...d, telemetry: mergedTel } : d;
-    });
-  }, [relayDevices, lanDevices, manualDevices, lanTelemetryById]);
+    return Array.from(byId.values())
+      .filter((d) => d.source === 'manual' || !isDeviceHidden(hiddenDevices[d.id]))
+      .map((d) => {
+        const lanTel = lanTelemetryById[d.id];
+        const mergedTel = pickTelemetry(d.telemetry, lanTel);
+        return mergedTel !== d.telemetry ? { ...d, telemetry: mergedTel } : d;
+      });
+  }, [relayDevices, lanDevices, manualDevices, lanTelemetryById, hiddenDevices]);
 
   // Keep live LAN TCP RTT + /health telemetry polling every 3.5s ONLY while Fleet Dashboard is visible
   const lanPollDevicesRef = useRef<DeviceInfo[]>([]);
@@ -2181,7 +2252,7 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleDisconnectDevice = (deviceId: string) => {
+  const handleDisconnectDevice = useCallback((deviceId: string) => {
     setTabs((prev) => {
       const next = prev.filter((t) => t.device.id !== deviceId);
       setActiveTabId((cur) => {
@@ -2190,7 +2261,116 @@ export const App: React.FC = () => {
       });
       return next;
     });
-  };
+  }, []);
+
+  const handleHideDevice = useCallback(
+    (device: DeviceInfo, opts: { clearSecrets: boolean }) => {
+      setHiddenDevices((prev) => {
+        const next: Record<string, HiddenDeviceRecord> = {
+          ...prev,
+          [device.id]: {
+            name: device.name,
+            os: device.os,
+            hidden_at: Date.now(),
+          },
+        };
+        saveHiddenDevices(next);
+        return next;
+      });
+      handleDisconnectDevice(device.id);
+      if (opts.clearSecrets) {
+        clearDeviceLocalMetadata(device.id);
+      }
+      scheduleVaultAutoPushRef.current();
+      showScanHint(`已从列表隐藏「${device.name}」（可在偏好设置 → 安全与操控恢复）`, 4200);
+    },
+    [handleDisconnectDevice, clearDeviceLocalMetadata, showScanHint]
+  );
+
+  const handleRestoreHiddenDevice = useCallback(
+    (deviceId: string) => {
+      const recName = hiddenDevices[deviceId]?.name || deviceId;
+      setHiddenDevices((prev) => {
+        const existing = prev[deviceId];
+        if (!existing) return prev;
+        const next: Record<string, HiddenDeviceRecord> = {
+          ...prev,
+          [deviceId]: {
+            ...existing,
+            restored_at: Date.now(),
+          },
+        };
+        saveHiddenDevices(next);
+        return next;
+      });
+      scheduleVaultAutoPushRef.current();
+      showScanHint(`已恢复显示「${recName}」`, 3200);
+      void scanLan(true);
+    },
+    [hiddenDevices, showScanHint, scanLan]
+  );
+
+  const handleRemoteUninstallDevice = useCallback(
+    async (device: DeviceInfo): Promise<AgentUninstallOutcome> => {
+      const liveFn = remoteUninstallMapRef.current.get(device.id);
+      let res: AgentUninstallOutcome;
+      if (liveFn) {
+        res = await liveFn();
+      } else {
+        const sec = deviceSecrets[device.id] || device.access_secret || '';
+        if (!sec) {
+          return { ok: false, error: '尚未保存此主机访问密钥，请先填写或保存访问密钥' };
+        }
+        res = await runHeadlessSelfUninstall({
+          device,
+          accessSecret: sec,
+          relayUrl: settings.relayUrl,
+          relaySecret: settings.relaySecret,
+          relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+          directEndpoint: directEndpoints[device.id] || undefined,
+          relayLatencyByUrl,
+        });
+      }
+
+      if (res.ok) {
+        handleDisconnectDevice(device.id);
+        setRelayDevices((prev) => prev.filter((d) => d.id !== device.id));
+        setLanDevices((prev) => prev.filter((d) => d.id !== device.id));
+        // Also record as hidden so older relays (< v1.4.4) that keep offline ghosts in RAM never resurrect it
+        setHiddenDevices((prev) => {
+          const next: Record<string, HiddenDeviceRecord> = {
+            ...prev,
+            [device.id]: {
+              name: device.name,
+              os: device.os,
+              hidden_at: Date.now(),
+            },
+          };
+          saveHiddenDevices(next);
+          return next;
+        });
+        clearDeviceLocalMetadata(device.id);
+        scheduleVaultAutoPushRef.current();
+        void purgeDeviceFromRelays(
+          device.id,
+          enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name }))
+        );
+        showScanHint(`已向「${device.name}」下发卸载指令并移出列表`, 4500);
+      }
+      return res;
+    },
+    [
+      deviceSecrets,
+      directEndpoints,
+      enabledRelays,
+      relayLatencyByUrl,
+      settings.relayUrl,
+      settings.relaySecret,
+      handleDisconnectDevice,
+      clearDeviceLocalMetadata,
+      showScanHint,
+    ]
+  );
 
   const handleDisconnectAll = () => {
     setTabs([]);
@@ -2248,6 +2428,7 @@ export const App: React.FC = () => {
         onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
+        onRequestRemoveDevice={(dev) => setRemoveTarget(dev)}
       />
 
       <main className="main-area">
@@ -2428,6 +2609,8 @@ export const App: React.FC = () => {
           onUpgradeHost={handleUpgradeSingleHost}
           onSyncRelaysToHosts={handleSyncRelaysToHosts}
           vaultSync={vaultSyncApi}
+          hiddenDevices={hiddenDevices}
+          onRestoreHiddenDevice={handleRestoreHiddenDevice}
           onSave={saveSettings}
           onClose={() => setSettingsModalTab(null)}
         />
@@ -2472,6 +2655,29 @@ export const App: React.FC = () => {
           onClose={() => setRenameTarget(null)}
         />
       )}
+
+      {removeTarget && (() => {
+        const liveTarget = allDevices.find((d) => d.id === removeTarget.id) || removeTarget;
+        const matchedUpgradeInfo = hostUpgradeTargets.find((h) => h.id === liveTarget.id);
+        const isRelayHost = Boolean(
+          matchedUpgradeInfo?.isRelayHost || liveTarget.is_relay_host || liveTarget.self_relay_url
+        );
+        return (
+          <RemoveHostModal
+            device={liveTarget}
+            isConnected={connectedDeviceIds.includes(liveTarget.id)}
+            hasSavedKey={Boolean(deviceSecrets[liveTarget.id] || liveTarget.access_secret)}
+            isRelayHost={isRelayHost}
+            effectiveVersion={liveAgentVersions[liveTarget.id] || liveTarget.version}
+            onHideOnly={(opts) => handleHideDevice(liveTarget, opts)}
+            onRemoteUninstall={() => handleRemoteUninstallDevice(liveTarget)}
+            onRemoveManual={() => removeManualDevice(liveTarget.id)}
+            onOpenSecret={() => handleEditDeviceSecret(liveTarget)}
+            onOpenUpdate={() => setSettingsModalTab('update')}
+            onClose={() => setRemoveTarget(null)}
+          />
+        );
+      })()}
 
       {roleSwitchTarget && (() => {
         const liveTarget = allDevices.find((d) => d.id === roleSwitchTarget.id) || roleSwitchTarget;

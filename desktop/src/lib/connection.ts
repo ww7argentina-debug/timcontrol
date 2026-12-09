@@ -1534,6 +1534,13 @@ export class WangControlSession {
     });
   }
 
+  public requestSelfUninstall(reqId: string): void {
+    this.sendJSON(MsgType.ControlReq, {
+      req_id: reqId,
+      op: 'self_uninstall',
+    });
+  }
+
   public requestSyncRelays(
     reqId: string,
     relays: Array<{ url: string; secret: string }>,
@@ -2279,4 +2286,149 @@ export function runHeadlessSetProbeTargets(params: {
     );
     void sess.connect();
   });
+}
+
+export interface AgentUninstallOutcome {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  unsupported?: boolean;
+}
+
+export function runHeadlessSelfUninstall(params: {
+  device: DeviceInfo;
+  accessSecret: string;
+  relayUrl: string;
+  relaySecret: string;
+  relays?: RelayEndpointRef[];
+  directEndpoint?: string;
+  relayLatencyByUrl?: Record<string, number>;
+}): Promise<AgentUninstallOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let sent = false;
+    let disconnectGraceTimer: number | null = null;
+    const reqId = `buninst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let sess: WangControlSession | null = null;
+
+    const finish = (outcome: AgentUninstallOutcome) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (disconnectGraceTimer !== null) {
+        window.clearTimeout(disconnectGraceTimer);
+        disconnectGraceTimer = null;
+      }
+      try {
+        sess?.disconnect();
+      } catch {
+        // ignore
+      }
+      sess = null;
+      resolve(outcome);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ ok: false, error: '连接远程主机卸载超时（18s）' });
+    }, 18000);
+
+    sess = new WangControlSession(
+      {
+        device: params.device,
+        accessSecret: params.accessSecret,
+        relayUrl: params.relayUrl,
+        relaySecret: params.relaySecret,
+        relays: params.relays,
+        directEndpoint: params.directEndpoint,
+        relayLatencyByUrl: params.relayLatencyByUrl,
+        routeMode: 'auto',
+      },
+      {
+        onStatus: (st, detail) => {
+          if (settled) return;
+          if (st === 'connected' && !sent) {
+            sent = true;
+            sess?.sendConfig({
+              display_index: 0,
+              quality: 48,
+              max_fps: 1,
+              scale: 1,
+              pause_video: true,
+            });
+            sess?.requestSelfUninstall(reqId);
+            return;
+          }
+          if (st === 'error') {
+            if (sent && !/密钥|密码|auth|secret|denied/i.test(detail || '')) {
+              if (disconnectGraceTimer === null) {
+                disconnectGraceTimer = window.setTimeout(() => {
+                  finish({ ok: true, message: '已向远程主机下发卸载指令，被控端正在停止并清理服务' });
+                }, 400);
+              }
+              return;
+            }
+            finish({ ok: false, error: detail || '连接远程主机失败（请检查访问密钥是否正确）' });
+            return;
+          }
+          if (st === 'reconnecting') {
+            if (!sent) {
+              finish({ ok: false, error: detail || '无法连接到远程主机' });
+            } else if (disconnectGraceTimer === null) {
+              disconnectGraceTimer = window.setTimeout(() => {
+                finish({ ok: true, message: '已向远程主机下发卸载指令，被控端正在停止并清理服务' });
+              }, 400);
+            }
+          }
+        },
+        onControlResp: (resp) => {
+          if (settled) return;
+          if (resp.req_id === reqId || resp.op === 'self_uninstall') {
+            const rawErr = resp.error || '';
+            if (!resp.ok && rawErr.includes('unsupported control op')) {
+              finish({
+                ok: false,
+                unsupported: true,
+                error: '该主机被控端版本低于 v1.4.4，不支持远程一键卸载',
+              });
+              return;
+            }
+            finish({
+              ok: resp.ok,
+              message: resp.message,
+              error: rawErr || undefined,
+            });
+          }
+        },
+      }
+    );
+    void sess.connect();
+  });
+}
+
+// Best-effort purge of an uninstalled device record from all enabled relays (v1.4.4+ relays support DELETE /api/devices?id=...).
+export async function purgeDeviceFromRelays(
+  deviceId: string,
+  relays: RelayEndpointRef[]
+): Promise<void> {
+  if (!deviceId || relays.length === 0) return;
+  await Promise.all(
+    relays.map(async (ep) => {
+      if (!ep.url?.trim()) return;
+      try {
+        const httpBase = toHTTPBase(ep.url);
+        await fetchWithTimeout(
+          `${httpBase}/api/devices?id=${encodeURIComponent(deviceId)}`,
+          {
+            method: 'DELETE',
+            headers: {
+              ...(ep.secret ? { Authorization: `Bearer ${ep.secret}`, 'X-Relay-Secret': ep.secret } : {}),
+            },
+          },
+          4000
+        );
+      } catch {
+        // Older relays or temporarily unreachable nodes are safely ignored
+      }
+    })
+  );
 }

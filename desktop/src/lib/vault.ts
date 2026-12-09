@@ -4,8 +4,64 @@ import { resolveRelayList } from './relayClient';
 export const VAULT_FORMAT = 'wangcontrol-vault-v1' as const;
 export const VAULT_KDF_ITERATIONS = 310_000;
 export const SYNC_META_STORAGE_KEY = 'wangcontrol_sync_meta_v1';
+export const HIDDEN_DEVICES_STORAGE_KEY = 'wangcontrol_hidden_devices_v1';
 export const VAULT_APPLIED_EVENT = 'wangcontrol:vault-applied';
 export const VAULT_LOCAL_CHANGE_EVENT = 'wangcontrol:vault-local-change';
+
+export interface HiddenDeviceRecord {
+  name: string;
+  os?: string;
+  hidden_at: number;
+  restored_at?: number;
+}
+
+export function isDeviceHidden(rec?: HiddenDeviceRecord | null): boolean {
+  return Boolean(rec && rec.hidden_at > (rec.restored_at || 0));
+}
+
+export function loadHiddenDevices(): Record<string, HiddenDeviceRecord> {
+  try {
+    const raw = localStorage.getItem(HIDDEN_DEVICES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, HiddenDeviceRecord>;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function saveHiddenDevices(records: Record<string, HiddenDeviceRecord>): void {
+  try {
+    localStorage.setItem(HIDDEN_DEVICES_STORAGE_KEY, JSON.stringify(records));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeHiddenDevices(
+  local?: Record<string, HiddenDeviceRecord>,
+  incoming?: Record<string, HiddenDeviceRecord>
+): Record<string, HiddenDeviceRecord> {
+  const out: Record<string, HiddenDeviceRecord> = {};
+  const ids = new Set<string>([...Object.keys(local || {}), ...Object.keys(incoming || {})]);
+  for (const id of ids) {
+    const a = local?.[id];
+    const b = incoming?.[id];
+    if (a && !b) {
+      out[id] = a;
+    } else if (!a && b) {
+      out[id] = b;
+    } else if (a && b) {
+      const aTs = Math.max(a.hidden_at || 0, a.restored_at || 0);
+      const bTs = Math.max(b.hidden_at || 0, b.restored_at || 0);
+      out[id] = bTs >= aTs ? b : a;
+    }
+  }
+  return out;
+}
 
 export interface VaultSummary {
   relay_count: number;
@@ -97,6 +153,7 @@ export interface VaultPayload {
   fleet_order: string[];
   fleet_theme: string;
   fleet_hero_collapsed: boolean;
+  hidden_devices?: Record<string, HiddenDeviceRecord>;
   google_oauth?: {
     client_id: string;
     client_secret?: string;
@@ -375,6 +432,7 @@ export function collectLocalVaultPayload(
     fleet_order: readJSONStorage<string[]>('wangcontrol_fleet_order_v1', []),
     fleet_theme: localStorage.getItem('wangcontrol_fleet_theme_v1') || 'deep',
     fleet_hero_collapsed: localStorage.getItem('wangcontrol_fleet_hero_collapsed_v1') === '1',
+    hidden_devices: loadHiddenDevices(),
   };
   if (sm.gdriveClientId.trim()) {
     payload.google_oauth = {
@@ -475,6 +533,7 @@ export function mergeVaultPayloads(local: VaultPayload, incoming: VaultPayload):
       typeof incoming.fleet_hero_collapsed === 'boolean'
         ? incoming.fleet_hero_collapsed
         : local.fleet_hero_collapsed,
+    hidden_devices: mergeHiddenDevices(local.hidden_devices, incoming.hidden_devices),
     google_oauth: incoming.google_oauth?.client_id ? incoming.google_oauth : local.google_oauth,
   };
 }
@@ -484,6 +543,7 @@ export interface AppliedVaultState {
   nextDeviceSecrets: Record<string, string>;
   nextManualDevices: ManualDevice[];
   nextDirectEndpoints: Record<string, DirectEndpointRecord>;
+  nextHiddenDevices: Record<string, HiddenDeviceRecord>;
   updatedOAuth?: { client_id: string; client_secret?: string };
 }
 
@@ -504,12 +564,17 @@ export function applyVaultPayload(payload: VaultPayload, currentSettings: AppSet
   const nextDeviceSecrets = { ...(payload.device_secrets || {}) };
   const nextManualDevices = Array.isArray(payload.manual_devices) ? [...payload.manual_devices] : [];
   const nextDirectEndpoints = { ...(payload.direct_endpoints || {}) };
+  const nextHiddenDevices =
+    payload.hidden_devices && typeof payload.hidden_devices === 'object'
+      ? { ...payload.hidden_devices }
+      : loadHiddenDevices();
 
   try {
     localStorage.setItem('wangcontrol_settings_v1', JSON.stringify(nextSettings));
     localStorage.setItem('wangcontrol_device_secrets_v1', JSON.stringify(nextDeviceSecrets));
     localStorage.setItem('wangcontrol_manual_devices_v1', JSON.stringify(nextManualDevices));
     localStorage.setItem('wangcontrol_direct_endpoints_v1', JSON.stringify(nextDirectEndpoints));
+    localStorage.setItem(HIDDEN_DEVICES_STORAGE_KEY, JSON.stringify(nextHiddenDevices));
     localStorage.setItem('wangcontrol_lan_tunnels_v1', JSON.stringify(payload.lan_tunnels || {}));
     localStorage.setItem('wangcontrol_device_order_v1', JSON.stringify(payload.sidebar_device_order || {}));
     localStorage.setItem('wangcontrol_group_order_v1', JSON.stringify(payload.sidebar_group_order || []));
@@ -538,6 +603,7 @@ export function applyVaultPayload(payload: VaultPayload, currentSettings: AppSet
     nextDeviceSecrets,
     nextManualDevices,
     nextDirectEndpoints,
+    nextHiddenDevices,
     updatedOAuth: payload.google_oauth,
   };
 }

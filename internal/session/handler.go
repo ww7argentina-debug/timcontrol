@@ -1403,6 +1403,29 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 			StopAndRemoveLocalRelay()
 		}()
 
+	case "self_uninstall":
+		if err := ScheduleSelfUninstall(); err != nil {
+			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+				ReqID: req.ReqID,
+				Op:    req.Op,
+				OK:    false,
+				Error: err.Error(),
+			})
+			return
+		}
+		log.Printf("[session:%s] remote self_uninstall scheduled by authenticated controller", h.transportTag)
+		_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+			ReqID:   req.ReqID,
+			Op:      req.Op,
+			OK:      true,
+			Updated: true,
+			Message: "已下发远程卸载指令，该主机被控端将在 1 秒内停止并彻底清理",
+		})
+		go func() {
+			time.Sleep(450 * time.Millisecond)
+			h.cleanup()
+		}()
+
 	case "get_display_scale":
 		dsc, ok := h.backend.(DisplayScaleController)
 		if !ok {

@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import {
   AgentRenameOutcome,
+  AgentUninstallOutcome,
   AgentUpgradeOutcome,
   RelayEnvInspectOutcome,
   RelayRoleSwitchOutcome,
@@ -127,7 +128,8 @@ interface RemoteWorkspaceProps {
           githubToken?: string;
         }) => Promise<RelayRoleSwitchOutcome>)
       | null,
-    inspectRelayEnvFn?: (() => Promise<RelayEnvInspectOutcome>) | null
+    inspectRelayEnvFn?: (() => Promise<RelayEnvInspectOutcome>) | null,
+    uninstallFn?: (() => Promise<AgentUninstallOutcome>) | null
   ) => void;
 }
 
@@ -1302,6 +1304,38 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     []
   );
 
+  const uninstallRemoteAgent = useCallback((): Promise<AgentUninstallOutcome> => {
+    const sess = sessionRef.current;
+    if (!sess) {
+      return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
+    }
+    const reqId = `uninst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingControlRef.current.delete(reqId);
+        resolve({ ok: false, error: '等待远程主机卸载响应超时（15s）' });
+      }, 15000);
+      pendingControlRef.current.set(reqId, (resp) => {
+        clearTimeout(timer);
+        const rawErr = resp.error || '';
+        if (!resp.ok && rawErr.includes('unsupported control op')) {
+          resolve({
+            ok: false,
+            unsupported: true,
+            error: '该主机被控端版本低于 v1.4.4，不支持远程一键卸载',
+          });
+          return;
+        }
+        resolve({
+          ok: resp.ok,
+          message: resp.message,
+          error: rawErr || undefined,
+        });
+      });
+      sess.requestSelfUninstall(reqId);
+    });
+  }, []);
+
   const inspectRemoteRelayEnv = useCallback((): Promise<RelayEnvInspectOutcome> => {
     const sess = sessionRef.current;
     if (!sess) {
@@ -1419,13 +1453,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         upgradeRemoteAgent,
         renameRemoteDevice,
         switchRemoteRelayRole,
-        inspectRemoteRelayEnv
+        inspectRemoteRelayEnv,
+        uninstallRemoteAgent
       );
     } else {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null, null, null);
     }
     return () => {
-      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null, null);
+      onConnectionChange?.(devId, false, null, null, tId, undefined, null, null, null, null, null);
     };
   }, [
     status,
@@ -1440,6 +1475,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     renameRemoteDevice,
     switchRemoteRelayRole,
     inspectRemoteRelayEnv,
+    uninstallRemoteAgent,
   ]);
 
   useEffect(() => {

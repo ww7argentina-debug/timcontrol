@@ -120,7 +120,7 @@ func (s *Server) withCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Relay-Secret")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -187,6 +187,40 @@ func (s *Server) broadcastDevices() {
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	if !s.checkSecret(s.extractSecret(r)) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			http.Error(w, "missing device id", http.StatusBadRequest)
+			return
+		}
+		var removed bool
+		var oldConn *agentConn
+		s.mu.Lock()
+		if _, ok := s.devices[id]; ok {
+			delete(s.devices, id)
+			removed = true
+		}
+		if ag, ok := s.agents[id]; ok {
+			delete(s.agents, id)
+			oldConn = ag
+			removed = true
+		}
+		s.mu.Unlock()
+		if oldConn != nil {
+			_ = oldConn.ws.Close()
+		}
+		if removed {
+			log.Printf("[relay] device purged by client request: %s", id)
+			s.broadcastDevices()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      true,
+			"deleted": id,
+			"removed": removed,
+		})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

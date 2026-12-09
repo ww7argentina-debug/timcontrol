@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   ArrowUpCircle,
   Check,
@@ -18,6 +19,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Send,
   Server,
   Shield,
@@ -28,11 +30,18 @@ import {
   X,
 } from 'lucide-react';
 import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
-import { AgentRenameOutcome, AgentUpgradeOutcome, RelayEnvInspectOutcome, RelayRoleSwitchOutcome } from '../lib/connection';
+import {
+  AgentRenameOutcome,
+  AgentUninstallOutcome,
+  AgentUpgradeOutcome,
+  RelayEnvInspectOutcome,
+  RelayRoleSwitchOutcome,
+} from '../lib/connection';
 import { DetectedCert, DeviceInfo, RelayEnvInfo } from '../lib/protocol';
+import { isUnraidDevice } from '../lib/regions';
 import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
-import { VaultSyncApi } from '../lib/vault';
+import { HiddenDeviceRecord, isDeviceHidden, VaultSyncApi } from '../lib/vault';
 import { SyncSettingsPane } from './SyncSettingsPane';
 
 export type SettingsTab = 'security' | 'relay' | 'sync' | 'update';
@@ -247,6 +256,8 @@ interface SettingsModalProps {
     targetIds?: string[]
   ) => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }>;
   vaultSync?: VaultSyncApi;
+  hiddenDevices?: Record<string, HiddenDeviceRecord>;
+  onRestoreHiddenDevice?: (deviceId: string) => void;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -276,6 +287,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpgradeHost,
   onSyncRelaysToHosts,
   vaultSync,
+  hiddenDevices = {},
+  onRestoreHiddenDevice,
   onSave,
   onClose,
 }) => {
@@ -921,6 +934,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {(() => {
+                  const hiddenEntries = Object.entries(hiddenDevices)
+                    .filter(([, rec]) => isDeviceHidden(rec))
+                    .sort((a, b) => (b[1].hidden_at || 0) - (a[1].hidden_at || 0));
+                  if (hiddenEntries.length === 0) return null;
+                  return (
+                    <div className="settings-group-card">
+                      <div className="settings-group-head">
+                        <div className="settings-group-title">
+                          <EyeOff size={14} color="#f59e0b" />
+                          <span>已隐藏的主机</span>
+                        </div>
+                        <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {hiddenEntries.length} 台
+                        </span>
+                      </div>
+                      <div className="hidden-hosts-list">
+                        {hiddenEntries.map(([devId, rec]) => {
+                          const hiddenTime = rec.hidden_at
+                            ? new Date(rec.hidden_at).toLocaleDateString('zh-CN', {
+                                month: '2-digit',
+                                day: '2-digit',
+                              })
+                            : '';
+                          return (
+                            <div key={devId} className="hidden-host-row">
+                              <div className="hidden-host-main">
+                                {rec.os === 'windows' ? (
+                                  <Monitor size={13} color="#60a5fa" style={{ flexShrink: 0 }} />
+                                ) : rec.os === 'darwin' ? (
+                                  <Laptop size={13} color="#a78bfa" style={{ flexShrink: 0 }} />
+                                ) : (
+                                  <Server size={13} color="#fb923c" style={{ flexShrink: 0 }} />
+                                )}
+                                <span className="hidden-host-name" title={rec.name || devId}>
+                                  {rec.name || devId}
+                                </span>
+                                {hiddenTime && <span className="hidden-host-date">{hiddenTime} 隐藏</span>}
+                              </div>
+                              <button
+                                type="button"
+                                className="btn btn-sm hidden-host-restore-btn"
+                                onClick={() => onRestoreHiddenDevice?.(devId)}
+                              >
+                                <RotateCcw size={11} />
+                                恢复显示
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="field-hint" style={{ marginTop: 8, marginBottom: 0 }}>
+                        隐藏状态会通过端到端加密配置库在 Mac / Windows 间同步；点击「恢复显示」即可重新出现在侧边栏。
+                      </div>
+                    </div>
+                  );
+                })()}
               </>
             )}
 
@@ -3424,6 +3495,334 @@ export const DirectEndpointModal: React.FC<{
           </button>
           <button type="button" className="btn btn-primary" style={{ width: 96, justifyContent: 'center' }} onClick={handleSave}>
             保存
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+function buildManualUninstallCmd(device: DeviceInfo, isRelayHost: boolean): string {
+  if (device.os === 'windows') {
+    return 'sc stop WangControlAgent & sc delete WangControlAgent';
+  }
+  if (device.os === 'darwin') {
+    return 'sudo /usr/local/bin/wangcontrol-agent-ctl uninstall';
+  }
+  if (isUnraidDevice(device)) {
+    return '/etc/rc.d/rc.wangcontrol stop; rm -rf /boot/config/plugins/wangcontrol /etc/rc.d/rc.wangcontrol /tmp/wangcontrol-agent.log';
+  }
+  if (isRelayHost) {
+    return 'sudo systemctl disable --now wangcontrol-agent; sudo rm -f /etc/systemd/system/wangcontrol-agent.service /usr/local/bin/wangcontrol-agent /etc/wangcontrol/agent.json; sudo systemctl daemon-reload';
+  }
+  return 'sudo wangcontrol-ctl uninstall --purge';
+}
+
+// Remove / Remote Uninstall Host Modal (NO backdrop click-to-close / NO Escape dismissal)
+export const RemoveHostModal: React.FC<{
+  device: DeviceInfo;
+  isConnected: boolean;
+  hasSavedKey: boolean;
+  isRelayHost: boolean;
+  effectiveVersion?: string;
+  onHideOnly: (opts: { clearSecrets: boolean }) => void;
+  onRemoteUninstall: () => Promise<AgentUninstallOutcome>;
+  onRemoveManual: () => void;
+  onOpenSecret: () => void;
+  onOpenUpdate: () => void;
+  onClose: () => void;
+}> = ({
+  device,
+  isConnected,
+  hasSavedKey,
+  isRelayHost,
+  effectiveVersion,
+  onHideOnly,
+  onRemoteUninstall,
+  onRemoveManual,
+  onOpenSecret,
+  onOpenUpdate,
+  onClose,
+}) => {
+  const isManual = device.source === 'manual';
+  const normVer = normalizeVersion(effectiveVersion || device.version);
+  const isAgentTooOld = Boolean(normVer && isVersionOlder(normVer, '1.4.4'));
+  const canRemoteUninstall = Boolean(!isManual && device.online && (isConnected || hasSavedKey) && !isAgentTooOld);
+
+  const [mode, setMode] = useState<'uninstall' | 'hide'>(canRemoteUninstall ? 'uninstall' : 'hide');
+  const [clearSecrets, setClearSecrets] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [unsupportedHint, setUnsupportedHint] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null);
+
+  const manualUninstallCmd = buildManualUninstallCmd(device, isRelayHost);
+
+  const handleCopyCmd = async () => {
+    try {
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(manualUninstallCmd);
+      } else {
+        await navigator.clipboard.writeText(manualUninstallCmd);
+      }
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (working) return;
+    if (isManual) {
+      onRemoveManual();
+      onClose();
+      return;
+    }
+    if (mode === 'hide') {
+      onHideOnly({ clearSecrets });
+      onClose();
+      return;
+    }
+
+    setWorking(true);
+    setUnsupportedHint(false);
+    setFeedback({ kind: 'info', text: `正在向「${device.name}」发送加密卸载指令...` });
+    try {
+      const res = await onRemoteUninstall();
+      if (res.ok) {
+        onClose();
+        return;
+      }
+      if (res.unsupported) {
+        setUnsupportedHint(true);
+      }
+      setFeedback({ kind: 'err', text: res.error || '远程卸载失败' });
+    } catch (e) {
+      setFeedback({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const uninstallDesc =
+    device.os === 'windows'
+      ? '通过端到端加密通道停止并卸载远程 Windows 系统服务（WangControlAgent）及安装目录，同时移出列表。'
+      : device.os === 'darwin'
+      ? '停止后台 LaunchAgent 并移除远程 WangControlAgent.app 与配置（不会影响主控端），同时移出列表。'
+      : isUnraidDevice(device)
+      ? '停止 UNRAID 被控端进程并清理 /boot/config/plugins/wangcontrol 与自启钩子，同时移出列表。'
+      : '停止并清理远程被控端服务、配置与程序文件，主机随即下线并从所有中转节点移出。';
+
+  const confirmDisabled =
+    working || (!isManual && mode === 'uninstall' && (!device.online || (!isConnected && !hasSavedKey) || isAgentTooOld));
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal-card" style={{ width: isManual ? 428 : 496 }}>
+        <div className="modal-title" style={{ marginBottom: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+            <span className="settings-nav-icon red">
+              <Trash2 size={14} />
+            </span>
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {isManual ? '删除手动主机' : '移除 / 卸载主机'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={onClose}
+            disabled={working}
+            title="关闭"
+            aria-label="关闭"
+          >
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="remove-host-target">
+          <div className="remove-host-target-main">
+            <span className={`dot ${device.online ? 'online' : 'offline'}`} style={{ flexShrink: 0 }} />
+            {device.os === 'windows' ? (
+              <Monitor size={14} color="#60a5fa" style={{ flexShrink: 0 }} />
+            ) : device.os === 'darwin' ? (
+              <Laptop size={14} color="#a78bfa" style={{ flexShrink: 0 }} />
+            ) : (
+              <Server size={14} color="#fb923c" style={{ flexShrink: 0 }} />
+            )}
+            <span className="remove-host-target-name" title={device.name}>
+              {device.name}
+            </span>
+          </div>
+          <div className="remove-host-target-tags">
+            {normVer && (
+              <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                v{normVer}
+              </span>
+            )}
+            {isRelayHost && <span className="badge badge-amber">中转 VPS</span>}
+            <span className={`badge ${device.online ? 'badge-green' : 'badge-muted'}`}>
+              {device.online ? '在线' : '离线'}
+            </span>
+          </div>
+        </div>
+
+        {isManual ? (
+          <div className="settings-group-card" style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              确定要删除手动添加的主机 <strong style={{ color: 'var(--text-primary)' }}>{device.name}</strong>
+              {device.lan_ips?.[0] ? `（${device.lan_ips[0]}:${device.lan_port || 17890}）` : ''} 吗？
+              <br />
+              该操作仅移除本地记录与已保存密钥，不会改动远程设备。
+            </div>
+          </div>
+        ) : (
+          <>
+            {isRelayHost && (
+              <div className="remove-host-relay-warn">
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  此主机同时运行<strong>中转服务</strong>：选择「远程一键卸载」只会移除被控端，<strong>不会停止中转服务</strong>或清除已同步配置。
+                </span>
+              </div>
+            )}
+
+            <div className="remove-host-choices">
+              <button
+                type="button"
+                className={`option-card ${mode === 'uninstall' ? 'selected danger-selected' : ''}`}
+                disabled={working}
+                onClick={() => {
+                  setMode('uninstall');
+                  setFeedback(null);
+                }}
+              >
+                <div className="option-card-top">
+                  <span className="option-card-title">远程一键卸载被控端并移除</span>
+                  {!device.online ? (
+                    <span className="badge badge-muted">主机离线</span>
+                  ) : isAgentTooOld ? (
+                    <span className="badge badge-amber">需 v1.4.4+</span>
+                  ) : (
+                    <span className="badge badge-red">彻底清理</span>
+                  )}
+                </div>
+                <div className="option-card-desc">{uninstallDesc}</div>
+              </button>
+
+              <button
+                type="button"
+                className={`option-card ${mode === 'hide' ? 'selected' : ''}`}
+                disabled={working}
+                onClick={() => {
+                  setMode('hide');
+                  setFeedback(null);
+                }}
+              >
+                <div className="option-card-top">
+                  <span className="option-card-title">仅从侧边栏隐藏此主机</span>
+                  <span className="badge badge-blue">随时可恢复</span>
+                </div>
+                <div className="option-card-desc">
+                  不改动远程机器（适合已退订、已销毁、离线或旧版本主机），立即从列表与全局监控隐藏并跨设备同步；随时可在「偏好设置 → 安全与操控」恢复。
+                </div>
+              </button>
+            </div>
+
+            {mode === 'uninstall' && !device.online && (
+              <div className="modal-feedback info" style={{ marginTop: 10 }}>
+                <span>该主机当前处于离线状态，无法远程执行卸载；建议切换到「仅从侧边栏隐藏此主机」立即移出列表。</span>
+              </div>
+            )}
+
+            {mode === 'uninstall' && device.online && !isConnected && !hasSavedKey && (
+              <div className="remove-host-helper-box">
+                <div className="remove-host-helper-text">
+                  尚未保存此主机的访问密钥，远程卸载需要端到端加密身份验证。
+                </div>
+                <div className="remove-host-helper-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      onClose();
+                      onOpenSecret();
+                    }}
+                  >
+                    去填写访问密钥
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode === 'uninstall' && device.online && (isConnected || hasSavedKey) && (isAgentTooOld || unsupportedHint) && (
+              <div className="remove-host-helper-box">
+                <div className="remove-host-helper-text">
+                  当前被控端{normVer ? `（v${normVer}）` : ''}版本低于 <code>v1.4.4</code>，暂不支持远程自卸载。可先一键升级再卸载、复制终端卸载命令，或直接选「仅从侧边栏隐藏」。
+                </div>
+                <div className="remove-host-helper-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      onClose();
+                      onOpenUpdate();
+                    }}
+                  >
+                    <ArrowUpCircle size={12} />
+                    去升级被控端
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void handleCopyCmd()}>
+                    {copiedCmd ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
+                    {copiedCmd ? '已复制命令' : '复制终端卸载命令'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode === 'hide' && (
+              <label className="remove-host-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={clearSecrets}
+                  onChange={(e) => setClearSecrets(e.target.checked)}
+                />
+                <span>同时清除本地保存的该主机访问密钥与公网直连地址</span>
+              </label>
+            )}
+          </>
+        )}
+
+        {feedback && (
+          <div className={`modal-feedback ${feedback.kind}`} style={{ marginTop: 10 }}>
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        <div className="modal-footer" style={{ marginTop: 14 }}>
+          <button type="button" className="btn" onClick={onClose} disabled={working}>
+            取消
+          </button>
+          <button
+            type="button"
+            className={`btn ${isManual || mode === 'uninstall' ? 'btn-danger-solid' : 'btn-primary'}`}
+            style={{ width: 140, justifyContent: 'center' }}
+            disabled={confirmDisabled}
+            onClick={() => void handleConfirm()}
+          >
+            {working ? (
+              <>
+                <RefreshCw size={12} className="spin" />
+                正在卸载...
+              </>
+            ) : isManual ? (
+              '确认删除'
+            ) : mode === 'uninstall' ? (
+              '远程卸载并移除'
+            ) : (
+              '确认隐藏主机'
+            )}
           </button>
         </div>
       </div>

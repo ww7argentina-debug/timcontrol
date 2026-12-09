@@ -174,3 +174,59 @@ func TestRelayPrefersLoopbackOverDuplicateSelf(t *testing.T) {
 		t.Fatalf("expected loopback registration to stay online, got %+v", devs)
 	}
 }
+
+func TestRelayDeleteDevice(t *testing.T) {
+	srv := NewServer("test-relay-secret")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+	agWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/ws/agent", nil)
+	if err != nil {
+		t.Fatalf("agent dial: %v", err)
+	}
+	defer agWS.Close()
+
+	if err := agWS.WriteJSON(protocol.RelayEnvelope{
+		Type:        "register",
+		RelaySecret: "test-relay-secret",
+		Device: &protocol.DeviceInfo{
+			ID:   "dev-yl-01",
+			Name: "YL",
+			OS:   "linux",
+		},
+	}); err != nil {
+		t.Fatalf("register write: %v", err)
+	}
+	var regResp protocol.RelayEnvelope
+	if err := agWS.ReadJSON(&regResp); err != nil || regResp.Type != "registered" {
+		t.Fatalf("expected registered, got %+v err=%v", regResp, err)
+	}
+
+	// Unauthorized DELETE must fail
+	reqUnauth, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/devices?id=dev-yl-01", nil)
+	respUnauth, err := http.DefaultClient.Do(reqUnauth)
+	if err != nil {
+		t.Fatalf("unauth delete req: %v", err)
+	}
+	respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", respUnauth.StatusCode)
+	}
+
+	// Authorized DELETE purges device record and closes agent socket
+	reqDel, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/devices?id=dev-yl-01", nil)
+	reqDel.Header.Set("Authorization", "Bearer test-relay-secret")
+	respDel, err := http.DefaultClient.Do(reqDel)
+	if err != nil {
+		t.Fatalf("delete req: %v", err)
+	}
+	respDel.Body.Close()
+	if respDel.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", respDel.StatusCode)
+	}
+
+	if devs := srv.snapshotDevices(); len(devs) != 0 {
+		t.Fatalf("expected 0 devices after delete, got %+v", devs)
+	}
+}

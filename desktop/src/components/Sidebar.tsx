@@ -92,6 +92,7 @@ interface SidebarProps {
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
+  onRequestRemoveDevice?: (device: DeviceInfo) => void;
 }
 
 function getOrderedMountedRelays(
@@ -335,6 +336,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSyncRelaysToDevice,
   onOpenRDP,
   onRemoveManual,
+  onRequestRemoveDevice,
 }) => {
   const [menuState, setMenuState] = useState<{
     kind: 'card' | 'route';
@@ -1793,21 +1795,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </>
               )}
 
-              {dev.source === 'manual' && (
-                <>
-                  <div className="card-menu-divider" />
-                  <button
-                    className="card-menu-item danger"
-                    onClick={() => {
-                      setMenuState(null);
-                      onRemoveManual(dev.id);
-                    }}
-                  >
-                    <Trash2 size={13} />
-                    <span>删除此手动主机</span>
-                  </button>
-                </>
-              )}
+              <div className="card-menu-divider" />
+              <button
+                className="card-menu-item danger"
+                onClick={() => {
+                  setMenuState(null);
+                  if (onRequestRemoveDevice) {
+                    onRequestRemoveDevice(dev);
+                  } else if (dev.source === 'manual') {
+                    onRemoveManual(dev.id);
+                  }
+                }}
+              >
+                <Trash2 size={13} />
+                <span>{dev.source === 'manual' ? '删除此手动主机' : '移除 / 卸载主机'}</span>
+              </button>
             </div>,
             document.body
           );
