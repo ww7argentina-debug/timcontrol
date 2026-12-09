@@ -1,5 +1,5 @@
 import { WangControlSession } from './connection';
-import { bytesToBase64, FileChunkAck, FileResp } from './protocol';
+import { bytesToBase64, FileChunkAck, FileEntry, FileResp } from './protocol';
 
 export function supportsBinaryUpload(agentVersion?: string): boolean {
   if (!agentVersion) return false;
@@ -528,4 +528,448 @@ export async function streamUploadFile(opts: PipelinedUploadOptions): Promise<vo
   if (!shouldAbort() && !endResp.ok) {
     throw new Error(endResp.error || `完成写入失败: ${file.name}`);
   }
+}
+
+export type FileConflictAction = 'overwrite' | 'rename' | 'skip' | 'cancel';
+
+export interface FileConflictDecision {
+  action: FileConflictAction;
+  applyToAll: boolean;
+}
+
+export interface FileConflictPromptData {
+  fileName: string;
+  displayPath: string;
+  remotePath: string;
+  hostLabel: string;
+  sourceSize: number;
+  sourceModTimeMs: number;
+  existingEntry: FileEntry;
+  suggestedRenameName: string;
+  conflictIndex: number;
+  conflictTotal: number;
+}
+
+export interface ResolvedUploadFile {
+  item: UploadFileItem;
+  remotePath: string;
+  finalFileName: string;
+  finalDisplayPath: string;
+  resolution: 'new' | 'overwrite' | 'rename';
+}
+
+export interface ResolvedUploadPlan {
+  cancelled: boolean;
+  files: ResolvedUploadFile[];
+  mkdirDirs: string[][];
+  totalBytes: number;
+  overwrittenCount: number;
+  renamedCount: number;
+  skippedCount: number;
+}
+
+const COMPOUND_EXT_RE = /\.(tar\.(gz|bz2|xz|zst))$/i;
+
+function splitFileNameStemExt(name: string): { stem: string; ext: string } {
+  const compound = name.match(COMPOUND_EXT_RE);
+  if (compound && compound.index && compound.index > 0) {
+    return {
+      stem: name.slice(0, compound.index),
+      ext: name.slice(compound.index),
+    };
+  }
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) {
+    return { stem: name, ext: '' };
+  }
+  return { stem: name.slice(0, dot), ext: name.slice(dot) };
+}
+
+function normKey(name: string, caseInsensitive: boolean): string {
+  return caseInsensitive ? name.toLowerCase() : name;
+}
+
+function pickUniqueRemoteFileName(
+  originalName: string,
+  occupiedKeys: Set<string>,
+  isWindows: boolean,
+  caseInsensitive: boolean
+): string {
+  const { stem, ext } = splitFileNameStemExt(originalName);
+  for (let n = 2; n < 10000; n++) {
+    const candidate = sanitizeRemoteFileName(`${stem} (${n})${ext}`, isWindows);
+    const key = normKey(candidate, caseInsensitive);
+    if (!occupiedKeys.has(key)) {
+      return candidate;
+    }
+  }
+  const fallback = sanitizeRemoteFileName(`${stem} (${Date.now().toString(36)})${ext}`, isWindows);
+  return fallback;
+}
+
+export interface ResolveUploadConflictsOptions {
+  batch: ExpandedUploadBatch;
+  targetDir: string;
+  hostLabel: string;
+  isWindows: boolean;
+  caseInsensitive: boolean;
+  sendFileReqTracked: (req: Record<string, unknown>, timeoutMs?: number) => Promise<FileResp>;
+  shouldAbort?: () => boolean;
+  promptConflict: (data: FileConflictPromptData) => Promise<FileConflictDecision>;
+}
+
+/**
+ * Pre-scans remote parent directories (cached per unique directory with parent-existence pruning)
+ * to detect any same-name file collisions before uploading a single byte, and prompts the user
+ * to overwrite, keep both (auto-rename), skip, or cancel.
+ */
+export async function resolveUploadConflicts(
+  opts: ResolveUploadConflictsOptions
+): Promise<ResolvedUploadPlan> {
+  const {
+    batch,
+    targetDir,
+    hostLabel,
+    isWindows,
+    caseInsensitive,
+    sendFileReqTracked,
+    shouldAbort,
+    promptConflict,
+  } = opts;
+
+  if (batch.files.length === 0) {
+    return {
+      cancelled: false,
+      files: [],
+      mkdirDirs: batch.mkdirDirs,
+      totalBytes: 0,
+      overwrittenCount: 0,
+      renamedCount: 0,
+      skippedCount: 0,
+    };
+  }
+
+  // Cache of remote directory listings keyed by normalized dir path.
+  // Value is a Map<normalizedEntryName, FileEntry> if dir exists remotely, or null if non-existent.
+  const dirEntriesCache = new Map<string, Map<string, FileEntry> | null>();
+  // Track occupied names (existing + newly planned) per parent dir so auto-renames never collide.
+  const occupiedByDir = new Map<string, Set<string>>();
+
+  const getOccupiedSet = (dirKey: string, existingMap: Map<string, FileEntry> | null): Set<string> => {
+    let set = occupiedByDir.get(dirKey);
+    if (!set) {
+      set = new Set<string>();
+      if (existingMap) {
+        for (const k of existingMap.keys()) set.add(k);
+      }
+      occupiedByDir.set(dirKey, set);
+    }
+    return set;
+  };
+
+  const listDirCached = async (
+    dirPath: string
+  ): Promise<Map<string, FileEntry> | null> => {
+    const dKey = normKey(dirPath, caseInsensitive);
+    if (dirEntriesCache.has(dKey)) {
+      return dirEntriesCache.get(dKey) ?? null;
+    }
+    if (shouldAbort?.()) return null;
+    try {
+      const resp = await sendFileReqTracked({ op: 'list', path: dirPath }, 20000);
+      if (!resp.ok) {
+        dirEntriesCache.set(dKey, null);
+        return null;
+      }
+      const map = new Map<string, FileEntry>();
+      for (const entry of resp.entries || []) {
+        if (!entry?.name) continue;
+        map.set(normKey(entry.name, caseInsensitive), entry);
+      }
+      dirEntriesCache.set(dKey, map);
+      return map;
+    } catch {
+      // On transient list error, treat as unknown (empty) rather than blocking upload completely
+      dirEntriesCache.set(dKey, null);
+      return null;
+    }
+  };
+
+  // Pruned parent-chain check: if targetDir doesn't contain top-level folder "A",
+  // skip listing "A", "A/B", "A/B/C" with zero extra RPCs!
+  const getExistingEntriesForRelativeParent = async (
+    parentParts: string[]
+  ): Promise<Map<string, FileEntry> | null> => {
+    let curMap = await listDirCached(targetDir);
+    if (!curMap || parentParts.length === 0) return curMap;
+
+    const walked: string[] = [];
+    for (const seg of parentParts) {
+      if (shouldAbort?.()) return null;
+      const safeSeg = sanitizeRemoteFileName(seg, isWindows);
+      const match = curMap.get(normKey(safeSeg, caseInsensitive));
+      if (!match || !match.is_dir) {
+        return null;
+      }
+      walked.push(seg);
+      const nextDirPath = joinRemoteRelativePath(targetDir, walked, isWindows);
+      curMap = await listDirCached(nextDirPath);
+      if (!curMap) return null;
+    }
+    return curMap;
+  };
+
+  interface PendingConflict {
+    fileIdx: number;
+    item: UploadFileItem;
+    parentParts: string[];
+    parentDir: string;
+    parentDirKey: string;
+    safeFileName: string;
+    remotePath: string;
+    existing: FileEntry;
+    existingMap: Map<string, FileEntry>;
+  }
+
+  const conflicts: PendingConflict[] = [];
+  const conflictMap = new Map<number, PendingConflict>();
+
+  // Step A: Pre-scan all target files to find every conflict upfront
+  for (let i = 0; i < batch.files.length; i++) {
+    if (shouldAbort?.()) {
+      return {
+        cancelled: true,
+        files: [],
+        mkdirDirs: [],
+        totalBytes: 0,
+        overwrittenCount: 0,
+        renamedCount: 0,
+        skippedCount: 0,
+      };
+    }
+    const item = batch.files[i];
+    const parentParts = item.relativeParts.slice(0, -1);
+    const rawFileName = item.relativeParts[item.relativeParts.length - 1] || item.file.name;
+    const safeFileName = sanitizeRemoteFileName(rawFileName, isWindows);
+    const parentDir =
+      parentParts.length > 0 ? joinRemoteRelativePath(targetDir, parentParts, isWindows) : targetDir;
+    const parentDirKey = normKey(parentDir, caseInsensitive);
+
+    const existingMap = await getExistingEntriesForRelativeParent(parentParts);
+    const occupied = getOccupiedSet(parentDirKey, existingMap);
+
+    if (existingMap) {
+      const hit = existingMap.get(normKey(safeFileName, caseInsensitive));
+      if (hit) {
+        const c: PendingConflict = {
+          fileIdx: i,
+          item,
+          parentParts,
+          parentDir,
+          parentDirKey,
+          safeFileName,
+          remotePath: joinRemoteRelativePath(targetDir, item.relativeParts, isWindows),
+          existing: hit,
+          existingMap,
+        };
+        conflicts.push(c);
+        conflictMap.set(i, c);
+        continue;
+      }
+    }
+    // Reserve name of non-conflicting incoming file so subsequent renames won't collide with it
+    occupied.add(normKey(safeFileName, caseInsensitive));
+  }
+
+  // Fast path: zero conflicts!
+  if (conflicts.length === 0) {
+    const resolvedFiles: ResolvedUploadFile[] = batch.files.map((item) => {
+      const rawName = item.relativeParts[item.relativeParts.length - 1] || item.file.name;
+      return {
+        item,
+        remotePath: joinRemoteRelativePath(targetDir, item.relativeParts, isWindows),
+        finalFileName: sanitizeRemoteFileName(rawName, isWindows),
+        finalDisplayPath: item.displayPath,
+        resolution: 'new',
+      };
+    });
+    return {
+      cancelled: false,
+      files: resolvedFiles,
+      mkdirDirs: batch.mkdirDirs,
+      totalBytes: batch.totalBytes,
+      overwrittenCount: 0,
+      renamedCount: 0,
+      skippedCount: 0,
+    };
+  }
+
+  // Step B: Resolve each conflict interactively (or via Apply-to-All)
+  const decisionByFileIdx = new Map<number, { action: 'overwrite' | 'rename' | 'skip'; renameTo?: string }>();
+  let applyAllAction: 'overwrite' | 'rename' | 'skip' | null = null;
+
+  for (let ci = 0; ci < conflicts.length; ci++) {
+    if (shouldAbort?.()) {
+      return {
+        cancelled: true,
+        files: [],
+        mkdirDirs: [],
+        totalBytes: 0,
+        overwrittenCount: 0,
+        renamedCount: 0,
+        skippedCount: 0,
+      };
+    }
+    const c = conflicts[ci];
+    const occupied = getOccupiedSet(c.parentDirKey, c.existingMap);
+    const suggestedRename = pickUniqueRemoteFileName(c.safeFileName, occupied, isWindows, caseInsensitive);
+
+    let chosen: FileConflictAction;
+    if (applyAllAction) {
+      // Cannot overwrite a directory with a file even if applyAllAction was 'overwrite'
+      if (applyAllAction === 'overwrite' && c.existing.is_dir) {
+        const res = await promptConflict({
+          fileName: c.safeFileName,
+          displayPath: c.item.displayPath,
+          remotePath: c.remotePath,
+          hostLabel,
+          sourceSize: c.item.file.size,
+          sourceModTimeMs: c.item.file.lastModified || 0,
+          existingEntry: c.existing,
+          suggestedRenameName: suggestedRename,
+          conflictIndex: ci,
+          conflictTotal: conflicts.length,
+        });
+        chosen = res.action;
+      } else {
+        chosen = applyAllAction;
+      }
+    } else {
+      const res = await promptConflict({
+        fileName: c.safeFileName,
+        displayPath: c.item.displayPath,
+        remotePath: c.remotePath,
+        hostLabel,
+        sourceSize: c.item.file.size,
+        sourceModTimeMs: c.item.file.lastModified || 0,
+        existingEntry: c.existing,
+        suggestedRenameName: suggestedRename,
+        conflictIndex: ci,
+        conflictTotal: conflicts.length,
+      });
+      chosen = res.action;
+      if (res.applyToAll && chosen !== 'cancel') {
+        applyAllAction = chosen;
+      }
+    }
+
+    if (chosen === 'cancel') {
+      return {
+        cancelled: true,
+        files: [],
+        mkdirDirs: [],
+        totalBytes: 0,
+        overwrittenCount: 0,
+        renamedCount: 0,
+        skippedCount: 0,
+      };
+    }
+
+    if (chosen === 'rename') {
+      occupied.add(normKey(suggestedRename, caseInsensitive));
+      decisionByFileIdx.set(c.fileIdx, { action: 'rename', renameTo: suggestedRename });
+    } else {
+      decisionByFileIdx.set(c.fileIdx, { action: chosen });
+    }
+  }
+
+  // Step C: Assemble final resolved upload plan
+  const resolvedFiles: ResolvedUploadFile[] = [];
+  let totalBytes = 0;
+  let overwrittenCount = 0;
+  let renamedCount = 0;
+  let skippedCount = 0;
+
+  for (let i = 0; i < batch.files.length; i++) {
+    const item = batch.files[i];
+    const conflict = conflictMap.get(i);
+    if (!conflict) {
+      const rawName = item.relativeParts[item.relativeParts.length - 1] || item.file.name;
+      resolvedFiles.push({
+        item,
+        remotePath: joinRemoteRelativePath(targetDir, item.relativeParts, isWindows),
+        finalFileName: sanitizeRemoteFileName(rawName, isWindows),
+        finalDisplayPath: item.displayPath,
+        resolution: 'new',
+      });
+      totalBytes += item.file.size;
+      continue;
+    }
+
+    const dec = decisionByFileIdx.get(i);
+    if (!dec || dec.action === 'skip') {
+      skippedCount += 1;
+      continue;
+    }
+
+    if (dec.action === 'rename' && dec.renameTo) {
+      const renamedParts = [...conflict.parentParts, dec.renameTo];
+      const renamedDisplay =
+        conflict.parentParts.length > 0 ? `${conflict.parentParts.join('/')}/${dec.renameTo}` : dec.renameTo;
+      resolvedFiles.push({
+        item,
+        remotePath: joinRemoteRelativePath(targetDir, renamedParts, isWindows),
+        finalFileName: dec.renameTo,
+        finalDisplayPath: renamedDisplay,
+        resolution: 'rename',
+      });
+      totalBytes += item.file.size;
+      renamedCount += 1;
+    } else {
+      resolvedFiles.push({
+        item,
+        remotePath: conflict.remotePath,
+        finalFileName: conflict.safeFileName,
+        finalDisplayPath: item.displayPath,
+        resolution: 'overwrite',
+      });
+      totalBytes += item.file.size;
+      overwrittenCount += 1;
+    }
+  }
+
+  // Only keep mkdirDirs that do not already exist remotely (avoids no-op mkdir when all files were skipped)
+  const pendingMkdirDirs = batch.mkdirDirs.filter((parts) => {
+    const dPath = joinRemoteRelativePath(targetDir, parts, isWindows);
+    const cached = dirEntriesCache.get(normKey(dPath, caseInsensitive));
+    if (cached) return false;
+    if (parts.length > 0) {
+      const parentParts = parts.slice(0, -1);
+      const pPath = parentParts.length > 0 ? joinRemoteRelativePath(targetDir, parentParts, isWindows) : targetDir;
+      const pMap = dirEntriesCache.get(normKey(pPath, caseInsensitive));
+      const leafSafe = sanitizeRemoteFileName(parts[parts.length - 1], isWindows);
+      if (pMap?.get(normKey(leafSafe, caseInsensitive))?.is_dir) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  return {
+    cancelled: false,
+    files: resolvedFiles,
+    mkdirDirs: pendingMkdirDirs,
+    totalBytes,
+    overwrittenCount,
+    renamedCount,
+    skippedCount,
+  };
+}
+
+export function formatConflictResolutionSummary(plan: ResolvedUploadPlan): string {
+  const parts: string[] = [];
+  if (plan.overwrittenCount > 0) parts.push(`覆盖 ${plan.overwrittenCount} 个`);
+  if (plan.renamedCount > 0) parts.push(`重命名保留 ${plan.renamedCount} 个`);
+  if (plan.skippedCount > 0) parts.push(`跳过 ${plan.skippedCount} 个`);
+  return parts.length > 0 ? `（${parts.join('，')}）` : '';
 }

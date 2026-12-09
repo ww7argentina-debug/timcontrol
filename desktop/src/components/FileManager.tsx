@@ -21,17 +21,23 @@ import {
   captureDroppedPayload,
   ExpandedUploadBatch,
   expandDroppedPayload,
+  FileConflictDecision,
+  FileConflictPromptData,
+  formatConflictResolutionSummary,
   joinRemoteRelativePath,
+  resolveUploadConflicts,
   sanitizeRemoteFileName,
   streamUploadFile,
   supportsBinaryUpload,
 } from '../lib/fileUpload';
 import { base64ToBytes, FileChunkAck, FileEntry, FileResp } from '../lib/protocol';
+import { FileConflictModal } from './FileConflictModal';
 
 interface FileManagerProps {
   session: WangControlSession | null;
   connected: boolean;
   active: boolean;
+  hostLabel?: string;
   remoteOS: string;
   agentVersion?: string;
   registerFileListener: (fn: (resp: FileResp) => void) => () => void;
@@ -91,6 +97,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
   session,
   connected,
   active,
+  hostLabel = '远程主机',
   remoteOS,
   agentVersion,
   registerFileListener,
@@ -109,6 +116,32 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const uploadAbortRef = useRef(false);
+  const uploadBusyRef = useRef(false);
+  const [uploadConflict, setUploadConflict] = useState<FileConflictPromptData | null>(null);
+  const uploadConflictResolverRef = useRef<((decision: FileConflictDecision) => void) | null>(null);
+
+  const resolveUploadConflict = useCallback((decision: FileConflictDecision) => {
+    const fn = uploadConflictResolverRef.current;
+    uploadConflictResolverRef.current = null;
+    setUploadConflict(null);
+    fn?.(decision);
+  }, []);
+
+  useEffect(() => {
+    if (!connected && uploadConflictResolverRef.current) {
+      resolveUploadConflict({ action: 'cancel', applyToAll: false });
+    }
+  }, [connected, resolveUploadConflict]);
+
+  useEffect(() => {
+    return () => {
+      if (uploadConflictResolverRef.current) {
+        const fn = uploadConflictResolverRef.current;
+        uploadConflictResolverRef.current = null;
+        fn({ action: 'cancel', applyToAll: false });
+      }
+    };
+  }, []);
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
 
@@ -264,24 +297,63 @@ export const FileManager: React.FC<FileManagerProps> = ({
 
   const uploadBatch = async (batch: ExpandedUploadBatch) => {
     if (!session || !currentPath) return;
-    const { files, mkdirDirs, totalBytes } = batch;
-    if (files.length === 0 && mkdirDirs.length === 0) return;
+    if (uploadBusyRef.current) {
+      setStatusMsg('当前已有文件正在上传，请等待完成或取消后再操作');
+      return;
+    }
+    if (batch.files.length === 0 && batch.mkdirDirs.length === 0) return;
 
     const targetDir = currentPath;
-    const startedAt = performance.now();
-    const isWin = remoteOS === 'windows' || targetDir.includes('\\');
+    const remoteOsKind = (remoteOS || '').toLowerCase();
+    const isWin = remoteOsKind === 'windows' || targetDir.includes('\\');
+    const caseInsensitive = isWin || remoteOsKind === 'darwin';
     const useBin = supportsBinaryUpload(agentVersion);
     uploadAbortRef.current = false;
+    uploadBusyRef.current = true;
     let completedBytes = 0;
     let uploadedCount = 0;
+    let effectiveTotalBytes = batch.totalBytes;
     let lastPaintAt = 0;
     setStatusMsg('');
 
     try {
+      // Pre-scan destination directory for same-name files before creating folders or writing a single byte
+      const plan = await resolveUploadConflicts({
+        batch,
+        targetDir,
+        hostLabel,
+        isWindows: isWin,
+        caseInsensitive,
+        sendFileReqTracked: sendUploadReqAndWait,
+        shouldAbort: () => uploadAbortRef.current,
+        promptConflict: (data) =>
+          new Promise<FileConflictDecision>((resolve) => {
+            setTransfer(null);
+            uploadConflictResolverRef.current = resolve;
+            setUploadConflict(data);
+          }),
+      });
+
+      if (plan.cancelled || uploadAbortRef.current) {
+        setStatusMsg('已取消上传，未修改远程已有文件');
+        return;
+      }
+
+      const uploadFilesList = plan.files;
+      const uploadMkdirDirs = plan.mkdirDirs;
+      effectiveTotalBytes = plan.totalBytes;
+
+      if (uploadFilesList.length === 0 && uploadMkdirDirs.length === 0) {
+        setStatusMsg(`已跳过 ${plan.skippedCount} 个同名文件，未覆盖远程已有文件`);
+        return;
+      }
+
+      const startedAt = performance.now();
+
       // Step 1: Create top-level dropped folders and empty nested subfolders first
-      for (let d = 0; d < mkdirDirs.length; d++) {
+      for (let d = 0; d < uploadMkdirDirs.length; d++) {
         if (uploadAbortRef.current) break;
-        const dirParts = mkdirDirs[d];
+        const dirParts = uploadMkdirDirs[d];
         const remoteDirPath = joinRemoteRelativePath(targetDir, dirParts, isWin);
         const mkResp = await sendUploadReqAndWait({ op: 'mkdir', path: remoteDirPath }, 30000);
         if (!mkResp.ok) {
@@ -301,17 +373,18 @@ export const FileManager: React.FC<FileManagerProps> = ({
         }
       }
 
-      // Step 2: Stream-upload every file preserving its relative folder structure
-      for (let i = 0; i < files.length; i++) {
+      // Step 2: Stream-upload every resolved file preserving its relative folder structure
+      for (let i = 0; i < uploadFilesList.length; i++) {
         if (uploadAbortRef.current) break;
-        const item = files[i];
-        const { file, relativeParts, displayPath } = item;
+        const entry = uploadFilesList[i];
+        const { file, relativeParts } = entry.item;
         const tid = `u${Date.now().toString(36)}-${i}`;
-        const remotePath = joinRemoteRelativePath(targetDir, relativeParts, isWin);
+        const remotePath = entry.remotePath;
+        const displayPath = entry.finalDisplayPath;
         const startPct =
-          totalBytes > 0
-            ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
-            : Math.round((i / files.length) * 100);
+          effectiveTotalBytes > 0
+            ? Math.min(99, Math.round((completedBytes / effectiveTotalBytes) * 100))
+            : Math.round((i / uploadFilesList.length) * 100);
         const startElapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
         const curSpeedNum = completedBytes > 0 ? completedBytes / startElapsed : 0;
 
@@ -319,11 +392,11 @@ export const FileManager: React.FC<FileManagerProps> = ({
           kind: 'uploading',
           title: `正在上传到 ${targetDir}`,
           fileIndex: i + 1,
-          fileCount: files.length,
+          fileCount: uploadFilesList.length,
           doneBytes: completedBytes,
-          totalBytes,
+          totalBytes: effectiveTotalBytes,
           speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
-          eta: curSpeedNum > 0 ? formatETA(totalBytes - completedBytes, curSpeedNum) : '计算中...',
+          eta: curSpeedNum > 0 ? formatETA(effectiveTotalBytes - completedBytes, curSpeedNum) : '计算中...',
           detail: displayPath,
           pct: startPct,
           cancellable: true,
@@ -344,20 +417,20 @@ export const FileManager: React.FC<FileManagerProps> = ({
             lastPaintAt = now;
             const overallDone = completedBytes + fileDone;
             const totalPct =
-              totalBytes > 0
-                ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
-                : Math.round(((i + 1) / files.length) * 100);
+              effectiveTotalBytes > 0
+                ? Math.min(100, Math.round((overallDone / effectiveTotalBytes) * 100))
+                : Math.round(((i + 1) / uploadFilesList.length) * 100);
             const elapsed = Math.max(0.05, (now - startedAt) / 1000);
             const bps = overallDone / elapsed;
             setTransfer({
               kind: 'uploading',
               title: `正在上传到 ${targetDir}`,
               fileIndex: i + 1,
-              fileCount: files.length,
+              fileCount: uploadFilesList.length,
               doneBytes: overallDone,
-              totalBytes,
+              totalBytes: effectiveTotalBytes,
               speed: formatSpeed(bps),
-              eta: formatETA(totalBytes - overallDone, bps),
+              eta: formatETA(effectiveTotalBytes - overallDone, bps),
               detail: displayPath,
               pct: totalPct,
               cancellable: true,
@@ -372,9 +445,8 @@ export const FileManager: React.FC<FileManagerProps> = ({
 
         // Immediately reveal each finished top-level file in the directory list without waiting for the whole batch!
         if (relativeParts.length === 1 && currentPathRef.current === targetDir) {
-          const safeName = sanitizeRemoteFileName(relativeParts[0], isWin);
           const newEntry: FileEntry = {
-            name: safeName,
+            name: entry.finalFileName,
             path: remotePath,
             is_dir: false,
             size: file.size,
@@ -389,13 +461,13 @@ export const FileManager: React.FC<FileManagerProps> = ({
           kind: 'error',
           title: '已取消文件上传',
           fileIndex: uploadedCount,
-          fileCount: files.length,
+          fileCount: uploadFilesList.length,
           doneBytes: completedBytes,
-          totalBytes,
+          totalBytes: effectiveTotalBytes,
           speed: '已停止',
-          eta: `已完成 ${uploadedCount}/${files.length} 个`,
+          eta: `已完成 ${uploadedCount}/${uploadFilesList.length} 个`,
           detail: targetDir,
-          pct: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * 100) : 0,
+          pct: effectiveTotalBytes > 0 ? Math.round((completedBytes / effectiveTotalBytes) * 100) : 0,
         });
         window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 3500);
         if (currentPathRef.current === targetDir) listDir(targetDir);
@@ -403,21 +475,22 @@ export const FileManager: React.FC<FileManagerProps> = ({
       }
 
       const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
-      const doneTitle = buildBatchDoneSummary(batch, uploadedCount, '上传');
+      const doneTitle =
+        buildBatchDoneSummary(batch, uploadedCount, '上传') + formatConflictResolutionSummary(plan);
       setTransfer({
         kind: 'done',
         title: doneTitle,
         fileIndex: uploadedCount,
         fileCount: uploadedCount,
-        doneBytes: totalBytes,
-        totalBytes,
-        speed: totalBytes > 0 ? `均速 ${formatSpeed(totalBytes / elapsed)}` : '目录已创建',
+        doneBytes: effectiveTotalBytes,
+        totalBytes: effectiveTotalBytes,
+        speed: effectiveTotalBytes > 0 ? `均速 ${formatSpeed(effectiveTotalBytes / elapsed)}` : '目录已创建',
         eta: `耗时 ${elapsed.toFixed(1)}s`,
         detail:
           batch.topLevelFolders.length > 0 && uploadedCount > 0
             ? `共 ${uploadedCount} 个文件 → ${targetDir}`
             : uploadedCount === 1
-            ? files[0].displayPath
+            ? uploadFilesList[0].finalDisplayPath
             : targetDir,
         pct: 100,
       });
@@ -430,13 +503,15 @@ export const FileManager: React.FC<FileManagerProps> = ({
         kind: 'error',
         title: '文件上传失败',
         doneBytes: completedBytes,
-        totalBytes,
+        totalBytes: effectiveTotalBytes,
         speed: '出错',
         eta: '',
         detail: err instanceof Error ? err.message : String(err),
-        pct: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * 100) : 0,
+        pct: effectiveTotalBytes > 0 ? Math.round((completedBytes / effectiveTotalBytes) * 100) : 0,
       });
       window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 6000);
+    } finally {
+      uploadBusyRef.current = false;
     }
   };
 
@@ -807,6 +882,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
           </tbody>
         </table>
       </div>
+      <FileConflictModal prompt={uploadConflict} onResolve={resolveUploadConflict} />
     </div>
   );
 };

@@ -49,10 +49,15 @@ import {
   buildBatchDoneSummary,
   captureDroppedPayload,
   expandDroppedPayload,
+  FileConflictDecision,
+  FileConflictPromptData,
+  formatConflictResolutionSummary,
   joinRemoteRelativePath,
+  resolveUploadConflicts,
   streamUploadFile,
   supportsBinaryUpload,
 } from '../lib/fileUpload';
+import { FileConflictModal } from './FileConflictModal';
 import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
 import { RemoteAudioPlayer } from '../lib/audioPlayer';
@@ -351,6 +356,34 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     eta?: string;
   } | null>(null);
   const dropAbortRef = useRef(false);
+  const dropBusyRef = useRef(false);
+  const [dropConflict, setDropConflict] = useState<FileConflictPromptData | null>(null);
+  const dropConflictRef = useRef<FileConflictPromptData | null>(null);
+  dropConflictRef.current = dropConflict;
+  const dropConflictResolverRef = useRef<((decision: FileConflictDecision) => void) | null>(null);
+
+  const resolveDropConflict = useCallback((decision: FileConflictDecision) => {
+    const fn = dropConflictResolverRef.current;
+    dropConflictResolverRef.current = null;
+    setDropConflict(null);
+    fn?.(decision);
+  }, []);
+
+  useEffect(() => {
+    if (status !== 'connected' && dropConflictResolverRef.current) {
+      resolveDropConflict({ action: 'cancel', applyToAll: false });
+    }
+  }, [status, resolveDropConflict]);
+
+  useEffect(() => {
+    return () => {
+      if (dropConflictResolverRef.current) {
+        const fn = dropConflictResolverRef.current;
+        dropConflictResolverRef.current = null;
+        fn({ action: 'cancel', applyToAll: false });
+      }
+    };
+  }, []);
 
   const fullscreen = isWindowFullscreen || domFullscreen;
   const effectiveDisplays = hostInfo?.displays || tab.device.displays;
@@ -1876,6 +1909,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     code === 'MetaRight';
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (dropConflictRef.current) return;
     if (tab.activeView !== 'desktop' || status !== 'connected' || !sessionRef.current) return;
     // Allow local Mac IME composition (Chinese/Japanese) to complete naturally without leaking pinyin keys!
     if (
@@ -2264,6 +2298,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     dragDepthRef.current = 0;
     setDragOverDesktop(false);
     if (status !== 'connected' || !sessionRef.current) return;
+    if (dropBusyRef.current) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          title: '当前有文件传输正在进行中',
+          detail: '请先完成或取消当前传输后再拖入新文件',
+        },
+        3000
+      );
+      return;
+    }
 
     // Capture exact normalized drop coordinates on the remote screen BEFORE any async work!
     let dropX = 0.5;
@@ -2285,6 +2330,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       return;
     }
 
+    dropBusyRef.current = true;
     try {
       dropAbortRef.current = false;
       if (captured.hasDirectory) {
@@ -2369,35 +2415,91 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       const targetDir = target.path;
       const targetLabel =
         target.kind === 'folder' ? `文件夹「${folderBaseName(targetDir)}」` : '远程桌面';
-      const isWin = (hostInfo?.os || tab.device.os) === 'windows' || targetDir.includes('\\');
+      const remoteOsKind = (hostInfo?.os || tab.device.os || '').toLowerCase();
+      const isWin = remoteOsKind === 'windows' || targetDir.includes('\\');
+      const caseInsensitive = isWin || remoteOsKind === 'darwin';
       const useBin = supportsBinaryUpload(hostInfo?.agent_version);
+
+      // Pre-scan remote destination for same-name files before creating folders or writing a single byte
+      const plan = await resolveUploadConflicts({
+        batch,
+        targetDir,
+        hostLabel: tab.device.name,
+        isWindows: isWin,
+        caseInsensitive,
+        sendFileReqTracked: sendDropFileReq,
+        shouldAbort: () => dropAbortRef.current,
+        promptConflict: (data) =>
+          new Promise<FileConflictDecision>((resolve) => {
+            if (dropToastTimerRef.current) {
+              clearTimeout(dropToastTimerRef.current);
+              dropToastTimerRef.current = null;
+            }
+            setDropToast(null);
+            if (document.activeElement instanceof HTMLElement) {
+              document.activeElement.blur();
+            }
+            dropConflictResolverRef.current = resolve;
+            setDropConflict(data);
+          }),
+      });
+
+      if (plan.cancelled || dropAbortRef.current) {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            title: '已取消文件复制',
+            detail: '未覆盖或修改远程主机上的已有文件',
+          },
+          2800
+        );
+        return;
+      }
+
+      const uploadFilesList = plan.files;
+      const uploadMkdirDirs = plan.mkdirDirs;
+      const effectiveTotalBytes = plan.totalBytes;
+
+      if (uploadFilesList.length === 0 && uploadMkdirDirs.length === 0) {
+        showTimedDropToast(
+          {
+            kind: 'done',
+            title: `已跳过 ${plan.skippedCount} 个同名文件`,
+            detail: `${targetDir}（未修改已有文件）`,
+          },
+          3500
+        );
+        return;
+      }
+
       const startedAt = performance.now();
       let completedBytes = 0;
       let uploaded = 0;
       let lastPaintAt = 0;
 
       // Step 1: Create top-level dropped folders and empty nested subfolders first
-      for (let d = 0; d < mkdirDirs.length; d++) {
+      for (let d = 0; d < uploadMkdirDirs.length; d++) {
         if (dropAbortRef.current) break;
-        const destDir = joinRemoteRelativePath(targetDir, mkdirDirs[d], isWin);
+        const destDir = joinRemoteRelativePath(targetDir, uploadMkdirDirs[d], isWin);
         const mkResp = await sendDropFileReq({ op: 'mkdir', path: destDir }, 30000);
         if (!mkResp.ok) {
-          throw new Error(mkResp.error || `无法创建远程目录 ${mkdirDirs[d].join('/')}`);
+          throw new Error(mkResp.error || `无法创建远程目录 ${uploadMkdirDirs[d].join('/')}`);
         }
       }
 
-      // Step 2: Stream-upload all files preserving exact relative directory hierarchy
-      for (let i = 0; i < files.length; i++) {
+      // Step 2: Stream-upload all resolved files preserving exact relative directory hierarchy
+      for (let i = 0; i < uploadFilesList.length; i++) {
         if (dropAbortRef.current) break;
-        const item = files[i];
-        const { file, relativeParts, displayPath } = item;
-        const destPath = joinRemoteRelativePath(targetDir, relativeParts, isWin);
+        const entry = uploadFilesList[i];
+        const { file } = entry.item;
+        const destPath = entry.remotePath;
+        const displayPath = entry.finalDisplayPath;
         const tid = `d${Date.now().toString(36)}-${i}`;
 
         const startPct =
-          totalBytes > 0
-            ? Math.min(99, Math.round((completedBytes / totalBytes) * 100))
-            : Math.round((i / files.length) * 100);
+          effectiveTotalBytes > 0
+            ? Math.min(99, Math.round((completedBytes / effectiveTotalBytes) * 100))
+            : Math.round((i / uploadFilesList.length) * 100);
         const startElapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
         const curSpeedNum = completedBytes > 0 ? completedBytes / startElapsed : 0;
 
@@ -2406,11 +2508,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           isTransfer: true,
           title: `复制到${targetLabel}`,
           fileIndex: i + 1,
-          fileCount: files.length,
+          fileCount: uploadFilesList.length,
           doneBytes: completedBytes,
-          totalBytes,
+          totalBytes: effectiveTotalBytes,
           speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
-          eta: curSpeedNum > 0 ? formatETA(totalBytes - completedBytes, curSpeedNum) : '计算中...',
+          eta: curSpeedNum > 0 ? formatETA(effectiveTotalBytes - completedBytes, curSpeedNum) : '计算中...',
           detail: displayPath,
           pct: startPct,
         });
@@ -2430,9 +2532,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             lastPaintAt = now;
             const overallDone = completedBytes + fileDone;
             const totalPct =
-              totalBytes > 0
-                ? Math.min(100, Math.round((overallDone / totalBytes) * 100))
-                : Math.round(((i + 1) / files.length) * 100);
+              effectiveTotalBytes > 0
+                ? Math.min(100, Math.round((overallDone / effectiveTotalBytes) * 100))
+                : Math.round(((i + 1) / uploadFilesList.length) * 100);
             const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
             const bytesPerSec = overallDone / elapsedSec;
             showTimedDropToast({
@@ -2440,11 +2542,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               isTransfer: true,
               title: `复制到${targetLabel}`,
               fileIndex: i + 1,
-              fileCount: files.length,
+              fileCount: uploadFilesList.length,
               doneBytes: overallDone,
-              totalBytes,
+              totalBytes: effectiveTotalBytes,
               speed: formatSpeed(bytesPerSec),
-              eta: formatETA(totalBytes - overallDone, bytesPerSec),
+              eta: formatETA(effectiveTotalBytes - overallDone, bytesPerSec),
               detail: displayPath,
               pct: totalPct,
             });
@@ -2463,11 +2565,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             isTransfer: true,
             title: '已取消文件复制',
             fileIndex: uploaded,
-            fileCount: files.length,
+            fileCount: uploadFilesList.length,
             doneBytes: completedBytes,
-            totalBytes,
+            totalBytes: effectiveTotalBytes,
             speed: '已停止',
-            eta: `已完成 ${uploaded}/${files.length} 个`,
+            eta: `已完成 ${uploaded}/${uploadFilesList.length} 个`,
             detail: targetDir,
           },
           3500
@@ -2476,13 +2578,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       }
 
       const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-      const avgSpeed = totalBytes > 0 ? formatSpeed(totalBytes / elapsedSec) : '完成';
-      const summary = buildBatchDoneSummary(batch, uploaded, `复制到${targetLabel}`);
+      const avgSpeed = effectiveTotalBytes > 0 ? formatSpeed(effectiveTotalBytes / elapsedSec) : '完成';
+      const summary =
+        buildBatchDoneSummary(batch, uploaded, `复制到${targetLabel}`) +
+        formatConflictResolutionSummary(plan);
       const doneDetail =
         batch.topLevelFolders.length > 0 && uploaded > 0
           ? `共 ${uploaded} 个文件 → ${targetDir}`
           : uploaded === 1
-          ? `${files[0].displayPath} → ${targetDir}`
+          ? `${uploadFilesList[0].finalDisplayPath} → ${targetDir}`
           : targetDir;
       showTimedDropToast(
         {
@@ -2491,9 +2595,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           title: summary,
           fileIndex: uploaded,
           fileCount: uploaded,
-          doneBytes: totalBytes,
-          totalBytes,
-          speed: totalBytes > 0 ? `均速 ${avgSpeed}` : '目录已创建',
+          doneBytes: effectiveTotalBytes,
+          totalBytes: effectiveTotalBytes,
+          speed: effectiveTotalBytes > 0 ? `均速 ${avgSpeed}` : '目录已创建',
           eta: `耗时 ${elapsedSec.toFixed(1)}s`,
           detail: doneDetail,
           pct: 100,
@@ -2510,6 +2614,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         6000
       );
+    } finally {
+      dropBusyRef.current = false;
     }
   };
 
@@ -3603,6 +3709,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         session={sessionRef.current}
         connected={status === 'connected'}
         active={tab.activeView === 'files'}
+        hostLabel={tab.device.name}
         remoteOS={hostInfo?.os || tab.device.os}
         agentVersion={hostInfo?.agent_version}
         registerFileListener={registerFileListener}
@@ -3793,6 +3900,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           </div>
         )
       )}
+      <FileConflictModal prompt={dropConflict} onResolve={resolveDropConflict} />
     </div>
   );
 };
