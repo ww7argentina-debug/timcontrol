@@ -6,7 +6,9 @@ import (
 	"encoding/binary"
 	"math"
 	"runtime"
+	"syscall"
 	"testing"
+	"unsafe"
 )
 
 func TestWindowsMFAACEncoderProducesRawAACFrames(t *testing.T) {
@@ -60,5 +62,52 @@ func TestWindowsProbeCapabilities(t *testing.T) {
 	t.Logf("Windows audio probe result: %+v", caps)
 	if !caps.AACOK {
 		t.Errorf("expected native Windows Media Foundation AACOK=true on Windows desktop")
+	}
+}
+
+func TestWindowsWASAPIMixFormatPackedParsing(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hr, _, _ := procCoInitializeExAudio.Call(0, coinitMultithreaded)
+	if hr == 0 || hr == 1 {
+		defer procCoUninitializeAudio.Call()
+	}
+
+	enumObj, devObj, err := openDefaultRenderEndpoint()
+	if err != nil {
+		t.Skipf("no default render audio endpoint on this host: %v", err)
+	}
+	defer comRelease(devObj)
+	defer comRelease(enumObj)
+
+	var audioClient uintptr
+	hr, _, _ = syscall.SyscallN(
+		comVtableFn(devObj, 3),
+		devObj,
+		uintptr(unsafe.Pointer(&iidIAudioClient)),
+		clsctxAll,
+		0,
+		uintptr(unsafe.Pointer(&audioClient)),
+	)
+	if comFailed(hr) || audioClient == 0 {
+		t.Fatalf("Activate(IAudioClient) failed: 0x%08x", uint32(hr))
+	}
+	defer comRelease(audioClient)
+
+	var mixFmtPtr uintptr
+	hr, _, _ = syscall.SyscallN(comVtableFn(audioClient, 8), audioClient, uintptr(unsafe.Pointer(&mixFmtPtr)))
+	if comFailed(hr) || mixFmtPtr == 0 {
+		t.Fatalf("GetMixFormat failed: 0x%08x", uint32(hr))
+	}
+	defer procCoTaskMemFreeAudio.Call(mixFmtPtr)
+
+	parsed := parsePackedWaveFormatEx(mixFmtPtr)
+	t.Logf("Live Windows 11 WASAPI MixFormat: %+v", parsed)
+	if parsed.SampleRate < 8000 || parsed.Channels <= 0 {
+		t.Fatalf("invalid parsed mix format: %+v", parsed)
+	}
+	if parsed.BitsPerSample == 32 && parsed.FormatTag == waveFormatExtensible && !parsed.IsFloat {
+		t.Fatalf("expected 32-bit WAVE_FORMAT_EXTENSIBLE mix format to detect IsFloat=true (packed offset 24!), got %+v", parsed)
 	}
 }

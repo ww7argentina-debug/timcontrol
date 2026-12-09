@@ -607,6 +607,8 @@ func (b *SessionWorkerBackend) ensureWorker() {
 	b.h264ProbeMissAt = time.Time{}
 	b.videoCapsReady = false
 	b.videoProbeMissAt = time.Time{}
+	b.audioCapsReady = false
+	b.audioProbeMissAt = time.Time{}
 	log.Printf("[service] spawned LocalSystem desktop worker in console session %d on %s", sessID, b.addr)
 }
 

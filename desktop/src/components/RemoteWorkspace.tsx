@@ -307,6 +307,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   });
   const [clientAACSupported, setClientAACSupported] = useState(true);
   const [activeAudioCodec, setActiveAudioCodec] = useState<number | null>(null);
+  const [audioStreamReceiving, setAudioStreamReceiving] = useState(false);
+  const lastAudioRxAtRef = useRef(0);
   const [showAudioMenu, setShowAudioMenu] = useState(false);
   const [audioMenuPos, setAudioMenuPos] = useState<{ top: number; left: number } | null>(null);
   const audioBtnRef = useRef<HTMLDivElement | null>(null);
@@ -797,7 +799,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         onAudioFrame: (pkt) => {
           audioPlayerRef.current?.feedPacket(pkt);
+          lastAudioRxAtRef.current = Date.now();
           setActiveAudioCodec((prev) => (prev === pkt.codec ? prev : pkt.codec));
+          setAudioStreamReceiving(true);
         },
         onClipboard: (payload) => {
           const key = clipPayloadKey(payload);
@@ -1595,6 +1599,19 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     hostInfo?.audio_aac,
     hostInfo?.audio_mute_remote,
   ]);
+
+  useEffect(() => {
+    if (!effectiveAudioActive) {
+      setAudioStreamReceiving(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (lastAudioRxAtRef.current > 0 && Date.now() - lastAudioRxAtRef.current > 1500) {
+        setAudioStreamReceiving(false);
+      }
+    }, 800);
+    return () => window.clearInterval(timer);
+  }, [effectiveAudioActive]);
 
   // Close lightweight audio popover on outside click / Escape
   useEffect(() => {
@@ -3216,10 +3233,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 ? '需升级'
                 : effectiveAudioActive
                 ? activeAudioCodec === AudioCodec.ADPCM
-                  ? 'ADPCM'
+                  ? audioStreamReceiving
+                    ? 'ADPCM · 播放中'
+                    : 'ADPCM · 待机'
                   : hostInfo.audio_aac && clientAACSupported
-                  ? 'AAC 128k'
-                  : '同步中'
+                  ? audioStreamReceiving
+                    ? 'AAC 128k · 播放中'
+                    : 'AAC 128k · 待机'
+                  : audioStreamReceiving
+                  ? '同步中'
+                  : '待机'
                 : '已静音'}
             </span>
           </div>

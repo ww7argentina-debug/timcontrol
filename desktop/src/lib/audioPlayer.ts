@@ -341,8 +341,11 @@ export class RemoteAudioPlayer {
   private ctx: AudioContext | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private gainNode: GainNode | null = null;
+  private useScheduledFallback = false;
+  private nextScheduledTime = 0;
   private decoder: AudioDecoder | null = null;
   private aacMode: AACDecodeMode = null;
+  private triedAdtsFallback = false;
   private decoderConfigKey = '';
   private volume = 1.0;
   private muted = false;
@@ -367,7 +370,7 @@ export class RemoteAudioPlayer {
 
   public async start(): Promise<void> {
     if (this.disposed) return;
-    if (this.ctx && this.workletNode) {
+    if (this.ctx && (this.workletNode || this.useScheduledFallback)) {
       if (this.ctx.state === 'suspended') {
         await this.ctx.resume().catch(() => undefined);
       }
@@ -389,12 +392,45 @@ export class RemoteAudioPlayer {
     if (this.disposed) return;
 
     const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
-    const blob = new Blob([WORKLET_PROCESSOR_CODE], { type: 'application/javascript' });
-    const url = URL.createObjectURL(blob);
-    try {
-      await ctx.audioWorklet.addModule(url);
-    } finally {
-      URL.revokeObjectURL(url);
+    const gain = ctx.createGain();
+    gain.gain.value = this.muted ? 0 : this.volume;
+    gain.connect(ctx.destination);
+
+    let worklet: AudioWorkletNode | null = null;
+    if (ctx.audioWorklet) {
+      // Try Blob URL first, then base64 data URL (extra resilience under packaged Electron file:// app.asar)
+      let loaded = false;
+      try {
+        const blob = new Blob([WORKLET_PROCESSOR_CODE], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        try {
+          await ctx.audioWorklet.addModule(url);
+          loaded = true;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      } catch {
+        try {
+          const dataUrl = `data:application/javascript;base64,${btoa(WORKLET_PROCESSOR_CODE)}`;
+          await ctx.audioWorklet.addModule(dataUrl);
+          loaded = true;
+        } catch {
+          loaded = false;
+        }
+      }
+
+      if (loaded && !this.disposed) {
+        try {
+          worklet = new AudioWorkletNode(ctx, 'wang-audio-jitter-processor', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+          worklet.connect(gain);
+        } catch {
+          worklet = null;
+        }
+      }
     }
 
     if (this.disposed) {
@@ -402,20 +438,11 @@ export class RemoteAudioPlayer {
       return;
     }
 
-    const worklet = new AudioWorkletNode(ctx, 'wang-audio-jitter-processor', {
-      numberOfInputs: 0,
-      numberOfOutputs: 1,
-      outputChannelCount: [2],
-    });
-    const gain = ctx.createGain();
-    gain.gain.value = this.muted ? 0 : this.volume;
-
-    worklet.connect(gain);
-    gain.connect(ctx.destination);
-
     this.ctx = ctx;
-    this.workletNode = worklet;
     this.gainNode = gain;
+    this.workletNode = worklet;
+    this.useScheduledFallback = !worklet;
+    this.nextScheduledTime = 0;
     this.applyTargetLatency();
 
     if (ctx.state === 'suspended') {
@@ -457,15 +484,56 @@ export class RemoteAudioPlayer {
 
   public clearBuffer(): void {
     this.workletNode?.port.postMessage({ type: 'clear' });
+    this.nextScheduledTime = 0;
   }
 
   public getLastCodec(): number | null {
     return this.lastCodecSeen;
   }
 
-  private pushPlanar(l: Float32Array, r: Float32Array): void {
-    if (!this.workletNode || this.muted || this.disposed) return;
-    this.workletNode.port.postMessage({ type: 'pcm', l, r }, [l.buffer, r.buffer]);
+  private pushPlanar(l: Float32Array, r: Float32Array, sampleRate = 48000): void {
+    if (this.muted || this.disposed) return;
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'pcm', l, r }, [l.buffer, r.buffer]);
+      return;
+    }
+    // Zero-dependency scheduled AudioBufferSourceNode fallback if AudioWorklet was unavailable
+    if (this.useScheduledFallback && this.ctx && this.gainNode) {
+      const frames = Math.min(l.length, r.length);
+      if (frames <= 0) return;
+      const sr = sampleRate || this.ctx.sampleRate || 48000;
+      const ab = this.ctx.createBuffer(2, frames, sr);
+      ab.getChannelData(0).set(l.subarray(0, frames));
+      ab.getChannelData(1).set(r.subarray(0, frames));
+      const src = this.ctx.createBufferSource();
+      src.buffer = ab;
+      src.connect(this.gainNode);
+
+      const now = this.ctx.currentTime;
+      const targetLead = this.targetMs / 1000;
+      const maxLead = targetLead + 0.16;
+      if (this.nextScheduledTime < now + 0.005 || this.nextScheduledTime > now + maxLead) {
+        this.nextScheduledTime = now + targetLead;
+      }
+      src.start(this.nextScheduledTime);
+      this.nextScheduledTime += frames / sr;
+    }
+  }
+
+  private handleAACDecodeError(): void {
+    this.aacErrorCount += 1;
+    this.closeDecoder();
+    // If raw AAC-LC (with AudioSpecificConfig) failed on this OS decoder, try ADTS-framed AAC first!
+    if (this.aacMode === 'raw' && !this.triedAdtsFallback && this.aacErrorCount >= 2) {
+      this.triedAdtsFallback = true;
+      this.aacMode = 'adts';
+      this.aacErrorCount = 0;
+      return;
+    }
+    if (this.aacErrorCount >= 4) {
+      this.aacMode = null;
+      this.onAACFallback?.();
+    }
   }
 
   private ensureAACDecoder(sampleRate: number, channels: number): boolean {
@@ -482,19 +550,14 @@ export class RemoteAudioPlayer {
             const planar = extractPlanarFromAudioData(audioData);
             if (planar) {
               this.aacErrorCount = 0;
-              this.pushPlanar(planar.l, planar.r);
+              this.pushPlanar(planar.l, planar.r, audioData.sampleRate || sampleRate);
             }
           } finally {
             audioData.close();
           }
         },
         error: () => {
-          this.aacErrorCount += 1;
-          this.closeDecoder();
-          if (this.aacErrorCount >= 4) {
-            this.aacMode = null;
-            this.onAACFallback?.();
-          }
+          this.handleAACDecodeError();
         },
       });
       const cfg: AudioDecoderConfig = {
@@ -510,14 +573,13 @@ export class RemoteAudioPlayer {
       this.decoderConfigKey = key;
       return true;
     } catch {
-      this.aacMode = null;
-      this.onAACFallback?.();
+      this.handleAACDecodeError();
       return false;
     }
   }
 
   public feedPacket(pkt: AudioFramePacket): void {
-    if (this.disposed || this.muted || !this.workletNode) return;
+    if (this.disposed || this.muted || (!this.workletNode && !this.useScheduledFallback)) return;
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => undefined);
     }
@@ -539,25 +601,20 @@ export class RemoteAudioPlayer {
         });
         this.decoder.decode(chunk);
       } catch {
-        this.aacErrorCount += 1;
-        this.closeDecoder();
-        if (this.aacErrorCount >= 4) {
-          this.aacMode = null;
-          this.onAACFallback?.();
-        }
+        this.handleAACDecodeError();
       }
       return;
     }
 
     if (pkt.codec === AudioCodec.ADPCM) {
       const planar = decodeIMAADPCMBlockToPlanar(pkt.data);
-      if (planar) this.pushPlanar(planar.l, planar.r);
+      if (planar) this.pushPlanar(planar.l, planar.r, pkt.sampleRate);
       return;
     }
 
     if (pkt.codec === AudioCodec.PCM16) {
       const planar = decodePCM16ToPlanar(pkt.data, pkt.channels);
-      if (planar) this.pushPlanar(planar.l, planar.r);
+      if (planar) this.pushPlanar(planar.l, planar.r, pkt.sampleRate);
     }
   }
 

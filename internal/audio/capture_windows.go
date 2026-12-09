@@ -28,33 +28,65 @@ var (
 )
 
 const (
-	wasapiFlowRender             = 0 // eRender
-	wasapiRoleConsole            = 0 // eConsole
-	wasapiShareModeShared        = 0
-	wasapiStreamFlagsLoopback    = 0x00020000
-	wasapiBufferFlagSilent       = 0x2
-	wasapiErrDeviceInvalidated   = 0x88890004
-	endpointHardwareSupportMute  = 0x00000002
-	waveFormatPCM                = 1
-	waveFormatIEEEFloat          = 3
-	waveFormatExtensible         = 0xFFFE
+	wasapiFlowRender            = 0 // eRender
+	wasapiRoleConsole           = 0 // eConsole
+	wasapiRoleMultimedia        = 1 // eMultimedia (browsers/YouTube/games/media)
+	wasapiShareModeShared       = 0
+	wasapiStreamFlagsLoopback   = 0x00020000
+	wasapiBufferFlagSilent      = 0x2
+	wasapiErrDeviceInvalidated  = 0x88890004
+	endpointHardwareSupportMute = 0x00000002
+	waveFormatPCM               = 1
+	waveFormatIEEEFloat         = 3
+	waveFormatExtensible        = 0xFFFE
 )
 
-type waveFormatEx struct {
-	FormatTag      uint16
-	Channels       uint16
-	SamplesPerSec  uint32
-	AvgBytesPerSec uint32
-	BlockAlign     uint16
-	BitsPerSample  uint16
-	CbSize         uint16
+type parsedWaveFormat struct {
+	FormatTag     uint16
+	Channels      int
+	SampleRate    int
+	BitsPerSample int
+	IsFloat       bool
 }
 
-type waveFormatExtensibleStruct struct {
-	Format              waveFormatEx
-	ValidBitsPerSample  uint16
-	ChannelMask         uint32
-	SubFormat           windows.GUID
+// parsePackedWaveFormatEx reads Windows #pragma pack(1) WAVEFORMATEX / WAVEFORMATEXTENSIBLE
+// directly from raw memory bytes, avoiding Go's 4-byte struct padding trap (where C offset 24
+// for SubFormat would shift to offset 28 in a Go struct!).
+func parsePackedWaveFormatEx(ptr uintptr) parsedWaveFormat {
+	// WAVEFORMATEX is 18 packed bytes; WAVEFORMATEXTENSIBLE is 40 packed bytes (18 + 22).
+	base := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), 18)
+	tag := uint16(base[0]) | (uint16(base[1]) << 8)
+	ch := int(uint16(base[2]) | (uint16(base[3]) << 8))
+	rate := int(uint32(base[4]) | (uint32(base[5]) << 8) | (uint32(base[6]) << 16) | (uint32(base[7]) << 24))
+	bits := int(uint16(base[14]) | (uint16(base[15]) << 8))
+	cbSize := int(uint16(base[16]) | (uint16(base[17]) << 8))
+
+	isFloat := tag == waveFormatIEEEFloat
+	if tag == waveFormatExtensible && cbSize >= 22 {
+		ext := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), 40)
+		// SubFormat GUID starts at exact packed C byte offset 24 (18 + 2 ValidBits + 4 ChannelMask)
+		subGUID := parseGUIDLittleEndian(ext[24:40])
+		isFloat = subGUID == ksDataFormatSubtypeIEEEFloat
+	}
+	return parsedWaveFormat{
+		FormatTag:     tag,
+		Channels:      ch,
+		SampleRate:    rate,
+		BitsPerSample: bits,
+		IsFloat:       isFloat,
+	}
+}
+
+func parseGUIDLittleEndian(b []byte) windows.GUID {
+	var g windows.GUID
+	if len(b) < 16 {
+		return g
+	}
+	g.Data1 = uint32(b[0]) | (uint32(b[1]) << 8) | (uint32(b[2]) << 16) | (uint32(b[3]) << 24)
+	g.Data2 = uint16(b[4]) | (uint16(b[5]) << 8)
+	g.Data3 = uint16(b[6]) | (uint16(b[7]) << 8)
+	copy(g.Data4[:], b[8:16])
+	return g
 }
 
 func openDefaultRenderEndpoint() (enumObj uintptr, devObj uintptr, err error) {
@@ -68,13 +100,23 @@ func openDefaultRenderEndpoint() (enumObj uintptr, devObj uintptr, err error) {
 	if comFailed(hr) || enumObj == 0 {
 		return 0, 0, fmt.Errorf("CoCreateInstance(MMDeviceEnumerator) failed: 0x%08x", uint32(hr))
 	}
+	// Prefer eMultimedia (browsers/YouTube/games/media), falling back to eConsole
 	hr, _, _ = syscall.SyscallN(
 		comVtableFn(enumObj, 4), // GetDefaultAudioEndpoint
 		enumObj,
 		wasapiFlowRender,
-		wasapiRoleConsole,
+		wasapiRoleMultimedia,
 		uintptr(unsafe.Pointer(&devObj)),
 	)
+	if comFailed(hr) || devObj == 0 {
+		hr, _, _ = syscall.SyscallN(
+			comVtableFn(enumObj, 4),
+			enumObj,
+			wasapiFlowRender,
+			wasapiRoleConsole,
+			uintptr(unsafe.Pointer(&devObj)),
+		)
+	}
 	if comFailed(hr) || devObj == 0 {
 		comRelease(enumObj)
 		return 0, 0, fmt.Errorf("GetDefaultAudioEndpoint(eRender) failed: 0x%08x", uint32(hr))
@@ -226,15 +268,13 @@ func runWASAPILoopbackOnce(ctx context.Context, opts StreamOptions, onFrame Fram
 	}
 	defer procCoTaskMemFreeAudio.Call(mixFmtPtr)
 
-	mixFmt := (*waveFormatEx)(unsafe.Pointer(mixFmtPtr))
-	srcRate := int(mixFmt.SamplesPerSec)
-	srcCh := int(mixFmt.Channels)
-	bitsPerSample := int(mixFmt.BitsPerSample)
-	isFloat := mixFmt.FormatTag == waveFormatIEEEFloat
-	if mixFmt.FormatTag == waveFormatExtensible {
-		ext := (*waveFormatExtensibleStruct)(unsafe.Pointer(mixFmtPtr))
-		isFloat = ext.SubFormat == ksDataFormatSubtypeIEEEFloat
-	}
+	parsedFmt := parsePackedWaveFormatEx(mixFmtPtr)
+	srcRate := parsedFmt.SampleRate
+	srcCh := parsedFmt.Channels
+	bitsPerSample := parsedFmt.BitsPerSample
+	isFloat := parsedFmt.IsFloat
+	log.Printf("[audio:wasapi] opened loopback endpoint: rate=%dHz ch=%d bits=%d float=%v tag=0x%04x preferAAC=%v muteRemote=%v",
+		srcRate, srcCh, bitsPerSample, isFloat, parsedFmt.FormatTag, opts.PreferAAC, opts.MuteRemoteSpeaker)
 
 	// 100ms shared buffer duration in 100ns units (1_000_000 = 100ms)
 	const bufDurationHNS = int64(1_000_000)
@@ -359,6 +399,16 @@ func runWASAPILoopbackOnce(ctx context.Context, opts StreamOptions, onFrame Fram
 					totalFloats := int(numFrames) * srcCh
 					samples := unsafe.Slice((*float32)(unsafe.Pointer(dataPtr)), totalFloats)
 					procErr = resampler.PushFloat32(samples, emitPCMFrame)
+				} else if !isFloat && bitsPerSample == 32 {
+					// 32-bit signed integer PCM (24-in-32 studio interfaces)
+					totalInts := int(numFrames) * srcCh
+					raw32 := unsafe.Slice((*int32)(unsafe.Pointer(dataPtr)), totalInts)
+					floats := make([]float32, totalInts)
+					const scale32 = float32(1.0 / 2147483648.0)
+					for idx, v := range raw32 {
+						floats[idx] = float32(v) * scale32
+					}
+					procErr = resampler.PushFloat32(floats, emitPCMFrame)
 				} else if bitsPerSample == 16 {
 					totalBytes := int(numFrames) * srcCh * 2
 					raw := unsafe.Slice((*byte)(unsafe.Pointer(dataPtr)), totalBytes)
