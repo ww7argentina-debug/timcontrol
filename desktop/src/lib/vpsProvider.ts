@@ -451,3 +451,16 @@ export function formatKiwiPurgeCountdown(sec: number): string {
   const hrs = Math.max(1, Math.floor(sec / 3600));
   return `${hrs} 小时后过期`;
 }
+
+export function extractKiwiDcBadge(datacenter: string, location?: string): string {
+  const raw = (datacenter || '').trim();
+  if (!raw) return (location || '').trim();
+  const dcMatch = raw.match(/\b(DC\d+[A-Z0-9-]*)\b/i);
+  if (dcMatch) return dcMatch[1].toUpperCase();
+  const codeMatch = raw.match(/\b([A-Z]{2,5}_\d+)\b/);
+  if (codeMatch) return codeMatch[1];
+  const beforeParen = raw.split('(')[0].trim();
+  const afterColon = beforeParen.includes(':') ? beforeParen.split(':').slice(1).join(':').trim() : beforeParen;
+  const candidate = afterColon || beforeParen || (location || '').trim();
+  return candidate.length > 18 ? `${candidate.slice(0, 17)}…` : candidate;
+}

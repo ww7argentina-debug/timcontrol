@@ -3,6 +3,7 @@ import { Calendar, CheckCircle2, Cloud, Eye, EyeOff, RefreshCw, ShieldCheck, Tra
 import { SysStats, SysTrafficStats, TrafficBillingMode, TrafficConfigUpdate } from '../lib/protocol';
 import { formatBytesShort, GIB, meterTone, TIB } from '../lib/trafficFormat';
 import {
+  extractKiwiDcBadge,
   fetchKiwiLiveInfo,
   formatKiwiResetDate,
   getActiveVpsBinding,
@@ -526,18 +527,31 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
 
           {kiwiPreview && (() => {
             const reset = formatKiwiResetDate(kiwiPreview.nextResetTs);
+            const dcShort = extractKiwiDcBadge(kiwiPreview.nodeDatacenter, kiwiPreview.nodeLocation);
             return (
               <div className="settings-group-card" style={{ marginBottom: 10 }}>
                 <div className="settings-group-head" style={{ marginBottom: 6 }}>
-                  <div className="settings-group-title">
-                    <span className={`dot ${kiwiPreview.suspended ? 'offline' : /running/i.test(kiwiPreview.veStatus) ? 'online' : 'offline'}`} />
-                    <span>{kiwiPreview.nodeDatacenter || kiwiPreview.nodeLocation}</span>
-                    <span className="badge badge-muted">{kiwiPreview.plan}</span>
+                  <div className="settings-group-title" style={{ minWidth: 0 }}>
+                    <span
+                      className={`dot ${kiwiPreview.suspended ? 'offline' : /running/i.test(kiwiPreview.veStatus) ? 'online' : 'offline'}`}
+                      style={{ flexShrink: 0 }}
+                    />
+                    <span className="kiwi-card-title-text">{kiwiPreview.plan || '搬瓦工实例'}</span>
+                    {dcShort && (
+                      <span className="badge badge-muted" style={{ flexShrink: 0 }} title={kiwiPreview.nodeDatacenter}>
+                        {dcShort}
+                      </span>
+                    )}
                   </div>
-                  <span className="badge badge-blue" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  <span className="badge badge-blue" style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
                     {kiwiPreview.monthlyMultiplier}x · 剩 {reset.daysLeft} 天
                   </span>
                 </div>
+                {kiwiPreview.nodeDatacenter && (
+                  <div className="kiwi-preview-dc" title={kiwiPreview.nodeDatacenter}>
+                    {kiwiPreview.nodeDatacenter}
+                  </div>
+                )}
                 <div className="srv-meter-track" style={{ height: 6, marginBottom: 6 }}>
                   <div
                     className={`srv-meter-fill ${meterTone(kiwiPreview.usedPct)}`}

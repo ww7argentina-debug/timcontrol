@@ -27,6 +27,7 @@ import {
 import {
   createKiwiSnapshot,
   deleteKiwiSnapshot,
+  extractKiwiDcBadge,
   fetchKiwiLiveInfo,
   fetchKiwiMigrateLocations,
   fetchKiwiSnapshots,
@@ -489,20 +490,22 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                 <div className="settings-group-head">
                   <div className="settings-group-title">
                     <span className={`dot ${liveInfo?.suspended ? 'offline' : isRunning ? 'online' : 'offline'}`} />
-                    <span>实例实时状态</span>
+                    <span className="kiwi-card-title-text">实例实时状态</span>
                     {liveInfo && (
                       <span className={`badge ${liveInfo.suspended ? 'badge-red' : isRunning ? 'badge-green' : 'badge-amber'}`}>
                         {liveInfo.suspended ? '已暂停' : isRunning ? '运行中 Running' : liveInfo.veStatus}
                       </span>
                     )}
                     {liveInfo?.nodeDatacenter && (
-                      <span className="badge badge-blue">{liveInfo.nodeDatacenter}</span>
+                      <span className="badge badge-blue" title={liveInfo.nodeDatacenter}>
+                        {extractKiwiDcBadge(liveInfo.nodeDatacenter, liveInfo.nodeLocation)}
+                      </span>
                     )}
                   </div>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    style={{ width: 92, justifyContent: 'center' }}
+                    style={{ width: 92, justifyContent: 'center', flexShrink: 0 }}
                     disabled={loadingLive}
                     onClick={() => void loadLive(binding, true)}
                   >
@@ -511,6 +514,13 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                   </button>
                 </div>
 
+                {liveInfo?.nodeDatacenter && (
+                  <div className="kiwi-dc-strip" title={liveInfo.nodeDatacenter}>
+                    <span className="kiwi-dc-label">机房线路</span>
+                    <span className="kiwi-dc-text">{liveInfo.nodeDatacenter}</span>
+                  </div>
+                )}
+
                 {liveInfo ? (
                   <div className="kiwi-info-grid srv-num">
                     <div className="kiwi-info-cell">
@@ -518,7 +528,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                       <span className="kiwi-info-v" title={liveInfo.plan}>{liveInfo.plan || '--'}</span>
                     </div>
                     <div className="kiwi-info-cell">
-                      <span className="kiwi-info-k">物理机房</span>
+                      <span className="kiwi-info-k">物理位置</span>
                       <span className="kiwi-info-v" title={liveInfo.nodeLocation}>{liveInfo.nodeLocation || '--'}</span>
                     </div>
                     <div className="kiwi-info-cell">
@@ -527,7 +537,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                     </div>
                     <div className="kiwi-info-cell">
                       <span className="kiwi-info-k">公网 IP · SSH</span>
-                      <span className="kiwi-info-v">
+                      <span className="kiwi-info-v kiwi-info-v-row">
                         {liveInfo.ipAddresses[0] ? (
                           <button
                             type="button"
@@ -577,7 +587,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                 <div className="settings-group-head">
                   <div className="settings-group-title">
                     <Globe size={14} color="#60a5fa" />
-                    <span>搬瓦工官方计费流量</span>
+                    <span className="kiwi-card-title-text">搬瓦工官方计费流量</span>
                     {liveInfo && liveInfo.monthlyMultiplier !== 1 && (
                       <span className="badge badge-amber" style={{ fontVariantNumeric: 'tabular-nums' }}>
                         机房倍率 {liveInfo.monthlyMultiplier}x
@@ -585,7 +595,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                     )}
                   </div>
                   {resetInfo && (
-                    <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
                       下次重置 {resetInfo.dateStr} · 剩 {resetInfo.daysLeft} 天
                     </span>
                   )}
@@ -624,10 +634,10 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                 <div className="settings-group-head">
                   <div className="settings-group-title">
                     <Power size={14} color="#f59e0b" />
-                    <span>带外电源救援</span>
+                    <span className="kiwi-card-title-text">带外电源救援</span>
                   </div>
-                  <span className="field-hint" style={{ margin: 0 }}>
-                    系统卡死、内核崩溃或防火墙误封时可直接操作宿主机电源
+                  <span className="kiwi-head-hint">
+                    死机、崩溃或防火墙误封时直连宿主机电源
                   </span>
                 </div>
 
@@ -706,11 +716,12 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                 <div className="settings-group-head">
                   <div className="settings-group-title">
                     <Camera size={14} color="#60a5fa" />
-                    <span>创建整机快照</span>
+                    <span className="kiwi-card-title-text">创建整机快照</span>
                   </div>
                   <button
                     type="button"
                     className="btn btn-sm"
+                    style={{ flexShrink: 0 }}
                     disabled={loadingSnaps}
                     onClick={() => void loadSnapshots(binding)}
                   >
@@ -905,7 +916,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                 <div className="settings-group-head">
                   <div className="settings-group-title">
                     <ArrowRightLeft size={14} color="#a78bfa" />
-                    <span>选择目标机房</span>
+                    <span className="kiwi-card-title-text">选择目标机房</span>
                     {migrateData?.currentLocation && (
                       <span className="badge badge-green">当前：{migrateData.currentLocation}</span>
                     )}
@@ -913,6 +924,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    style={{ flexShrink: 0 }}
                     disabled={loadingMigrate}
                     onClick={() => void loadLocations(binding)}
                   >
@@ -1006,7 +1018,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                 <div className="settings-group-head">
                   <div className="settings-group-title">
                     <HardDrive size={14} color="#38bdf8" />
-                    <span>搬瓦工 KiwiVM API 凭据</span>
+                    <span className="kiwi-card-title-text">搬瓦工 KiwiVM API 凭据</span>
                   </div>
                   <span className="badge badge-green">E2EE 加密同步</span>
                 </div>

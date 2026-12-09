@@ -29,6 +29,7 @@ import {
 } from '../lib/trafficFormat';
 import { TrafficSettingsModal } from './TrafficSettingsModal';
 import {
+  extractKiwiDcBadge,
   fetchKiwiLiveInfo,
   formatKiwiResetDate,
   getActiveVpsBinding,
@@ -692,7 +693,9 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                       <div className="srv-kiwi-strip-tags">
                         <span className="badge badge-blue">搬瓦工官方计费</span>
                         {kiwiInfo.nodeDatacenter && (
-                          <span className="badge badge-muted">{kiwiInfo.nodeDatacenter}</span>
+                          <span className="badge badge-muted" title={kiwiInfo.nodeDatacenter}>
+                            {extractKiwiDcBadge(kiwiInfo.nodeDatacenter, kiwiInfo.nodeLocation)}
+                          </span>
                         )}
                         {kiwiInfo.monthlyMultiplier !== 1 && (
                           <span className="badge badge-amber">{kiwiInfo.monthlyMultiplier}x 倍率</span>
