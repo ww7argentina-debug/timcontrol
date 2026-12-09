@@ -368,7 +368,7 @@ do_uninstall() {
     "$RC_LINK" stop || true
   fi
   remove_go_boot_hook
-  rm -f "$RC_LINK" "$RUN_BIN" "$CTL_BIN"
+  rm -f "$RC_LINK" "$RUN_BIN" "$CTL_BIN" "$LOG_FILE"
   rm -rf /var/run/wangcontrol
   if [[ "$PURGE" == "1" ]]; then
     rm -rf "$FLASH_DIR"

@@ -3508,13 +3508,13 @@ export const DirectEndpointModal: React.FC<{
 
 function buildManualUninstallCmd(device: DeviceInfo, isRelayHost: boolean): string {
   if (device.os === 'windows') {
-    return 'sc stop WangControlAgent & sc delete WangControlAgent';
+    return 'wangcontrol-ctl uninstall -Purge';
   }
   if (device.os === 'darwin') {
-    return 'sudo /usr/local/bin/wangcontrol-agent-ctl uninstall';
+    return 'wangcontrol-agent-ctl uninstall --purge';
   }
   if (isUnraidDevice(device)) {
-    return '/etc/rc.d/rc.wangcontrol stop; rm -rf /boot/config/plugins/wangcontrol /etc/rc.d/rc.wangcontrol /tmp/wangcontrol-agent.log';
+    return 'wangcontrol-ctl uninstall --purge';
   }
   if (isRelayHost) {
     return 'sudo systemctl disable --now wangcontrol-agent; sudo rm -f /etc/systemd/system/wangcontrol-agent.service /usr/local/bin/wangcontrol-agent /etc/wangcontrol/agent.json; sudo systemctl daemon-reload';

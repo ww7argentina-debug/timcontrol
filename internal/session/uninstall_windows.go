@@ -17,12 +17,14 @@ func ScheduleSelfUninstall() error {
 		`sc delete WangControlAgent >nul 2>&1 & ` +
 		`sc stop TimControlAgent >nul 2>&1 & ` +
 		`sc delete TimControlAgent >nul 2>&1 & ` +
+		`schtasks /Delete /TN "TimControlTray" /F >nul 2>&1 & ` +
 		`ping -n 2 127.0.0.1 >nul & ` +
 		`taskkill /F /IM wangcontrol-agent.exe >nul 2>&1 & ` +
 		`netsh advfirewall firewall delete rule name="WangControl Agent LAN" >nul 2>&1 & ` +
 		`netsh advfirewall firewall delete rule name="WangControl Agent Discovery" >nul 2>&1 & ` +
 		`netsh advfirewall firewall delete rule name="TimControl Agent LAN" >nul 2>&1 & ` +
 		`netsh advfirewall firewall delete rule name="TimControl Agent Discovery" >nul 2>&1 & ` +
+		`powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "$p=[Environment]::GetEnvironmentVariable('Path','Machine'); if($p){ $n=($p -split ';' | Where-Object { $_ -and ($_ -ne 'C:\Program Files\WangControl') -and ($_ -ne 'C:\Program Files\TimControl') }) -join ';'; if($n -ne $p){ [Environment]::SetEnvironmentVariable('Path',$n,'Machine') } }" >nul 2>&1 & ` +
 		`rmdir /S /Q "C:\Program Files\WangControl" >nul 2>&1 & ` +
 		`rmdir /S /Q "C:\ProgramData\WangControl" >nul 2>&1`
 

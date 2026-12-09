@@ -19,6 +19,7 @@ rm -f "${HOME}/Library/LaunchAgents/com.wangcontrol.agent.plist"
 rm -rf "/Applications/WangControlAgent.app" "${HOME}/Applications/WangControlAgent.app"
 rm -f "${HOME}/Library/Application Support/WangControl/agent.json" "${HOME}/Library/Application Support/WangControl/agent-cli.env" "${HOME}/Library/Application Support/WangControl/traffic.json"
 rm -f "${HOME}/Library/Logs/WangControl/agent.log"
+rmdir "${HOME}/Library/Logs/WangControl" 2>/dev/null || true
 rm -f "/usr/local/bin/wangcontrol-agent-ctl" "${HOME}/.local/bin/wangcontrol-agent-ctl" 2>/dev/null || true
 launchctl bootout "gui/${UID_NUM}/com.wangcontrol.agent" >/dev/null 2>&1 || true
 `

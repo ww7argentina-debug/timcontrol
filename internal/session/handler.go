@@ -1441,6 +1441,7 @@ func (h *Handler) handleControlReq(req protocol.ControlReq) {
 		}()
 
 	case "self_uninstall":
+		hoststats.DisableTrafficPersistence()
 		if err := ScheduleSelfUninstall(); err != nil {
 			_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
 				ReqID: req.ReqID,

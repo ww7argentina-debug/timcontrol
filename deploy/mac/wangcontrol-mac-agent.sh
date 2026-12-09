@@ -330,8 +330,10 @@ do_uninstall() {
   rm -f "$PLIST_PATH"
   rm -rf "$APP_PATH"
   if [[ "$PURGE" == "1" ]]; then
-    rm -rf "$CONFIG_DIR" "$LOG_DIR"
-    echo "✅ 已彻底卸载 WANG Control macOS 被控端并清理配置与日志。"
+    rm -f "$CONFIG_FILE" "$ENV_FILE" "${CONFIG_DIR}/traffic.json" "$LOG_FILE"
+    rmdir "$LOG_DIR" 2>/dev/null || true
+    rmdir "$CONFIG_DIR" 2>/dev/null || true
+    echo "✅ 已彻底卸载 WANG Control macOS 被控端并清理配置与日志（不影响本机主控端）。"
   else
     echo "✅ 已卸载 WANG Control macOS 被控端（配置保留在 ${CONFIG_DIR}，加 --purge 可彻底删除）。"
   fi

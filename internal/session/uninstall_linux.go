@@ -27,13 +27,28 @@ func ScheduleSelfUninstall() error {
 
 	if isUnraid {
 		const unraidScript = `sleep 1
+if [ -x /etc/rc.d/rc.wangcontrol-agent ]; then /etc/rc.d/rc.wangcontrol-agent stop >/dev/null 2>&1 || true; fi
 if [ -x /etc/rc.d/rc.wangcontrol ]; then /etc/rc.d/rc.wangcontrol stop >/dev/null 2>&1 || true; fi
+for pf in /var/run/wangcontrol/watchdog.pid /var/run/wangcontrol/agent.pid; do
+  if [ -f "$pf" ]; then
+    pid="$(cat "$pf" 2>/dev/null || true)"
+    [ -n "$pid" ] && kill "$pid" >/dev/null 2>&1 || true
+  fi
+done
 pkill -x wangcontrol-agent >/dev/null 2>&1 || true
 sleep 1
 if [ -f /boot/config/go ]; then
-  sed -i '/wangcontrol/d' /boot/config/go 2>/dev/null || true
+  tmp="/boot/config/go.wc.$$"
+  awk '
+    /# >>> WANG Control Unraid >>>/ { skip=1; next }
+    /# <<< WANG Control Unraid <<</ { skip=0; next }
+    !skip { print }
+  ' /boot/config/go > "$tmp" && mv -f "$tmp" /boot/config/go || rm -f "$tmp"
 fi
-rm -f /etc/rc.d/rc.wangcontrol /usr/local/bin/wangcontrol-agent /usr/local/bin/wangcontrol-ctl
+rm -f /etc/rc.d/rc.wangcontrol-agent /etc/rc.d/rc.wangcontrol \
+      /usr/local/bin/wangcontrol-agent \
+      /usr/local/sbin/wangcontrol-ctl /usr/local/bin/wangcontrol-ctl \
+      /var/log/wangcontrol-agent.log
 rm -rf /var/run/wangcontrol /boot/config/plugins/wangcontrol
 `
 		cmd := exec.Command("/bin/sh", "-c", unraidScript)

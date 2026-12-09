@@ -108,6 +108,15 @@ func UpdateTrafficConfig(upd protocol.TrafficConfigUpdate) (*protocol.SysTraffic
 	return sharedTraffic.Snapshot(now, nil), nil
 }
 
+// DisableTrafficPersistence stops future disk flushes (used during remote self-uninstall so
+// graceful shutdown never recreates traffic.json after cleanup removes the config directory).
+func DisableTrafficPersistence() {
+	sharedTraffic.mu.Lock()
+	sharedTraffic.filePath = ""
+	sharedTraffic.dirty = false
+	sharedTraffic.mu.Unlock()
+}
+
 // GetTrafficReport returns the full multi-granularity traffic report (24h, 30d, cycle, 12 months).
 func GetTrafficReport(year int, iface string) *protocol.SysTrafficReport {
 	now := time.Now()
