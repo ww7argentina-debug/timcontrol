@@ -7,11 +7,16 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // ScheduleSelfUninstall spawns a detached background cleanup shell that waits ~1s
 // (so the encrypted ControlResp flushes cleanly) and then stops & removes the Linux / UNRAID agent.
-// Safety: if a co-located wangcontrol-relay service is installed, relay binaries and relay/vault configs are preserved.
+// Safety:
+//   - If a co-located wangcontrol-relay service is installed, relay binaries and relay/vault configs are preserved.
+//   - On systemd Linux, deletes unit/binary/config files BEFORE stopping wangcontrol-agent AND launches via
+//     `systemd-run --no-block --collect` when available so systemd's KillMode=control-group never kills
+//     the cleanup script mid-execution.
 func ScheduleSelfUninstall() error {
 	// Detect UNRAID flash plugin directory vs standard systemd Linux
 	isUnraid := false
@@ -36,7 +41,7 @@ if [ -f /etc/systemd/system/wangcontrol-relay.service ] || systemctl is-active -
   HAS_RELAY=1
 fi
 for svc in wangcontrol-agent timcontrol-agent wangcontrol-desktop timcontrol-desktop; do
-  systemctl disable --now "$svc" >/dev/null 2>&1 || true
+  systemctl disable "$svc" >/dev/null 2>&1 || true
   rm -f "/etc/systemd/system/${svc}.service"
 done
 rm -f /usr/local/bin/wangcontrol-agent /usr/local/bin/timcontrol-agent /usr/local/bin/wangcontrol-start-desktop.sh /usr/local/bin/timcontrol-start-desktop.sh
@@ -47,7 +52,22 @@ if [ "$HAS_RELAY" = "0" ]; then
   rm -rf /etc/wangcontrol /etc/timcontrol
 fi
 systemctl daemon-reload >/dev/null 2>&1 || true
+for svc in wangcontrol-desktop timcontrol-desktop timcontrol-agent wangcontrol-agent; do
+  systemctl stop "$svc" >/dev/null 2>&1 || true
+done
+pkill -x wangcontrol-agent >/dev/null 2>&1 || true
+pkill -x timcontrol-agent >/dev/null 2>&1 || true
+systemctl daemon-reload >/dev/null 2>&1 || true
+systemctl reset-failed >/dev/null 2>&1 || true
 `
+		// Prefer escaping the agent's systemd cgroup via a transient systemd-run unit
+		if sdRun, err := exec.LookPath("systemd-run"); err == nil {
+			unit := fmt.Sprintf("wangcontrol-uninstall-%d", time.Now().Unix())
+			runCmd := exec.Command(sdRun, "--no-block", "--collect", "--unit="+unit, "/bin/sh", "-c", script)
+			if err := runCmd.Run(); err == nil {
+				return nil
+			}
+		}
 	}
 
 	cmd := exec.Command("/bin/sh", "-c", script)
