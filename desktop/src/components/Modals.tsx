@@ -972,7 +972,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <span className="hidden-host-name" title={rec.name || devId}>
                                   {rec.name || devId}
                                 </span>
-                                {hiddenTime && <span className="hidden-host-date">{hiddenTime} 隐藏</span>}
+                                {hiddenTime && (
+                                  <span className="hidden-host-date">
+                                    {hiddenTime} {rec.reason === 'uninstalled' ? '卸载' : '隐藏'}
+                                  </span>
+                                )}
                               </div>
                               <button
                                 type="button"

@@ -115,14 +115,20 @@ export class WebCodecsH264Decoder {
       this.onHEVCFallback(reason);
       return;
     }
-    // First error: drop prefer-hardware and retry with software/auto acceleration on next keyframe
-    if (this.consecutiveErrors === 1 && !this.preferSoftware) {
+    // First transient error (e.g. tab switch / display wake / packet drop): keep hardware decode
+    // and cleanly reconfigure on the next IDR instead of permanently locking 4K into slow software decode!
+    if (this.consecutiveErrors === 1) {
+      this.configuredKey = '';
+      return;
+    }
+    // Second consecutive error: drop prefer-hardware and retry with auto/software acceleration on next keyframe
+    if (this.consecutiveErrors === 2 && !this.preferSoftware) {
       this.preferSoftware = true;
       this.configuredKey = '';
       return;
     }
     // Persistent decode failures: trigger automatic JPEG fallback so the screen can never stay frozen
-    if (this.consecutiveErrors >= 3 && !this.fallbackTriggered) {
+    if (this.consecutiveErrors >= 4 && !this.fallbackTriggered) {
       this.fallbackTriggered = true;
       this.onFatalFallback?.(reason);
     }
@@ -197,12 +203,13 @@ export class WebCodecsH264Decoder {
     if (!this.decoder || this.decoder.state !== 'configured' || this.awaitingKeyframe) {
       return;
     }
-    // Backpressure guard: if decodeQueueSize piles up (>= 8 frames behind on a burst or slow software
-    // fallback), skip waiting delta frames and request an immediate IDR so display latency never balloons!
-    if (!isKeyframe && this.decoder.decodeQueueSize >= 8) {
+    // Backpressure guard: if decodeQueueSize piles up (>= 14 frames behind on a burst or slow software
+    // fallback), skip waiting delta frames and wait for the next 1s IDR (throttling explicit keyframe
+    // requests to >= 3s so transient macOS VSync hiccups never trigger repeated encoder restarts!).
+    if (!isKeyframe && this.decoder.decodeQueueSize >= 14) {
       this.awaitingKeyframe = true;
       const now = performance.now();
-      if (now - this.lastNeedKeyAt > 1200) {
+      if (now - this.lastNeedKeyAt > 3000) {
         this.lastNeedKeyAt = now;
         this.onNeedKeyframe?.();
       }

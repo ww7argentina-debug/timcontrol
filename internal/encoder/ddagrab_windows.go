@@ -146,7 +146,7 @@ func NewDirectVideoStream(opts DirectVideoOptions) (*DirectVideoStream, error) {
 		"-colorspace", "bt709",
 		"-color_primaries", "bt709",
 		"-color_trc", "bt709",
-		"-g", strconv.Itoa(fps * 2),
+		"-g", strconv.Itoa(fps),
 		"-bf", "0",
 		"-b:v", fmt.Sprintf("%dk", bitrate),
 		"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),

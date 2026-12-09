@@ -462,9 +462,9 @@ func (h *Handler) adaptiveMaxInFlight() uint32 {
 	}
 	if h.transportTag == "LAN" {
 		if ackRTT >= 80 {
-			return 3 // Gentle LAN throttle under transient Wi-Fi jitter; never collapse to 1!
+			return 4 // Gentle LAN throttle under transient Wi-Fi jitter; never collapse!
 		}
-		return 6 // Smooth 60~144fps zero-stall pipelining on LAN!
+		return 8 // Smooth 60~144fps zero-stall pipelining on LAN with jitter headroom!
 	}
 	if ackRTT >= 110 {
 		return 1
@@ -509,6 +509,8 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 
 	streamCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	streamStartedAt := time.Now()
+	var lastKeySentAtMs atomic.Int64
 
 	watchDone := make(chan struct{})
 	defer close(watchDone)
@@ -524,28 +526,46 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 				h.cfgMu.RLock()
 				cur := h.streamCfg
 				h.cfgMu.RUnlock()
-				if cur.PauseVideo ||
+				needParamRestart := cur.PauseVideo ||
 					(!cur.PreferH264 && !cur.PreferHEVC) ||
 					cur.DisplayIndex != cfg.DisplayIndex ||
 					cur.MaxFPS != cfg.MaxFPS ||
 					cur.Scale != cfg.Scale ||
 					cur.BitrateKbps != cfg.BitrateKbps ||
-					cur.PreferHEVC != cfg.PreferHEVC ||
-					h.forceKey.Load() {
+					cur.PreferHEVC != cfg.PreferHEVC
+				if needParamRestart {
 					cancel()
 					return
+				}
+				// On continuous GPU zero-copy streams (-g = 1s), a fresh IDR naturally arrives within
+				// <= 1s (faster than killing & re-initializing FFmpeg DXGI/NVENC!). Only restart on an
+				// explicit forceKey if the stream has been running > 2s and hasn't emitted an IDR recently.
+				if h.forceKey.Load() {
+					lastKey := lastKeySentAtMs.Load()
+					recentKey := lastKey > 0 && time.Since(time.UnixMilli(lastKey)) < 1100*time.Millisecond
+					if time.Since(streamStartedAt) < 1800*time.Millisecond || recentKey {
+						h.forceKey.Store(false)
+					} else {
+						cancel()
+						return
+					}
 				}
 			}
 		}
 	}()
 
 	droppingUntilKey := false
+	dropExtraMargin := uint32(4)
+	if h.transportTag == "LAN" {
+		dropExtraMargin = 10 // Absorb brief ~250-300ms Wi-Fi/GC bursts on LAN instead of blanking a full GOP!
+	}
 	return vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
 		if pkt == nil || len(pkt.Data) == 0 {
 			return nil
 		}
 		if pkt.Keyframe {
 			droppingUntilKey = false
+			lastKeySentAtMs.Store(time.Now().UnixMilli())
 		} else if droppingUntilKey {
 			// Keep draining FFmpeg stdout immediately so stale frames NEVER pile up in OS pipes!
 			return nil
@@ -575,7 +595,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			}
 			// If still severely backed up on a delta frame, skip cleanly until next IDR instead of
 			// stuffing megabytes into TCP and starving Ping/Pong & mouse input!
-			if !pkt.Keyframe && inFlight() > maxInFlight+4 {
+			if !pkt.Keyframe && inFlight() > maxInFlight+dropExtraMargin {
 				droppingUntilKey = true
 				return nil
 			}
@@ -597,6 +617,13 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 func (h *Handler) screenLoop() {
 	lastDisplaysCount := -1
 	lastDeskStatus := ""
+	lastH264Avail := false
+	lastZeroCopyAvail := false
+	if vsBE, ok := h.backend.(VideoStreamBackend); ok {
+		initCaps := vsBE.ProbeVideo()
+		lastH264Avail = initCaps.H264OK
+		lastZeroCopyAvail = initCaps.ZeroCopy
+	}
 	lastStatusPoll := time.Time{}
 	zeroCopyBackoffUntil := time.Time{}
 
@@ -726,12 +753,22 @@ func (h *Handler) screenLoop() {
 			}
 		}
 
-		// Poll monitor/Winlogon desktop status every 1.5s (not on every frame!) to avoid extra loopback RTT.
+		// Poll monitor/Winlogon desktop status and newly-ready GPU capabilities every 1.5s
+		// so a post-upgrade reconnect never stays stuck in CPU JPEG after the Session 1 worker finishes booting!
 		if capErr != nil || time.Since(lastStatusPoll) >= 1500*time.Millisecond {
 			lastStatusPoll = time.Now()
 			curDisps := h.backend.Displays()
 			curStatus := h.backend.DesktopStatus()
-			if len(curDisps) != lastDisplaysCount || curStatus != lastDeskStatus {
+			capsChanged := false
+			if vsBE, ok := h.backend.(VideoStreamBackend); ok && (!lastH264Avail || !lastZeroCopyAvail) {
+				curCaps := vsBE.ProbeVideo()
+				if curCaps.H264OK != lastH264Avail || curCaps.ZeroCopy != lastZeroCopyAvail {
+					lastH264Avail = curCaps.H264OK
+					lastZeroCopyAvail = curCaps.ZeroCopy
+					capsChanged = true
+				}
+			}
+			if capsChanged || len(curDisps) != lastDisplaysCount || curStatus != lastDeskStatus {
 				lastDisplaysCount = len(curDisps)
 				lastDeskStatus = curStatus
 				h.sendHostInfo()

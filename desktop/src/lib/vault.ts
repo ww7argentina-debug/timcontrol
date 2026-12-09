@@ -13,6 +13,7 @@ export interface HiddenDeviceRecord {
   os?: string;
   hidden_at: number;
   restored_at?: number;
+  reason?: 'hidden' | 'uninstalled';
 }
 
 export function isDeviceHidden(rec?: HiddenDeviceRecord | null): boolean {

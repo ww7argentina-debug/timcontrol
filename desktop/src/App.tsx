@@ -1475,6 +1475,38 @@ export const App: React.FC = () => {
       });
   }, [relayDevices, lanDevices, manualDevices, lanTelemetryById, hiddenDevices]);
 
+  // If a host that was previously removed via remote uninstall is freshly reinstalled on the same
+  // device_id and comes back online (> 15s after uninstall), automatically restore it to the sidebar!
+  useEffect(() => {
+    const now = Date.now();
+    const toRestore: Array<{ id: string; name: string }> = [];
+    for (const d of [...relayDevices, ...lanDevices]) {
+      if (!d.online) continue;
+      const rec = hiddenDevices[d.id];
+      if (rec && isDeviceHidden(rec) && rec.reason === 'uninstalled' && now - rec.hidden_at > 15_000) {
+        if (!toRestore.some((x) => x.id === d.id)) {
+          toRestore.push({ id: d.id, name: d.name || rec.name || d.id });
+        }
+      }
+    }
+    if (toRestore.length === 0) return;
+    setHiddenDevices((prev) => {
+      const next = { ...prev };
+      for (const item of toRestore) {
+        if (next[item.id]) {
+          next[item.id] = { ...next[item.id], name: item.name, restored_at: now };
+        }
+      }
+      saveHiddenDevices(next);
+      return next;
+    });
+    scheduleVaultAutoPushRef.current();
+    showScanHint(
+      `检测到「${toRestore.map((x) => x.name).join('、')}」已重新上线，已自动恢复显示`,
+      4200
+    );
+  }, [relayDevices, lanDevices, hiddenDevices, showScanHint]);
+
   // Keep live LAN TCP RTT + /health telemetry polling every 3.5s ONLY while Fleet Dashboard is visible
   const lanPollDevicesRef = useRef<DeviceInfo[]>([]);
   lanPollDevicesRef.current = allDevices;
@@ -2272,6 +2304,7 @@ export const App: React.FC = () => {
             name: device.name,
             os: device.os,
             hidden_at: Date.now(),
+            reason: 'hidden',
           },
         };
         saveHiddenDevices(next);
@@ -2336,7 +2369,9 @@ export const App: React.FC = () => {
         handleDisconnectDevice(device.id);
         setRelayDevices((prev) => prev.filter((d) => d.id !== device.id));
         setLanDevices((prev) => prev.filter((d) => d.id !== device.id));
-        // Also record as hidden so older relays (< v1.4.4) that keep offline ghosts in RAM never resurrect it
+        // Also record as hidden (reason: 'uninstalled') so older relays (< v1.4.4) that keep offline
+        // ghosts in RAM never resurrect it; if reinstalled later and seen online > 15s after uninstall,
+        // it automatically unhides!
         setHiddenDevices((prev) => {
           const next: Record<string, HiddenDeviceRecord> = {
             ...prev,
@@ -2344,6 +2379,7 @@ export const App: React.FC = () => {
               name: device.name,
               os: device.os,
               hidden_at: Date.now(),
+              reason: 'uninstalled',
             },
           };
           saveHiddenDevices(next);

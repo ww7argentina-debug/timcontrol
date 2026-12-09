@@ -503,9 +503,11 @@ type SessionWorkerBackend struct {
 	h264ProbedOK     bool
 	h264EncoderName  string
 	h264ProbeMissAt  time.Time
+	h264ProbeMissTTL time.Duration
 	videoCaps        session.VideoCapabilities
 	videoCapsReady   bool
 	videoProbeMissAt time.Time
+	videoProbeMissTTL time.Duration
 	audioCaps        audio.Capabilities
 	audioCapsReady   bool
 	audioProbeMissAt time.Time
@@ -605,8 +607,10 @@ func (b *SessionWorkerBackend) ensureWorker() {
 	b.h264ProbedOK = false
 	b.h264EncoderName = ""
 	b.h264ProbeMissAt = time.Time{}
+	b.h264ProbeMissTTL = 0
 	b.videoCapsReady = false
 	b.videoProbeMissAt = time.Time{}
+	b.videoProbeMissTTL = 0
 	b.audioCapsReady = false
 	b.audioProbeMissAt = time.Time{}
 	log.Printf("[service] spawned LocalSystem desktop worker in console session %d on %s", sessID, b.addr)
@@ -863,7 +867,11 @@ func (b *SessionWorkerBackend) ProbeH264() (bool, string) {
 		b.mu.Unlock()
 		return true, enc
 	}
-	if !b.h264ProbeMissAt.IsZero() && time.Since(b.h264ProbeMissAt) < 15*time.Second {
+	h264TTL := b.h264ProbeMissTTL
+	if h264TTL <= 0 {
+		h264TTL = 15 * time.Second
+	}
+	if !b.h264ProbeMissAt.IsZero() && time.Since(b.h264ProbeMissAt) < h264TTL {
 		b.mu.Unlock()
 		return false, ""
 	}
@@ -877,7 +885,9 @@ func (b *SessionWorkerBackend) ProbeH264() (bool, string) {
 	resp, err := b.probeClient.Do(req)
 	if err != nil {
 		b.mu.Lock()
+		// Worker may still be booting right after service restart: retry quickly (1.5s) instead of 15s!
 		b.h264ProbeMissAt = time.Now()
+		b.h264ProbeMissTTL = 1500 * time.Millisecond
 		b.mu.Unlock()
 		return false, ""
 	}
@@ -890,6 +900,7 @@ func (b *SessionWorkerBackend) ProbeH264() (bool, string) {
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil || !res.Available || res.Encoder == "" {
 		b.mu.Lock()
 		b.h264ProbeMissAt = time.Now()
+		b.h264ProbeMissTTL = 15 * time.Second
 		b.mu.Unlock()
 		return false, ""
 	}
@@ -898,6 +909,7 @@ func (b *SessionWorkerBackend) ProbeH264() (bool, string) {
 	b.h264ProbedOK = true
 	b.h264EncoderName = res.Encoder
 	b.h264ProbeMissAt = time.Time{}
+	b.h264ProbeMissTTL = 0
 	b.mu.Unlock()
 	return true, res.Encoder
 }
@@ -949,7 +961,11 @@ func (b *SessionWorkerBackend) ProbeVideo() session.VideoCapabilities {
 		b.mu.Unlock()
 		return caps
 	}
-	if !b.videoProbeMissAt.IsZero() && time.Since(b.videoProbeMissAt) < 15*time.Second {
+	videoTTL := b.videoProbeMissTTL
+	if videoTTL <= 0 {
+		videoTTL = 15 * time.Second
+	}
+	if !b.videoProbeMissAt.IsZero() && time.Since(b.videoProbeMissAt) < videoTTL {
 		b.mu.Unlock()
 		return session.VideoCapabilities{}
 	}
@@ -963,7 +979,9 @@ func (b *SessionWorkerBackend) ProbeVideo() session.VideoCapabilities {
 	resp, err := b.probeClient.Do(req)
 	if err != nil {
 		b.mu.Lock()
+		// Transient dial refusal while Session 1 desktop worker starts up: re-probe in 1.5s, never 15s!
 		b.videoProbeMissAt = time.Now()
+		b.videoProbeMissTTL = 1500 * time.Millisecond
 		b.mu.Unlock()
 		return session.VideoCapabilities{}
 	}
@@ -973,6 +991,7 @@ func (b *SessionWorkerBackend) ProbeVideo() session.VideoCapabilities {
 	if err := json.NewDecoder(resp.Body).Decode(&caps); err != nil {
 		b.mu.Lock()
 		b.videoProbeMissAt = time.Now()
+		b.videoProbeMissTTL = 2 * time.Second
 		b.mu.Unlock()
 		return session.VideoCapabilities{}
 	}
@@ -984,8 +1003,10 @@ func (b *SessionWorkerBackend) ProbeVideo() session.VideoCapabilities {
 		b.h264ProbedOK = true
 		b.h264EncoderName = caps.H264Enc
 		b.videoProbeMissAt = time.Time{}
+		b.videoProbeMissTTL = 0
 	} else {
 		b.videoProbeMissAt = time.Now()
+		b.videoProbeMissTTL = 15 * time.Second
 	}
 	b.mu.Unlock()
 	return caps
