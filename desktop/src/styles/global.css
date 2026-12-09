@@ -8750,14 +8750,16 @@ body.fleet-reordering * {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 304px;
+  max-height: 264px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding: 2px 4px 2px 2px;
 }
 
 .kiwi-loc-row {
   width: 100%;
-  height: 40px;
+  height: 38px;
+  min-height: 38px;
+  flex-shrink: 0;
   padding: 0 11px;
   border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.16);
@@ -8769,23 +8771,48 @@ body.fleet-reordering * {
   gap: 10px;
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
 
 .kiwi-loc-row:hover:not(:disabled) {
-  border-color: rgba(96, 165, 250, 0.45);
-  background: rgba(59, 130, 246, 0.1);
+  border-color: rgba(96, 165, 250, 0.5);
+  background: rgba(59, 130, 246, 0.14);
 }
 
 .kiwi-loc-row.selected {
-  border-color: rgba(56, 189, 248, 0.72);
-  background: rgba(14, 165, 233, 0.18);
+  border-color: #38bdf8;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.36), rgba(14, 165, 233, 0.24));
+  box-shadow: inset 3px 0 0 #38bdf8, 0 0 0 1px rgba(56, 189, 248, 0.34), 0 4px 12px rgba(14, 165, 233, 0.2);
+}
+
+.kiwi-loc-row.selected:hover:not(:disabled) {
+  border-color: #7dd3fc;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.44), rgba(14, 165, 233, 0.3));
+}
+
+.kiwi-loc-row.selected .kiwi-loc-id {
+  color: #ffffff;
+}
+
+.kiwi-loc-row.selected .kiwi-loc-desc {
+  color: #e0f2fe;
+  font-weight: 500;
+}
+
+.kiwi-loc-selected-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: rgba(14, 165, 233, 0.28);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+  font-weight: 600;
 }
 
 .kiwi-loc-row.current {
-  opacity: 0.75;
+  background: rgba(16, 185, 129, 0.08);
   cursor: default;
-  border-color: rgba(52, 211, 153, 0.34);
+  border-color: rgba(52, 211, 153, 0.38);
 }
 
 .kiwi-loc-main {

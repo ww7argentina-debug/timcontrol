@@ -872,6 +872,9 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                     {migrateData?.currentLocation && (
                       <span className="badge badge-green">当前：{migrateData.currentLocation}</span>
                     )}
+                    {selectedLoc && (
+                      <span className="badge kiwi-loc-selected-badge">目标：{selectedLoc}</span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -900,7 +903,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                           disabled={loc.isCurrent || migrating}
                           className={`kiwi-loc-row ${loc.isCurrent ? 'current' : ''} ${isSel ? 'selected' : ''}`}
                           onClick={() => {
-                            setSelectedLoc(loc.id);
+                            setSelectedLoc((prev) => (prev === loc.id ? '' : loc.id));
                             setConfirmMigrate(false);
                           }}
                         >
@@ -918,6 +921,12 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                               {loc.multiplier}x 流量
                             </span>
                             {loc.isCurrent && <span className="badge badge-green">当前机房</span>}
+                            {isSel && (
+                              <span className="badge kiwi-loc-selected-badge">
+                                <Check size={11} />
+                                已选中
+                              </span>
+                            )}
                           </div>
                         </button>
                       );
