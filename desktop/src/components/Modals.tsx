@@ -3961,7 +3961,8 @@ export const RemoveHostModal: React.FC<{
   const isAgentTooOld = Boolean(normVer && isVersionOlder(normVer, '1.4.4'));
   const canRemoteUninstall = Boolean(!isManual && device.online && (isConnected || hasSavedKey) && !isAgentTooOld);
 
-  const [mode, setMode] = useState<'uninstall' | 'hide'>(canRemoteUninstall ? 'uninstall' : 'hide');
+  const [mode, setMode] = useState<'hide' | 'uninstall'>('hide');
+  const [confirmHostName, setConfirmHostName] = useState('');
   const [clearSecrets, setClearSecrets] = useState(true);
   const [working, setWorking] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -4026,8 +4027,15 @@ export const RemoveHostModal: React.FC<{
       ? '停止 UNRAID 被控端进程并清理 /boot/config/plugins/wangcontrol 与自启钩子，同时移出列表。'
       : '停止并清理远程被控端服务、配置与程序文件，主机随即下线并从所有中转节点移出。';
 
+  const expectedHostName = (device.name || '').trim();
+  const uninstallNameMatched =
+    !expectedHostName || confirmHostName.trim().toLowerCase() === expectedHostName.toLowerCase();
+
   const confirmDisabled =
-    working || (!isManual && mode === 'uninstall' && (!device.online || (!isConnected && !hasSavedKey) || isAgentTooOld));
+    working ||
+    (!isManual &&
+      mode === 'uninstall' &&
+      (!device.online || (!isConnected && !hasSavedKey) || isAgentTooOld || !uninstallNameMatched));
 
   return (
     <div className="modal-backdrop">
@@ -4103,28 +4111,6 @@ export const RemoveHostModal: React.FC<{
             <div className="remove-host-choices">
               <button
                 type="button"
-                className={`option-card ${mode === 'uninstall' ? 'selected danger-selected' : ''}`}
-                disabled={working}
-                onClick={() => {
-                  setMode('uninstall');
-                  setFeedback(null);
-                }}
-              >
-                <div className="option-card-top">
-                  <span className="option-card-title">远程一键卸载被控端并移除</span>
-                  {!device.online ? (
-                    <span className="badge badge-muted">主机离线</span>
-                  ) : isAgentTooOld ? (
-                    <span className="badge badge-amber">需 v1.4.4+</span>
-                  ) : (
-                    <span className="badge badge-red">彻底清理</span>
-                  )}
-                </div>
-                <div className="option-card-desc">{uninstallDesc}</div>
-              </button>
-
-              <button
-                type="button"
                 className={`option-card ${mode === 'hide' ? 'selected' : ''}`}
                 disabled={working}
                 onClick={() => {
@@ -4133,14 +4119,56 @@ export const RemoveHostModal: React.FC<{
                 }}
               >
                 <div className="option-card-top">
-                  <span className="option-card-title">仅从侧边栏隐藏此主机</span>
-                  <span className="badge badge-blue">随时可恢复</span>
+                  <span className="option-card-title">仅从本机列表移除</span>
+                  <span className="badge badge-blue">默认 · 推荐</span>
                 </div>
                 <div className="option-card-desc">
-                  不改动远程机器（适合已退订、已销毁、离线或旧版本主机），立即从列表与全局监控隐藏并跨设备同步；随时可在「偏好设置 → 安全与操控」恢复。
+                  仅从当前这台主控端隐藏并移出列表，<strong>不改动远程主机、不卸载被控端</strong>，完全不影响其他主控端继续使用；随时可在「偏好设置 → 安全与操控」恢复。
                 </div>
               </button>
+
+              <button
+                type="button"
+                className={`option-card ${mode === 'uninstall' ? 'selected danger-selected' : ''}`}
+                disabled={working}
+                onClick={() => {
+                  setMode('uninstall');
+                  setFeedback(null);
+                }}
+              >
+                <div className="option-card-top">
+                  <span className="option-card-title">远程彻底卸载被控端</span>
+                  {!device.online ? (
+                    <span className="badge badge-muted">主机离线</span>
+                  ) : isAgentTooOld ? (
+                    <span className="badge badge-amber">需 v1.4.4+</span>
+                  ) : (
+                    <span className="badge badge-red">高危 · 影响全部主控端</span>
+                  )}
+                </div>
+                <div className="option-card-desc">{uninstallDesc}</div>
+              </button>
             </div>
+
+            {mode === 'uninstall' && canRemoteUninstall && (
+              <div className="remove-host-confirm-box">
+                <div className="remove-host-confirm-warn">
+                  <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    此操作会彻底卸载远程电脑上的被控端程序，<strong>所有主控端都将立即断连</strong>。请输入主机名 <code>{expectedHostName}</code> 确认：
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  className="glass-input remove-host-confirm-input"
+                  value={confirmHostName}
+                  onChange={(e) => setConfirmHostName(e.target.value)}
+                  placeholder={`输入 ${expectedHostName} 确认远程卸载`}
+                  disabled={working}
+                  autoComplete="off"
+                />
+              </div>
+            )}
 
             {mode === 'uninstall' && !device.online && (
               <div className="modal-feedback info" style={{ marginTop: 10 }}>
@@ -4231,9 +4259,9 @@ export const RemoveHostModal: React.FC<{
             ) : isManual ? (
               '确认删除'
             ) : mode === 'uninstall' ? (
-              '远程卸载并移除'
+              '确认远程卸载'
             ) : (
-              '确认隐藏主机'
+              '仅从本机移除'
             )}
           </button>
         </div>

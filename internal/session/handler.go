@@ -51,8 +51,10 @@ type Handler struct {
 	lastAckSeq  atomic.Uint32
 	lastSentSeq atomic.Uint32
 	lastSentAt  atomic.Int64
-	sentAtRing  [16]atomic.Int64
+	sentAtRing  [64]atomic.Int64
 	ackRTTMs    atomic.Int64
+	minAckRTTMs atomic.Int64
+	minAckRTTAt atomic.Int64
 
 	h264Mu           sync.Mutex
 	h264Enc          *encoder.H264Stream
@@ -478,6 +480,74 @@ func (h *Handler) adaptiveMaxInFlight() uint32 {
 	return 4
 }
 
+// streamCongestionWindow computes BDP-aware (Little's Law: fps * baseRTT) in-flight frame ceilings
+// for continuous hardware H.264/HEVC video streams.
+// Unlike stop-and-wait JPEG frames, a continuous 60fps stream over a 50ms WAN Direct or 150ms Relay
+// link naturally has 4~11 frames in flight across the network pipe even with zero congestion; capping
+// below BDP would drop almost every GOP after the first few frames and trap the viewer at ~5-8fps!
+func (h *Handler) streamCongestionWindow(fps int) (softLimit uint32, dropLimit uint32) {
+	if fps <= 0 {
+		fps = 60
+	}
+	if fps > 144 {
+		fps = 144
+	}
+	baseRTT := h.minAckRTTMs.Load()
+	if baseRTT <= 0 {
+		baseRTT = h.ackRTTMs.Load()
+	}
+	if baseRTT <= 0 {
+		switch h.transportTag {
+		case "LAN":
+			baseRTT = 15
+		case "Relay":
+			baseRTT = 150
+		default:
+			baseRTT = 60
+		}
+	}
+	if baseRTT < 5 {
+		baseRTT = 5
+	}
+	if baseRTT > 250 {
+		baseRTT = 250
+	}
+
+	bdp := uint32((int64(fps)*baseRTT + 999) / 1000)
+	if bdp < 2 {
+		bdp = 2
+	}
+
+	softSlack := uint32(fps / 10)
+	if softSlack < 6 {
+		softSlack = 6
+	}
+	dropSlack := uint32(fps / 4)
+	if h.transportTag == "Relay" {
+		dropSlack = uint32(fps / 5)
+	}
+	if dropSlack < 12 {
+		dropSlack = 12
+	}
+
+	softLimit = bdp + softSlack
+	if softLimit < 8 {
+		softLimit = 8
+	}
+	if softLimit > 36 {
+		softLimit = 36
+	}
+
+	dropLimit = bdp + dropSlack
+	if dropLimit < softLimit+6 {
+		dropLimit = softLimit + 6
+	}
+	if dropLimit > 52 {
+		dropLimit = 52
+	}
+	return softLimit, dropLimit
+}
+
 func (h *Handler) syncVideoSeqFloor() {
 	// Ensure h264Seq is strictly ahead of any prior JPEG frame seq so in-flight math never underflows.
 	floor := h.lastSentSeq.Load()
@@ -556,10 +626,6 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 
 	droppingUntilKey := false
 	var dropStartedAt time.Time
-	dropExtraMargin := uint32(4)
-	if h.transportTag == "LAN" {
-		dropExtraMargin = 10 // Absorb brief ~250-300ms Wi-Fi/GC bursts on LAN instead of blanking a full GOP!
-	}
 	return vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
 		if pkt == nil || len(pkt.Data) == 0 {
 			return nil
@@ -578,9 +644,9 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			return nil
 		}
 
-		// Non-blocking RTT-aware congestion guard: wait at most 16ms (not 350ms!) so a momentary
-		// Wi-Fi/decoder pause never stalls pipe reads or triggers 400ms TCP head-of-line Ping spikes.
-		maxInFlight := h.adaptiveMaxInFlight()
+		// BDP-aware congestion guard: never throttle below natural (fps * baseRTT) pipe depth,
+		// and only shed delta frames until next IDR when genuine queuing backlog exceeds dropLimit!
+		softLimit, dropLimit := h.streamCongestionWindow(fps)
 		inFlight := func() uint32 {
 			sent := h.lastSentSeq.Load()
 			acked := h.lastAckSeq.Load()
@@ -589,9 +655,9 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			}
 			return sent - acked
 		}
-		if inFlight() > maxInFlight {
+		if inFlight() > softLimit {
 			waitStart := time.Now()
-			for inFlight() > maxInFlight && time.Since(waitStart) < 16*time.Millisecond {
+			for inFlight() > softLimit && time.Since(waitStart) < 8*time.Millisecond {
 				select {
 				case <-streamCtx.Done():
 					return streamCtx.Err()
@@ -600,9 +666,9 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 				case <-time.After(2 * time.Millisecond):
 				}
 			}
-			// If still severely backed up on a delta frame, skip cleanly until next IDR instead of
-			// stuffing megabytes into TCP and starving Ping/Pong & mouse input!
-			if !pkt.Keyframe && inFlight() > maxInFlight+dropExtraMargin {
+			// If genuinely backed up past BDP + queuing slack on a delta frame, skip cleanly until
+			// next IDR instead of stuffing megabytes into TCP and starving Ping/Pong & mouse input!
+			if !pkt.Keyframe && inFlight() > dropLimit {
 				droppingUntilKey = true
 				dropStartedAt = time.Now()
 				return nil
@@ -615,7 +681,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			return err
 		}
 		nowMs := time.Now().UnixMilli()
-		h.sentAtRing[seq&15].Store(nowMs)
+		h.sentAtRing[seq&63].Store(nowMs)
 		h.lastSentSeq.Store(seq)
 		h.lastSentAt.Store(nowMs)
 		return nil
@@ -728,7 +794,7 @@ func (h *Handler) screenLoop() {
 								return
 							}
 							nowMs := time.Now().UnixMilli()
-							h.sentAtRing[seq&15].Store(nowMs)
+							h.sentAtRing[seq&63].Store(nowMs)
 							h.lastSentSeq.Store(seq)
 							h.lastSentAt.Store(nowMs)
 						}
@@ -755,7 +821,7 @@ func (h *Handler) screenLoop() {
 					return
 				}
 				nowMs := time.Now().UnixMilli()
-				h.sentAtRing[pkt.Seq&15].Store(nowMs)
+				h.sentAtRing[pkt.Seq&63].Store(nowMs)
 				h.lastSentSeq.Store(pkt.Seq)
 				h.lastSentAt.Store(nowMs)
 			}
@@ -899,14 +965,29 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 		if len(payload) >= 4 {
 			seq := binary.BigEndian.Uint32(payload[:4])
 			h.lastAckSeq.Store(seq)
-			if sentMs := h.sentAtRing[seq&15].Load(); sentMs > 0 {
-				rtt := time.Now().UnixMilli() - sentMs
+			if sentMs := h.sentAtRing[seq&63].Load(); sentMs > 0 {
+				nowMs := time.Now().UnixMilli()
+				rtt := nowMs - sentMs
 				if rtt >= 0 && rtt < 5000 {
 					prev := h.ackRTTMs.Load()
 					if prev <= 0 {
 						h.ackRTTMs.Store(rtt)
 					} else {
 						h.ackRTTMs.Store((prev*3 + rtt) / 4)
+					}
+					minRTT := h.minAckRTTMs.Load()
+					minAt := h.minAckRTTAt.Load()
+					if minRTT <= 0 || rtt <= minRTT {
+						h.minAckRTTMs.Store(rtt)
+						h.minAckRTTAt.Store(nowMs)
+					} else if nowMs-minAt > 20000 {
+						// Gently refresh baseline every 20s in case the physical route latency permanently shifted
+						nextMin := (minRTT*3 + rtt) / 4
+						if nextMin > rtt {
+							nextMin = rtt
+						}
+						h.minAckRTTMs.Store(nextMin)
+						h.minAckRTTAt.Store(nowMs)
 					}
 				}
 			}
@@ -1767,7 +1848,7 @@ func (h *Handler) drainH264Stream(enc *encoder.H264Stream, w, hgt uint16, dispId
 				return
 			}
 			nowMs := time.Now().UnixMilli()
-			h.sentAtRing[seq&15].Store(nowMs)
+			h.sentAtRing[seq&63].Store(nowMs)
 			h.lastSentSeq.Store(seq)
 			h.lastSentAt.Store(nowMs)
 		}
