@@ -52,6 +52,7 @@ export class WebCodecsH264Decoder {
   private consecutiveErrors = 0;
   private fallbackTriggered = false;
   private lastNeedKeyAt = 0;
+  private skippedWhileAwaitingKey = 0;
 
   public static isSupported(): boolean {
     return typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
@@ -93,9 +94,20 @@ export class WebCodecsH264Decoder {
       if (scLen > 0 && i + scLen + 3 < annexB.length) {
         const nalType = annexB[i + scLen] & 0x1f;
         if (nalType === 7) {
-          const p = annexB[i + scLen + 1].toString(16).padStart(2, '0');
-          const c = annexB[i + scLen + 2].toString(16).padStart(2, '0');
-          const l = annexB[i + scLen + 3].toString(16).padStart(2, '0');
+          const pByte = annexB[i + scLen + 1];
+          let cByte = annexB[i + scLen + 2];
+          const lByte = annexB[i + scLen + 3];
+          // Canonicalize non-standard constraint_set5 (0x04) emitted by AMD AMF RDNA/RDNA4
+          // (e.g. avc1.4D0434 / avc1.640434) into RFC 6381 strings universally accepted by
+          // Apple VideoToolbox & Chromium WebCodecs (actual SPS is still read from Annex-B!).
+          if (pByte === 0x64) {
+            cByte = 0x00;
+          } else if (pByte === 0x4d || pByte === 0x42) {
+            cByte = cByte & 0xe0;
+          }
+          const p = pByte.toString(16).padStart(2, '0');
+          const c = cByte.toString(16).padStart(2, '0');
+          const l = lByte.toString(16).padStart(2, '0');
           // RFC 6381 / WebCodecs requires lowercase "avc1." prefix; only hex profile/level bytes are uppercased!
           return `avc1.${(p + c + l).toUpperCase()}`;
         }
@@ -195,12 +207,17 @@ export class WebCodecsH264Decoder {
     if (isKeyframe || this.activeHEVC !== isHEVC) {
       if (!isKeyframe) {
         this.awaitingKeyframe = true;
+        this.noteSkippedDeltaWhileAwaitingKey();
         return;
       }
       if (!this.ensureConfigured(width, height, isHEVC, annexB)) return;
       this.awaitingKeyframe = false;
+      this.skippedWhileAwaitingKey = 0;
     }
     if (!this.decoder || this.decoder.state !== 'configured' || this.awaitingKeyframe) {
+      if (!isKeyframe) {
+        this.noteSkippedDeltaWhileAwaitingKey();
+      }
       return;
     }
     // Backpressure guard: if decodeQueueSize piles up (>= 14 frames behind on a burst or slow software
@@ -246,9 +263,22 @@ export class WebCodecsH264Decoder {
     this.configuredKey = '';
   }
 
+  private noteSkippedDeltaWhileAwaitingKey(): void {
+    this.skippedWhileAwaitingKey += 1;
+    if (this.skippedWhileAwaitingKey >= 30) {
+      const now = performance.now();
+      if (now - this.lastNeedKeyAt > 2500) {
+        this.lastNeedKeyAt = now;
+        this.skippedWhileAwaitingKey = 0;
+        this.onNeedKeyframe?.();
+      }
+    }
+  }
+
   public reset(): void {
     this.closeDecoderOnly();
     this.awaitingKeyframe = true;
+    this.skippedWhileAwaitingKey = 0;
     this.preferSoftware = false;
     this.consecutiveErrors = 0;
     this.fallbackTriggered = false;

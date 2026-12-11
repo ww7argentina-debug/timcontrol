@@ -555,6 +555,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 	}()
 
 	droppingUntilKey := false
+	var dropStartedAt time.Time
 	dropExtraMargin := uint32(4)
 	if h.transportTag == "LAN" {
 		dropExtraMargin = 10 // Absorb brief ~250-300ms Wi-Fi/GC bursts on LAN instead of blanking a full GOP!
@@ -565,8 +566,14 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 		}
 		if pkt.Keyframe {
 			droppingUntilKey = false
+			dropStartedAt = time.Time{}
 			lastKeySentAtMs.Store(time.Now().UnixMilli())
 		} else if droppingUntilKey {
+			// Safety guard: if an encoder fails to emit a periodic IDR within 2.5s, restart the stream
+			// cleanly to generate an immediate IDR instead of dropping frames forever at 0fps!
+			if !dropStartedAt.IsZero() && time.Since(dropStartedAt) > 2500*time.Millisecond {
+				return errors.New("keyframe starvation while recovering from congestion")
+			}
 			// Keep draining FFmpeg stdout immediately so stale frames NEVER pile up in OS pipes!
 			return nil
 		}
@@ -597,6 +604,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			// stuffing megabytes into TCP and starving Ping/Pong & mouse input!
 			if !pkt.Keyframe && inFlight() > maxInFlight+dropExtraMargin {
 				droppingUntilKey = true
+				dropStartedAt = time.Now()
 				return nil
 			}
 		}

@@ -29,7 +29,12 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		"-filter_hw_device amf",
 		"vsrc_amf=monitor_index=0:framerate=60:capture_mode=keep_framerate,vpp_amf=format=nv12",
 		"-c:v h264_amf",
+		"-g 120",
+		"-profile:v high",
 		"-level:v 5.2",
+		"-header_spacing 60",
+		"-force_key_frames expr:gte(t,n_forced*1)",
+		"-preanalysis 0",
 		"-forced_idr 1",
 		"-async_depth 1",
 		"-f h264 pipe:1",
@@ -53,13 +58,17 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 	for _, want := range []string{
 		"vsrc_amf=monitor_index=1:framerate=60:capture_mode=keep_framerate,vpp_amf=w=1920:h=1080:format=nv12",
 		"-c:v hevc_amf",
-		"-header_insertion_mode gop",
+		"-profile:v main",
+		"-force_key_frames expr:gte(t,n_forced*1)",
 		"-forced_idr 1",
 		"-f hevc pipe:1",
 	} {
 		if !strings.Contains(scaledCmd, want) {
 			t.Fatalf("AMD hevc_amf scaled args missing %q:\n%s", want, scaledCmd)
 		}
+	}
+	if strings.Contains(scaledCmd, "-bf 0") || strings.Contains(scaledCmd, "-header_insertion_mode") {
+		t.Fatalf("AMD hevc_amf must omit -bf and -header_insertion_mode (causes AMF error 5):\n%s", scaledCmd)
 	}
 
 	// 3. AMD fallback without vsrc_amf (or DisableAMFCapture=true) MUST convert to nv12 (never raw D3D11 BGRA!)

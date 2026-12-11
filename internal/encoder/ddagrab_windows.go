@@ -147,20 +147,38 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 		}
 	}
 
+	gopFrames := fps
+	if isAMF {
+		// Under -usage ultralowlatency, AMD AMF turns regular -g keyframes into non-IDR NAL_1 frames;
+		// using -force_key_frames every 1s with -forced_idr 1 guarantees exact 1s true IDR (NAL_5) cadence
+		// while setting -g to 2*fps avoids double-keyframe bursts!
+		gopFrames = fps * 2
+	}
+
 	args = append(args,
 		"-an",
 		"-c:v", enc,
 		"-colorspace", "bt709",
 		"-color_primaries", "bt709",
 		"-color_trc", "bt709",
-		"-g", strconv.Itoa(fps),
-		"-bf", "0",
+		"-g", strconv.Itoa(gopFrames),
+	)
+	if enc != "hevc_amf" {
+		args = append(args, "-bf", "0")
+	}
+	args = append(args,
 		"-b:v", fmt.Sprintf("%dk", bitrate),
 		"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
 		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
 	if enc == "h264_nvenc" || enc == "h264_amf" {
 		args = append(args, "-level:v", "5.2")
+	}
+	if enc == "h264_amf" {
+		args = append(args, "-header_spacing", strconv.Itoa(fps))
+	}
+	if isAMF {
+		args = append(args, "-force_key_frames", "expr:gte(t,n_forced*1)")
 	}
 	args = append(args, encoderExtraArgs(enc)...)
 	outFmt := "h264"

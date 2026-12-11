@@ -387,26 +387,33 @@ func encoderExtraArgs(enc string) []string {
 			"-forced-idr", "1",
 		}
 	case "h264_amf":
-		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700): disable default async_depth=16 frame buffering
-		// and force true IDR keyframes so WebCodecs/VideoToolbox can always recover after any frame drop.
+		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700):
+		// - profile high avoids invalid Main+constraint_set5 (avc1.4D0434) rejected by WebCodecs/VideoToolbox
+		// - preanalysis 0 + forced_idr 1 + force_key_frames ensures true NAL_5 IDR every 1s under ultralowlatency
+		// - async_depth 1 disables AMD's default 16-frame buffering lag
 		return []string{
+			"-profile:v", "high",
 			"-usage", "ultralowlatency",
 			"-latency", "1",
 			"-quality", "speed",
 			"-rc", "vbr_latency",
 			"-preencode", "0",
+			"-preanalysis", "0",
 			"-async_depth", "1",
 			"-forced_idr", "1",
 			"-aud", "1",
 		}
 	case "hevc_amf":
+		// Note: omit -header_insertion_mode (conflicts with ultralowlatency -> AMF_INVALID_ARG error 5 on RDNA4);
+		// annexBAssembler already caches VPS/SPS/PPS and prepends them to every HEVC IDR automatically!
 		return []string{
+			"-profile:v", "main",
 			"-usage", "ultralowlatency",
 			"-latency", "1",
 			"-quality", "speed",
 			"-rc", "vbr_latency",
-			"-header_insertion_mode", "gop",
 			"-preencode", "0",
+			"-preanalysis", "0",
 			"-async_depth", "1",
 			"-forced_idr", "1",
 			"-aud", "1",
@@ -438,20 +445,29 @@ func testEncoder(ffmpegPath, enc string) bool {
 		args = []string{
 			"-hide_banner", "-loglevel", "error",
 			"-vaapi_device", "/dev/dri/renderD128",
-			"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05:r=20",
+			"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.05:r=20",
 			"-frames:v", "1",
 			"-vf", "format=nv12,hwupload",
 			"-c:v", enc,
+			"-b:v", "2000k",
 			"-bf", "0",
 		}
 	} else {
+		pixFmt := "yuv420p"
+		if enc == "h264_amf" || enc == "hevc_amf" {
+			pixFmt = "nv12"
+		}
+		// 640x360 + explicit bitrate satisfies hardware minimum dimensions & vbr_latency RC constraints (e.g. RDNA4 hevc_amf)
 		args = []string{
 			"-hide_banner", "-loglevel", "error",
-			"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05:r=20",
+			"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.05:r=20",
 			"-frames:v", "1",
-			"-pix_fmt", "yuv420p",
+			"-pix_fmt", pixFmt,
 			"-c:v", enc,
-			"-bf", "0",
+			"-b:v", "2000k",
+		}
+		if enc != "hevc_amf" {
+			args = append(args, "-bf", "0")
 		}
 	}
 	args = append(args, encoderExtraArgs(enc)...)
@@ -540,6 +556,9 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 	)
 	if enc == "h264_nvenc" || enc == "h264_amf" {
 		args = append(args, "-level:v", "5.2")
+	}
+	if enc == "h264_amf" {
+		args = append(args, "-header_spacing", strconv.Itoa(fps), "-force_key_frames", "expr:gte(t,n_forced*1)")
 	}
 
 	args = append(args, encoderExtraArgs(enc)...)
