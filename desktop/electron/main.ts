@@ -60,6 +60,7 @@ function migrateLegacyUserData() {
 migrateLegacyUserData();
 
 let mainWindow: BrowserWindow | null = null;
+const webuiPopups = new Set<BrowserWindow>();
 const mainSockets = new Map<number, { ws: WebSocket; sender: Electron.WebContents }>();
 let nextSocketId = 1;
 
@@ -200,6 +201,14 @@ function createWindow() {
     }
     for (const ruleId of Array.from(tunnelServers.keys())) {
       stopTunnelRule(ruleId);
+    }
+    for (const pop of Array.from(webuiPopups)) {
+      webuiPopups.delete(pop);
+      try {
+        if (!pop.isDestroyed()) pop.close();
+      } catch {
+        // ignore
+      }
     }
     mainWindow = null;
   });
@@ -2178,17 +2187,59 @@ app.on('certificate-error', (event, _webContents, url, _error, _cert, callback) 
   callback(false);
 });
 
-app.on('web-contents-created', (_ev, contents) => {
-  if (contents.getType() !== 'webview') return;
+const isAllowedLoopbackPopupURL = (url: string): boolean =>
+  !url || url === 'about:blank' || /^https?:\/\/127\.0\.0\.1:\d+(\/|$)/i.test(url);
+
+function attachWebUIPopupHandlers(contents: Electron.WebContents): void {
   void contents.session.setProxy({ mode: 'direct' }).catch(() => {});
   contents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\/127\.0\.0\.1:\d+(\/|$)/i.test(url)) {
-      void contents.loadURL(url);
-    } else if (/^https?:\/\//i.test(url)) {
+    if (isAllowedLoopbackPopupURL(url)) {
+      // Allow Unraid VM Console (noVNC), Web Terminal (>_), and VM/Docker log popups
+      // in dedicated sandboxed BrowserWindows sharing the same proxy-free loopback session.
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1180,
+          height: 780,
+          minWidth: 640,
+          minHeight: 420,
+          backgroundColor: '#0b1220',
+          autoHideMenuBar: true,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            session: contents.session,
+          },
+        },
+      };
+    }
+    if (/^https?:\/\//i.test(url)) {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
   });
+
+  contents.on('did-create-window', (childWin) => {
+    webuiPopups.add(childWin);
+    childWin.on('closed', () => {
+      webuiPopups.delete(childWin);
+    });
+    const childWC = childWin.webContents;
+    childWC.on('will-navigate', (navEv, navUrl) => {
+      if (isAllowedLoopbackPopupURL(navUrl)) return;
+      navEv.preventDefault();
+      if (/^https?:\/\//i.test(navUrl)) {
+        void shell.openExternal(navUrl);
+      }
+    });
+    attachWebUIPopupHandlers(childWC);
+  });
+}
+
+app.on('web-contents-created', (_ev, contents) => {
+  if (contents.getType() !== 'webview') return;
+  attachWebUIPopupHandlers(contents);
 });
 
 app.on('window-all-closed', () => {

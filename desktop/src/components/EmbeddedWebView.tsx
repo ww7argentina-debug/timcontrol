@@ -210,6 +210,7 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
             ref={wvRef as unknown as React.RefObject<HTMLWebViewElement>}
             src={webSession.localUrl}
             partition={`persist:webui-${device.id}`}
+            allowpopups={'true' as unknown as boolean}
             className="embedded-webview"
           />
         ) : (
