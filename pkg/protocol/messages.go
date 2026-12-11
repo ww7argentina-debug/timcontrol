@@ -208,6 +208,7 @@ type HostInfo struct {
 	AudioBackend     string        `json:"audio_backend,omitempty"`     // e.g. "wasapi-aac", "screencapturekit-aac", "pulse-aac"
 	AudioAAC         bool          `json:"audio_aac,omitempty"`         // Native AAC-LC encoder available
 	AudioMuteRemote  bool          `json:"audio_mute_remote,omitempty"` // Remote speaker mute without muting loopback supported
+	CtrlToken        string        `json:"ctrl_token,omitempty"`        // Single-use token to attach an independent priority TCP control/input lane
 }
 
 // SessionConfig lets the client adjust streaming parameters dynamically.
@@ -524,9 +525,11 @@ type ControlResp struct {
 	ScalePercent     int               `json:"scale_percent,omitempty"`
 	RecommendedScale int               `json:"recommended_scale,omitempty"`
 	AvailableScales  []int             `json:"available_scales,omitempty"`
-	SysStats         *SysStats         `json:"sys_stats,omitempty"`
-	TrafficReport    *SysTrafficReport `json:"traffic_report,omitempty"`
-	LanNetwork       *LanNetworkInfo   `json:"lan_network,omitempty"`
+	SysStats          *SysStats         `json:"sys_stats,omitempty"`
+	TrafficReport     *SysTrafficReport `json:"traffic_report,omitempty"`
+	LanNetwork        *LanNetworkInfo   `json:"lan_network,omitempty"`
+	BitrateKbps       int               `json:"bitrate_kbps,omitempty"`
+	TargetBitrateKbps int               `json:"target_bitrate_kbps,omitempty"`
 }
 
 // LanDiscoveredService represents a real reachable router, modem, NAS, or hypervisor WebUI

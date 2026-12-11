@@ -498,6 +498,7 @@ type SessionWorkerBackend struct {
 	mu               sync.Mutex
 	activeSessID     uint32
 	workerProc       windows.Handle
+	workerJob        windows.Handle
 	displays         []protocol.DisplayInfo
 	desktopStatus    string
 	h264ProbedOK     bool
@@ -601,6 +602,11 @@ func (b *SessionWorkerBackend) ensureWorker() {
 		b.desktopStatus = fmt.Sprintf("Session %d spawn pending", sessID)
 		return
 	}
+	if job, jerr := createWorkerKillOnCloseJob(proc); jerr == nil {
+		b.workerJob = job
+	} else {
+		log.Printf("[service] warning: could not assign worker to kill-on-close job object: %v", jerr)
+	}
 	b.workerProc = proc
 	b.activeSessID = sessID
 	b.desktopStatus = fmt.Sprintf("Session %d active", sessID)
@@ -623,11 +629,41 @@ func (b *SessionWorkerBackend) killWorker() {
 }
 
 func (b *SessionWorkerBackend) killWorkerLocked() {
+	if b.workerJob != 0 {
+		// Atomically terminates both Session 1 worker AND all child processes (e.g. ffmpeg.exe)
+		// so AMD vsrc_amf / DXGI exclusive capture handles are never leaked across restarts or upgrades.
+		_ = windows.TerminateJobObject(b.workerJob, 0)
+		_ = windows.CloseHandle(b.workerJob)
+		b.workerJob = 0
+	}
 	if b.workerProc != 0 {
 		_ = windows.TerminateProcess(b.workerProc, 0)
 		_ = windows.CloseHandle(b.workerProc)
 		b.workerProc = 0
 	}
+}
+
+func createWorkerKillOnCloseJob(proc windows.Handle) (windows.Handle, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("CreateJobObject: %w", err)
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0, fmt.Errorf("SetInformationJobObject: %w", err)
+	}
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0, fmt.Errorf("AssignProcessToJobObject: %w", err)
+	}
+	return job, nil
 }
 
 func spawnWorkerInSession(sessionID uint32, addr, token string) (windows.Handle, error) {

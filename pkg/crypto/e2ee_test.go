@@ -67,3 +67,54 @@ func TestE2EEWrongSecretRejected(t *testing.T) {
 		t.Fatalf("expected handshake with wrong secret to fail")
 	}
 }
+
+func TestE2EEDeriveSubCipherDomainSeparation(t *testing.T) {
+	secret := "wangcontrol-ctrl-lane-secret"
+	initMsg, clientState, err := ClientHandshakeInit(secret)
+	if err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	respMsg, agentMain, err := AgentHandshake(secret, initMsg)
+	if err != nil {
+		t.Fatalf("agent handshake failed: %v", err)
+	}
+	clientMain, err := ClientHandshakeFinish(clientState, respMsg)
+	if err != nil {
+		t.Fatalf("client finish failed: %v", err)
+	}
+
+	agentCtrl, err := agentMain.DeriveSubCipher("ctrl")
+	if err != nil {
+		t.Fatalf("agent DeriveSubCipher failed: %v", err)
+	}
+	clientCtrl, err := clientMain.DeriveSubCipher("ctrl")
+	if err != nil {
+		t.Fatalf("client DeriveSubCipher failed: %v", err)
+	}
+
+	// Control lane encrypts & decrypts independently of main bulk lane
+	msg := []byte(`{"kind":"mouse_move","x":0.5,"y":0.5}`)
+	ct := clientCtrl.Encrypt(msg)
+	// Cross-lane decryption MUST fail
+	if _, err := agentMain.Decrypt(ct); err == nil {
+		t.Fatalf("main lane unexpectedly decrypted ctrl lane ciphertext")
+	}
+	pt, err := agentCtrl.Decrypt(ct)
+	if err != nil {
+		t.Fatalf("ctrl lane decrypt failed: %v", err)
+	}
+	if !bytes.Equal(pt, msg) {
+		t.Fatalf("ctrl plaintext mismatch: got %q want %q", pt, msg)
+	}
+
+	// Reverse direction (Agent -> Client on ctrl lane)
+	pong := []byte(`{"ts":12345}`)
+	ct2 := agentCtrl.Encrypt(pong)
+	pt2, err := clientCtrl.Decrypt(ct2)
+	if err != nil {
+		t.Fatalf("client ctrl decrypt failed: %v", err)
+	}
+	if !bytes.Equal(pt2, pong) {
+		t.Fatalf("pong mismatch: got %q want %q", pt2, pong)
+	}
+}

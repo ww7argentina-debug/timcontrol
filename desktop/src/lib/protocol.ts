@@ -156,6 +156,7 @@ export interface HostInfo {
   audio_backend?: string;
   audio_aac?: boolean;
   audio_mute_remote?: boolean;
+  ctrl_token?: string;
 }
 
 export interface SessionConfig {
@@ -411,6 +412,8 @@ export interface ControlResp {
   sys_stats?: SysStats;
   traffic_report?: SysTrafficReport;
   lan_network?: LanNetworkInfo;
+  bitrate_kbps?: number;
+  target_bitrate_kbps?: number;
 }
 
 export interface LanDiscoveredService {

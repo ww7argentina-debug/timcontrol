@@ -28,6 +28,10 @@ const MaxClockSkewSeconds = 300 // 5 minutes
 // SessionCipher provides thread-safe authenticated E2EE encryption/decryption
 // with strict monotonic sequence numbers to prevent replay or tampering.
 type SessionCipher struct {
+	sharedSecret []byte
+	salt         []byte
+	isAgent      bool
+
 	sendMu     sync.Mutex
 	sendAEAD   cipher.AEAD
 	sendPrefix [4]byte
@@ -72,13 +76,9 @@ func computeAgentMAC(secret string, agentPub, agentNonce, clientNonce, clientPub
 	return m.Sum(nil)
 }
 
-func newSessionCipher(sharedSecret, clientNonce, agentNonce []byte, isAgent bool) (*SessionCipher, error) {
-	salt := make([]byte, 0, len(clientNonce)+len(agentNonce))
-	salt = append(salt, clientNonce...)
-	salt = append(salt, agentNonce...)
-
-	c2aKey := hkdfSHA256Key32(sharedSecret, salt, []byte("timcontrol-aes256-c2a"))
-	a2cKey := hkdfSHA256Key32(sharedSecret, salt, []byte("timcontrol-aes256-a2c"))
+func newSessionCipherWithInfo(sharedSecret, salt []byte, c2aInfo, a2cInfo string, isAgent bool) (*SessionCipher, error) {
+	c2aKey := hkdfSHA256Key32(sharedSecret, salt, []byte(c2aInfo))
+	a2cKey := hkdfSHA256Key32(sharedSecret, salt, []byte(a2cInfo))
 
 	c2aBlock, err := aes.NewCipher(c2aKey)
 	if err != nil {
@@ -98,7 +98,16 @@ func newSessionCipher(sharedSecret, clientNonce, agentNonce []byte, isAgent bool
 		return nil, err
 	}
 
-	sc := &SessionCipher{}
+	sharedCopy := make([]byte, len(sharedSecret))
+	copy(sharedCopy, sharedSecret)
+	saltCopy := make([]byte, len(salt))
+	copy(saltCopy, salt)
+
+	sc := &SessionCipher{
+		sharedSecret: sharedCopy,
+		salt:         saltCopy,
+		isAgent:      isAgent,
+	}
 	if isAgent {
 		sc.sendAEAD = a2cAEAD
 		sc.sendPrefix = prefixA2C
@@ -111,6 +120,28 @@ func newSessionCipher(sharedSecret, clientNonce, agentNonce []byte, isAgent bool
 		sc.recvPrefix = prefixA2C
 	}
 	return sc, nil
+}
+
+func newSessionCipher(sharedSecret, clientNonce, agentNonce []byte, isAgent bool) (*SessionCipher, error) {
+	salt := make([]byte, 0, len(clientNonce)+len(agentNonce))
+	salt = append(salt, clientNonce...)
+	salt = append(salt, agentNonce...)
+	return newSessionCipherWithInfo(sharedSecret, salt, "timcontrol-aes256-c2a", "timcontrol-aes256-a2c", isAgent)
+}
+
+// DeriveSubCipher derives an independent domain-separated AES-256-GCM cipher with its own
+// monotonic sequence space (e.g. "ctrl" for a dedicated dual-TCP priority control/input lane).
+func (s *SessionCipher) DeriveSubCipher(label string) (*SessionCipher, error) {
+	if s == nil || len(s.sharedSecret) == 0 || len(s.salt) == 0 || label == "" {
+		return nil, errors.New("cannot derive sub-cipher from uninitialized session cipher")
+	}
+	return newSessionCipherWithInfo(
+		s.sharedSecret,
+		s.salt,
+		"timcontrol-aes256-"+label+"-c2a",
+		"timcontrol-aes256-"+label+"-a2c",
+		s.isAgent,
+	)
 }
 
 // AgentHandshake verifies Client's AuthInit and returns AuthResp + established SessionCipher.

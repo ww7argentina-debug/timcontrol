@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"runtime"
 	"strconv"
 	"strings"
@@ -41,6 +42,18 @@ type Handler struct {
 	sendMu  sync.Mutex
 	closed  atomic.Bool
 	done    chan struct{}
+
+	// Optional dedicated secondary TCP priority control lane (eliminates video/file TCP HoL blocking
+	// for mouse/keyboard input, Ping/Pong, Terminal I/O, FrameAck, and control responses).
+	ctrlMu        sync.RWMutex
+	ctrlSendMu    sync.Mutex
+	ctrlTransport Transport
+	ctrlCipher    *crypto.SessionCipher
+	ctrlToken     string
+	ctrlTokenSent atomic.Bool
+
+	abrMu sync.Mutex
+	abr   *abrController
 
 	cfgMu        sync.RWMutex
 	streamCfg    protocol.SessionConfig
@@ -84,7 +97,41 @@ var (
 	activeDesktopMu      sync.Mutex
 	activeDesktopSession *Handler
 	nextH264SessionSeq   atomic.Uint64
+
+	ctrlAttachMu       sync.Mutex
+	ctrlAttachRegistry = make(map[string]*Handler)
 )
+
+func registerCtrlAttach(token string, h *Handler) {
+	if token == "" || h == nil {
+		return
+	}
+	ctrlAttachMu.Lock()
+	ctrlAttachRegistry[token] = h
+	ctrlAttachMu.Unlock()
+}
+
+func popCtrlAttach(token string) *Handler {
+	if token == "" {
+		return nil
+	}
+	ctrlAttachMu.Lock()
+	h := ctrlAttachRegistry[token]
+	delete(ctrlAttachRegistry, token)
+	ctrlAttachMu.Unlock()
+	return h
+}
+
+func unregisterCtrlAttach(token string, h *Handler) {
+	if token == "" {
+		return
+	}
+	ctrlAttachMu.Lock()
+	if cur := ctrlAttachRegistry[token]; cur == h {
+		delete(ctrlAttachRegistry, token)
+	}
+	ctrlAttachMu.Unlock()
+}
 
 // isHeadlessHost reports whether the host has no interactive graphical desktop
 // (e.g. 1C1G headless Linux VPS). Headless hosts allow parallel terminal/monitor
@@ -187,9 +234,26 @@ func (h *Handler) Run() {
 	defer h.cleanup()
 
 	// Step 1: Mutual-Auth ECDH P-256 + AES-256-GCM E2EE Handshake
+	// (or secondary Priority Control Lane attach via single-use token issued inside primary E2EE session).
 	_, rawInit, err := h.transport.ReadMessage(15 * time.Second)
 	if err != nil {
 		log.Printf("[session:%s] handshake read error: %v", h.transportTag, err)
+		return
+	}
+	var peek struct {
+		Type  string `json:"type"`
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(rawInit, &peek) == nil && peek.Type == "ctrl_attach" {
+		parent := popCtrlAttach(strings.TrimSpace(peek.Token))
+		if parent == nil || parent.closed.Load() {
+			errBytes, _ := json.Marshal(map[string]any{"type": "ctrl_attached", "ok": false, "error": "invalid or expired ctrl token"})
+			_ = h.transport.WriteText(errBytes)
+			return
+		}
+		parent.serveCtrlTransport(h.transport)
+		// Transport ownership transferred to parent; avoid closing twice in defer h.cleanup().
+		h.transport = nil
 		return
 	}
 	var initMsg protocol.AuthInit
@@ -210,6 +274,8 @@ func (h *Handler) Run() {
 		return
 	}
 	h.cipher = sc
+	h.ctrlToken = config.RandomHex(24)
+	registerCtrlAttach(h.ctrlToken, h)
 	log.Printf("[session:%s] E2EE session established!", h.transportTag)
 
 	// Step 1.5: For desktop hosts, gracefully take over from any previous active controller
@@ -253,12 +319,24 @@ func (h *Handler) Run() {
 
 func (h *Handler) cleanup() {
 	h.releaseDesktopExclusivity()
+	unregisterCtrlAttach(h.ctrlToken, h)
 	if h.closed.Swap(true) {
 		return
 	}
 	close(h.done)
 	h.closeH264()
-	_ = h.backend.InjectInput(protocol.InputEvent{Kind: "action", Action: "release_all"}, 0)
+	if h.backend != nil && h.cipher != nil {
+		_ = h.backend.InjectInput(protocol.InputEvent{Kind: "action", Action: "release_all"}, 0)
+	}
+
+	h.ctrlMu.Lock()
+	ctrlTr := h.ctrlTransport
+	h.ctrlTransport = nil
+	h.ctrlCipher = nil
+	h.ctrlMu.Unlock()
+	if ctrlTr != nil {
+		_ = ctrlTr.Close()
+	}
 
 	h.termMu.Lock()
 	for id, t := range h.terminals {
@@ -275,8 +353,67 @@ func (h *Handler) cleanup() {
 	}
 	if h.transport != nil {
 		_ = h.transport.Close()
+		log.Printf("[session:%s] session closed", h.transportTag)
 	}
-	log.Printf("[session:%s] session closed", h.transportTag)
+}
+
+// serveCtrlTransport attaches an independent E2EE priority TCP lane for low-latency control/input/ping/terminal.
+// If this secondary lane ever disconnects, the parent session continues seamlessly over the primary lane!
+func (h *Handler) serveCtrlTransport(tr Transport) {
+	defer tr.Close()
+	ctrlCipher, err := h.cipher.DeriveSubCipher("ctrl")
+	if err != nil {
+		errBytes, _ := json.Marshal(map[string]any{"type": "ctrl_attached", "ok": false, "error": err.Error()})
+		_ = tr.WriteText(errBytes)
+		return
+	}
+	okBytes, _ := json.Marshal(map[string]any{"type": "ctrl_attached", "ok": true})
+	if err := tr.WriteText(okBytes); err != nil {
+		return
+	}
+
+	h.ctrlMu.Lock()
+	if h.closed.Load() {
+		h.ctrlMu.Unlock()
+		return
+	}
+	oldTr := h.ctrlTransport
+	h.ctrlTransport = tr
+	h.ctrlCipher = ctrlCipher
+	h.ctrlMu.Unlock()
+	if oldTr != nil {
+		_ = oldTr.Close()
+	}
+
+	log.Printf("[session:%s] priority control TCP lane attached (dual-channel active)", h.transportTag)
+	defer func() {
+		h.ctrlMu.Lock()
+		if h.ctrlTransport == tr {
+			h.ctrlTransport = nil
+			h.ctrlCipher = nil
+		}
+		h.ctrlMu.Unlock()
+		log.Printf("[session:%s] priority control TCP lane detached (seamless fallback to primary)", h.transportTag)
+	}()
+
+	for {
+		isBin, raw, err := tr.ReadMessage(0)
+		if err != nil {
+			return
+		}
+		if !isBin {
+			continue
+		}
+		pt, err := ctrlCipher.Decrypt(raw)
+		if err != nil {
+			log.Printf("[session:%s] ctrl lane decrypt error: %v", h.transportTag, err)
+			return
+		}
+		if len(pt) == 0 {
+			continue
+		}
+		h.dispatch(pt[0], pt[1:])
+	}
 }
 
 func (h *Handler) closeH264() {
@@ -308,6 +445,51 @@ func (h *Handler) sendEncryptedRaw(payload []byte) error {
 	return h.transport.WriteBinary(ct)
 }
 
+func isPriorityMsgType(msgType byte) bool {
+	switch msgType {
+	case protocol.MsgPong,
+		protocol.MsgPing,
+		protocol.MsgControlResp,
+		protocol.MsgTermData,
+		protocol.MsgTermClose,
+		protocol.MsgClipboard,
+		protocol.MsgHostInfo:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Handler) sendPriorityRaw(payload []byte) error {
+	if h.closed.Load() {
+		return errors.New("session closed")
+	}
+	h.ctrlSendMu.Lock()
+	h.ctrlMu.RLock()
+	ctrlTr := h.ctrlTransport
+	ctrlCipher := h.ctrlCipher
+	h.ctrlMu.RUnlock()
+	if ctrlTr != nil && ctrlCipher != nil {
+		ct := ctrlCipher.Encrypt(payload)
+		err := ctrlTr.WriteBinary(ct)
+		h.ctrlSendMu.Unlock()
+		if err == nil {
+			return nil
+		}
+		// Secondary lane broke: detach cleanly and fall back immediately to primary lane!
+		h.ctrlMu.Lock()
+		if h.ctrlTransport == ctrlTr {
+			h.ctrlTransport = nil
+			h.ctrlCipher = nil
+		}
+		h.ctrlMu.Unlock()
+		_ = ctrlTr.Close()
+		return h.sendEncryptedRaw(payload)
+	}
+	h.ctrlSendMu.Unlock()
+	return h.sendEncryptedRaw(payload)
+}
+
 func (h *Handler) sendJSON(msgType byte, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -316,6 +498,9 @@ func (h *Handler) sendJSON(msgType byte, v any) error {
 	buf := make([]byte, 1+len(data))
 	buf[0] = msgType
 	copy(buf[1:], data)
+	if isPriorityMsgType(msgType) {
+		return h.sendPriorityRaw(buf)
+	}
 	return h.sendEncryptedRaw(buf)
 }
 
@@ -454,6 +639,9 @@ func (h *Handler) sendHostInfo() {
 			info.AvailableScales = scInfo.Available
 		}
 	}
+	if h.ctrlToken != "" && h.ctrlTokenSent.CompareAndSwap(false, true) {
+		info.CtrlToken = h.ctrlToken
+	}
 	_ = h.sendJSON(protocol.MsgHostInfo, info)
 }
 
@@ -565,6 +753,29 @@ func (h *Handler) syncVideoSeqFloor() {
 	}
 }
 
+func (h *Handler) getOrCreateABR(cfg protocol.SessionConfig, targetKbps int) *abrController {
+	disps := h.backend.Displays()
+	w, ht := 1920, 1080
+	if len(disps) > 0 {
+		idx := cfg.DisplayIndex
+		if idx < 0 || idx >= len(disps) {
+			idx = 0
+		}
+		w, ht = disps[idx].Width, disps[idx].Height
+		if cfg.Scale > 0.25 && cfg.Scale < 0.99 {
+			w = int(math.Round(float64(w) * cfg.Scale))
+			ht = int(math.Round(float64(ht) * cfg.Scale))
+		}
+	}
+	h.abrMu.Lock()
+	defer h.abrMu.Unlock()
+	if h.abr != nil && h.abr.Matches(targetKbps, w, ht) {
+		return h.abr
+	}
+	h.abr = newABRController(h.transportTag, targetKbps, w, ht, time.Now())
+	return h.abr
+}
+
 func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.SessionConfig) error {
 	fps := cfg.MaxFPS
 	if fps <= 0 {
@@ -573,14 +784,25 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 	if fps > 144 {
 		fps = 144
 	}
-	bitrate := resolveH264Bitrate(cfg)
+	targetBitrate := resolveH264Bitrate(cfg)
+	abr := h.getOrCreateABR(cfg, targetBitrate)
+	bitrate := abr.CurrentKbps()
 	h.forceKey.Store(false)
 	h.syncVideoSeqFloor()
+
+	_ = h.sendJSON(protocol.MsgControlResp, protocol.ControlResp{
+		ReqID:             "abr",
+		Op:                "abr_state",
+		OK:                true,
+		BitrateKbps:       bitrate,
+		TargetBitrateKbps: targetBitrate,
+	})
 
 	streamCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	streamStartedAt := time.Now()
 	var lastKeySentAtMs atomic.Int64
+	var abrAdjusted atomic.Bool
 
 	watchDone := make(chan struct{})
 	defer close(watchDone)
@@ -626,7 +848,8 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 
 	droppingUntilKey := false
 	var dropStartedAt time.Time
-	return vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
+	var lastABRSampleAt time.Time
+	err := vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
 		if pkt == nil || len(pkt.Data) == 0 {
 			return nil
 		}
@@ -655,7 +878,8 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			}
 			return sent - acked
 		}
-		if inFlight() > softLimit {
+		curInFlight := inFlight()
+		if curInFlight > softLimit {
 			waitStart := time.Now()
 			for inFlight() > softLimit && time.Since(waitStart) < 8*time.Millisecond {
 				select {
@@ -666,12 +890,32 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 				case <-time.After(2 * time.Millisecond):
 				}
 			}
+			curInFlight = inFlight()
 			// If genuinely backed up past BDP + queuing slack on a delta frame, skip cleanly until
 			// next IDR instead of stuffing megabytes into TCP and starving Ping/Pong & mouse input!
-			if !pkt.Keyframe && inFlight() > dropLimit {
+			if !pkt.Keyframe && curInFlight > dropLimit {
 				droppingUntilKey = true
 				dropStartedAt = time.Now()
+				if nextKbps, changed := abr.RecordDrop(time.Now()); changed {
+					log.Printf("[session:%s] ABR step-down on congestion drop: %dk -> %dk (target %dk)", h.transportTag, bitrate, nextKbps, targetBitrate)
+					abrAdjusted.Store(true)
+					cancel()
+					return context.Canceled
+				}
 				return nil
+			}
+		}
+
+		// Periodic ABR bufferbloat / recovery check (4Hz)
+		now := time.Now()
+		if now.Sub(lastABRSampleAt) >= 250*time.Millisecond {
+			lastABRSampleAt = now
+			if nextKbps, changed := abr.ObserveSample(now, h.ackRTTMs.Load(), h.minAckRTTMs.Load(), curInFlight, softLimit); changed {
+				log.Printf("[session:%s] ABR adjusting bitrate: %dk -> %dk (target %dk, ackRTT=%dms, minRTT=%dms)",
+					h.transportTag, bitrate, nextKbps, targetBitrate, h.ackRTTMs.Load(), h.minAckRTTMs.Load())
+				abrAdjusted.Store(true)
+				cancel()
+				return context.Canceled
 			}
 		}
 
@@ -680,12 +924,16 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 		if err := h.sendEncryptedRaw(wire); err != nil {
 			return err
 		}
-		nowMs := time.Now().UnixMilli()
+		nowMs := now.UnixMilli()
 		h.sentAtRing[seq&63].Store(nowMs)
 		h.lastSentSeq.Store(seq)
 		h.lastSentAt.Store(nowMs)
 		return nil
 	})
+	if abrAdjusted.Load() {
+		return context.Canceled
+	}
+	return err
 }
 
 func (h *Handler) screenLoop() {

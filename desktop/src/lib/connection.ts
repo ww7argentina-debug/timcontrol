@@ -65,6 +65,7 @@ export interface SessionCallbacks {
   onTunnelData?: (id: number, data: Uint8Array) => void;
   onTunnelClose?: (msg: TunnelCloseMsg) => void;
   onLatency?: (ms: number, rawMs?: number) => void;
+  onDualLaneChange?: (active: boolean) => void;
 }
 
 export interface ConnectParams {
@@ -699,8 +700,8 @@ async function openDirectWS(url: string, timeoutMs: number): Promise<ClientTrans
   return new WSClientTransport(ws);
 }
 
-function raceDirectWS(urls: string[], timeoutMs: number): Promise<ClientTransport> {
-  return new Promise<ClientTransport>((resolve, reject) => {
+function raceDirectWS(urls: string[], timeoutMs: number): Promise<{ transport: ClientTransport; url: string }> {
+  return new Promise<{ transport: ClientTransport; url: string }>((resolve, reject) => {
     let won = false;
     let remaining = urls.length;
     const errors: string[] = [];
@@ -713,7 +714,7 @@ function raceDirectWS(urls: string[], timeoutMs: number): Promise<ClientTranspor
         (tr) => {
           if (!won) {
             won = true;
-            resolve(tr);
+            resolve({ transport: tr, url });
           } else {
             tr.close();
           }
@@ -730,10 +731,32 @@ function raceDirectWS(urls: string[], timeoutMs: number): Promise<ClientTranspor
   });
 }
 
+function isClientPriorityMsgType(msgType: number): boolean {
+  return (
+    msgType === MsgType.Input ||
+    msgType === MsgType.Ping ||
+    msgType === MsgType.Pong ||
+    msgType === MsgType.FrameAck ||
+    msgType === MsgType.SessionConfig ||
+    msgType === MsgType.ControlReq ||
+    msgType === MsgType.TermOpen ||
+    msgType === MsgType.TermData ||
+    msgType === MsgType.TermResize ||
+    msgType === MsgType.TermClose ||
+    msgType === MsgType.Clipboard
+  );
+}
+
 export class WangControlSession {
   private transportObj: ClientTransport | null = null;
   private cipher: E2EECipher | null = null;
   private recvChain: Promise<void> = Promise.resolve();
+  private ctrlTransportObj: ClientTransport | null = null;
+  private ctrlCipher: E2EECipher | null = null;
+  private ctrlRecvChain: Promise<void> = Promise.resolve();
+  private ctrlAttaching = false;
+  private dialedDirectUrl: string | null = null;
+  private dialedRelayEp: RelayEndpointRef | null = null;
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private closedByUser = false;
@@ -764,6 +787,9 @@ export class WangControlSession {
     this.cb.onStatus?.('connecting', initMsg);
 
     try {
+      this.closeCtrlLane();
+      this.dialedDirectUrl = null;
+      this.dialedRelayEp = null;
       let dialed = await this.dialBestTransport();
       if (this.closedByUser) {
         dialed.transport.close();
@@ -771,6 +797,8 @@ export class WangControlSession {
       }
       this.transportObj = dialed.transport;
       this.transportKind = dialed.kind;
+      this.dialedDirectUrl = dialed.directUrl || null;
+      this.dialedRelayEp = dialed.relayEp || null;
       let connLabel =
         dialed.kind === 'Relay' && dialed.relayName
           ? `${this.kindLabel(dialed.kind)} (${dialed.relayName})`
@@ -813,6 +841,8 @@ export class WangControlSession {
             }
             this.transportObj = dialed.transport;
             this.transportKind = dialed.kind;
+            this.dialedDirectUrl = dialed.directUrl || null;
+            this.dialedRelayEp = dialed.relayEp || null;
             connLabel =
               dialed.relayName ? `${this.kindLabel(dialed.kind)} (${dialed.relayName})` : this.kindLabel(dialed.kind);
             this.cb.onStatus?.(
@@ -871,9 +901,28 @@ export class WangControlSession {
     }
   }
 
+  private closeCtrlLane(): void {
+    const wasActive = Boolean(this.ctrlTransportObj);
+    this.ctrlAttaching = false;
+    if (this.ctrlTransportObj) {
+      try {
+        this.ctrlTransportObj.close();
+      } catch {
+        // ignore
+      }
+      this.ctrlTransportObj = null;
+    }
+    this.ctrlCipher = null;
+    this.ctrlRecvChain = Promise.resolve();
+    if (wasActive) {
+      this.cb.onDualLaneChange?.(false);
+    }
+  }
+
   public disconnect(): void {
     this.closedByUser = true;
     this.clearTimers();
+    this.closeCtrlLane();
     if (this.transportObj) {
       this.transportObj.close();
       this.transportObj = null;
@@ -884,6 +933,7 @@ export class WangControlSession {
 
   public reconnectNow(): void {
     this.clearTimers();
+    this.closeCtrlLane();
     if (this.transportObj) {
       this.transportObj.close();
       this.transportObj = null;
@@ -897,6 +947,7 @@ export class WangControlSession {
     this.transportObj = null;
     this.cipher = null;
     this.clearTimers();
+    this.closeCtrlLane();
     tr.close();
     if (!this.closedByUser) {
       this.scheduleReconnect(reason);
@@ -958,6 +1009,8 @@ export class WangControlSession {
     kind: TransportKind;
     relayName?: string;
     relayUrl?: string;
+    directUrl?: string;
+    relayEp?: RelayEndpointRef;
   }> {
     const { device, routeMode } = this.params;
     const port = device.lan_port === 0 ? 0 : device.lan_port || 17890;
@@ -985,11 +1038,11 @@ export class WangControlSession {
       this.cb.onStatus?.('connecting', `[1/4] 尝试局域网直连 (${lanIPs[0]}:${port})...`);
       const lanTimeout = routeMode === 'lan' || candidateRelays.length === 0 ? 4000 : 1800;
       try {
-        const transport = await raceDirectWS(
+        const won = await raceDirectWS(
           lanIPs.map((ip) => `ws://${ip}:${port}/ws/direct`),
           lanTimeout
         );
-        return { transport, kind: 'LAN' };
+        return { transport: won.transport, kind: 'LAN', directUrl: won.url };
       } catch (e) {
         lastDirectErr = e instanceof Error ? e.message : String(e);
         if (routeMode === 'lan') {
@@ -1021,8 +1074,12 @@ export class WangControlSession {
         const labelHint = this.params.directEndpoint?.trim() || (autoPublicV4 ? `${device.public_ip}:${port}` : `[${ipv6s[0]}]:${port}`);
         this.cb.onStatus?.('connecting', `尝试公网直连 (${labelHint})...`);
         try {
-          const transport = await raceDirectWS(publicDirectUrls, directWsUrl ? 3000 : 2200);
-          return { transport, kind: !directWsUrl && !autoPublicV4 && ipv6s.length > 0 ? 'IPv6' : 'Direct' };
+          const won = await raceDirectWS(publicDirectUrls, directWsUrl ? 3000 : 2200);
+          return {
+            transport: won.transport,
+            kind: !directWsUrl && !autoPublicV4 && ipv6s.length > 0 ? 'IPv6' : 'Direct',
+            directUrl: won.url,
+          };
         } catch (e) {
           if (!lastDirectErr) {
             lastDirectErr = e instanceof Error ? e.message : String(e);
@@ -1035,11 +1092,11 @@ export class WangControlSession {
     if ((routeMode === 'auto' || routeMode === 'p2p') && lanIPs.length > 0 && ipv6s.length > 0) {
       this.cb.onStatus?.('connecting', `[2/4] 尝试公网 IPv6 直连 ([${ipv6s[0]}]:${port})...`);
       try {
-        const transport = await raceDirectWS(
+        const won = await raceDirectWS(
           ipv6s.map((ip6) => `ws://[${ip6}]:${port}/ws/direct`),
           2500
         );
-        return { transport, kind: 'IPv6' };
+        return { transport: won.transport, kind: 'IPv6', directUrl: won.url };
       } catch (e) {
         if (!lastDirectErr) {
           lastDirectErr = e instanceof Error ? e.message : String(e);
@@ -1093,6 +1150,8 @@ export class WangControlSession {
     kind: TransportKind;
     relayName?: string;
     relayUrl?: string;
+    directUrl?: string;
+    relayEp?: RelayEndpointRef;
   }> {
     const { device, routeMode } = this.params;
     const selfRelayKey = device.self_relay_url ? normalizeRelayKey(device.self_relay_url) : '';
@@ -1139,6 +1198,7 @@ export class WangControlSession {
           kind: isSelfDirect ? 'Direct' : 'Relay',
           relayName: label,
           relayUrl: ep.url,
+          relayEp: ep,
         };
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);
@@ -1256,10 +1316,144 @@ export class WangControlSession {
       this.transportObj = null;
       this.cipher = null;
       this.clearTimers();
+      this.closeCtrlLane();
       if (!this.closedByUser) {
         this.scheduleReconnect('连接已断开');
       }
     });
+  }
+
+  private async attachPriorityCtrlLane(ctrlToken: string): Promise<void> {
+    if (!ctrlToken || this.ctrlAttaching || this.ctrlTransportObj || this.closedByUser) return;
+    const primaryTr = this.transportObj;
+    const primaryCipher = this.cipher;
+    if (!primaryTr || !primaryCipher || this.transportKind === 'P2P') return;
+    if (!this.dialedDirectUrl && !this.dialedRelayEp) return;
+
+    this.ctrlAttaching = true;
+    let ctrlTr: ClientTransport | null = null;
+    try {
+      if (this.dialedDirectUrl) {
+        ctrlTr = await openDirectWS(this.dialedDirectUrl, 4500);
+      } else if (this.dialedRelayEp) {
+        const ep = this.dialedRelayEp;
+        const httpBase = toHTTPBase(ep.url);
+        const resp = await fetchWithTimeout(
+          `${httpBase}/api/tunnels`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(ep.secret ? { Authorization: `Bearer ${ep.secret}` } : {}),
+            },
+            body: JSON.stringify({ device_id: this.params.device.id }),
+          },
+          6000
+        );
+        if (!resp.ok) {
+          throw new Error(`ctrl tunnel create status ${resp.status}`);
+        }
+        const { session_id } = (await resp.json()) as { session_id: string };
+        const wsBase = toWSBase(ep.url);
+        const ws = await openWSWithTimeout(
+          `${wsBase}/ws/tunnel?sid=${encodeURIComponent(session_id)}&role=client`,
+          7000
+        );
+        ctrlTr = new WSClientTransport(ws);
+      }
+
+      if (!ctrlTr || this.closedByUser || this.transportObj !== primaryTr || this.cipher !== primaryCipher) {
+        ctrlTr?.close();
+        return;
+      }
+
+      const subCipher = await primaryCipher.deriveSubCipher('ctrl');
+      const earlyPackets: Uint8Array[] = [];
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('ctrl attach timeout'));
+          }
+        }, 6000);
+        ctrlTr!.onClose(() => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error('ctrl lane closed during attach'));
+          }
+        });
+        ctrlTr!.onMessage((data) => {
+          if (typeof data === 'string' && !settled) {
+            try {
+              const msg = JSON.parse(data) as { type?: string; ok?: boolean; error?: string };
+              if (msg.type === 'ctrl_attached') {
+                settled = true;
+                clearTimeout(timer);
+                if (msg.ok) resolve();
+                else reject(new Error(msg.error || 'ctrl attach rejected'));
+              }
+            } catch {
+              // ignore non-json
+            }
+          } else if (data instanceof Uint8Array) {
+            earlyPackets.push(data);
+          }
+        });
+        ctrlTr!.sendText(JSON.stringify({ type: 'ctrl_attach', token: ctrlToken }));
+      });
+
+      if (this.closedByUser || this.transportObj !== primaryTr || this.cipher !== primaryCipher || !ctrlTr.isOpen()) {
+        ctrlTr.close();
+        return;
+      }
+
+      const attachedTr = ctrlTr;
+      this.ctrlTransportObj = attachedTr;
+      this.ctrlCipher = subCipher;
+      this.ctrlRecvChain = Promise.resolve();
+      this.cb.onDualLaneChange?.(true);
+
+      const enqueueCtrl = (raw: Uint8Array) => {
+        this.ctrlRecvChain = this.ctrlRecvChain.then(async () => {
+          if (this.ctrlTransportObj !== attachedTr) return;
+          try {
+            const pt = await subCipher.decrypt(raw);
+            if (pt.length > 0) {
+              this.handleDecryptedMessage(pt[0], pt.subarray(1));
+            }
+          } catch (err) {
+            console.warn('[wangcontrol] ctrl lane decrypt failed (falling back to primary):', err);
+            if (this.ctrlTransportObj === attachedTr) {
+              this.closeCtrlLane();
+            }
+          }
+        });
+      };
+
+      attachedTr.onMessage((data) => {
+        if (data instanceof Uint8Array) {
+          enqueueCtrl(data);
+        }
+      });
+      attachedTr.onClose(() => {
+        if (this.ctrlTransportObj === attachedTr) {
+          this.closeCtrlLane();
+        }
+      });
+      for (const pkt of earlyPackets) {
+        enqueueCtrl(pkt);
+      }
+    } catch {
+      try {
+        ctrlTr?.close();
+      } catch {
+        // ignore
+      }
+    } finally {
+      this.ctrlAttaching = false;
+    }
   }
 
   private handleDecryptedMessage(msgType: number, payload: Uint8Array): void {
@@ -1290,7 +1484,11 @@ export class WangControlSession {
         break;
       }
       case MsgType.HostInfo: {
-        this.cb.onHostInfo?.(decodeJSONPayload<HostInfo>(payload));
+        const info = decodeJSONPayload<HostInfo>(payload);
+        if (info.ctrl_token && (this.cb.onFrame || this.cb.onH264Frame || this.cb.onTermData)) {
+          void this.attachPriorityCtrlLane(info.ctrl_token);
+        }
+        this.cb.onHostInfo?.(info);
         break;
       }
       case MsgType.Clipboard: {
@@ -1326,6 +1524,7 @@ export class WangControlSession {
         if (resp.op === 'session_taken_over') {
           this.closedByUser = true;
           this.clearTimers();
+          this.closeCtrlLane();
           if (this.transportObj) {
             this.transportObj.close();
             this.transportObj = null;
@@ -1376,6 +1575,31 @@ export class WangControlSession {
   }
 
   private sendRaw(plaintext: Uint8Array): void {
+    if (
+      plaintext.length > 0 &&
+      isClientPriorityMsgType(plaintext[0]) &&
+      this.ctrlTransportObj &&
+      this.ctrlCipher &&
+      this.ctrlTransportObj.isOpen()
+    ) {
+      const ctrlTr = this.ctrlTransportObj;
+      const ctrlCipher = this.ctrlCipher;
+      void ctrlCipher.encryptOrdered(plaintext, (ct) => {
+        if (ctrlTr.isOpen()) {
+          ctrlTr.sendBinary(ct);
+        } else if (this.transportObj && this.cipher && this.transportObj.isOpen()) {
+          // Ctrl lane closed mid-encryption: resend seamlessly over primary lane
+          const fallbackTr = this.transportObj;
+          const fallbackCipher = this.cipher;
+          void fallbackCipher.encryptOrdered(plaintext, (fct) => {
+            if (fallbackTr.isOpen()) {
+              fallbackTr.sendBinary(fct);
+            }
+          });
+        }
+      });
+      return;
+    }
     const tr = this.transportObj;
     const cipher = this.cipher;
     if (!tr || !cipher || !tr.isOpen()) return;

@@ -250,6 +250,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [latency, setLatency] = useState<number | null>(null);
   const [rawLatency, setRawLatency] = useState<number | null>(null);
   const [latencyHistory, setLatencyHistory] = useState<number[]>([]);
+  const [dualLaneActive, setDualLaneActive] = useState(false);
+  const [abrState, setAbrState] = useState<{ bitrateKbps: number; targetKbps: number } | null>(null);
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [latestNetInterfaces, setLatestNetInterfaces] = useState<SysNetInterface[]>([]);
   const [displayIdx, setDisplayIdx] = useState(0);
@@ -737,6 +739,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     setLatency(null);
     setRawLatency(null);
     setLatencyHistory([]);
+    setDualLaneActive(false);
+    setAbrState(null);
     const sess = new WangControlSession(
       {
         device: deviceRef.current,
@@ -756,6 +760,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           if (detail) setStatusDetail(detail);
           if (st !== 'connected') {
             remoteDesktopDirRef.current = '';
+            setDualLaneActive(false);
+            setAbrState(null);
           }
           if (tr) {
             setTransport(tr);
@@ -878,6 +884,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           tunnelCloseListenersRef.current.forEach((fn) => fn(msg));
         },
         onControlResp: (resp) => {
+          if (resp.op === 'abr_state') {
+            if (resp.bitrate_kbps && resp.target_bitrate_kbps) {
+              setAbrState({ bitrateKbps: resp.bitrate_kbps, targetKbps: resp.target_bitrate_kbps });
+            } else {
+              setAbrState(null);
+            }
+            return;
+          }
           const pending = pendingControlRef.current.get(resp.req_id);
           if (pending) {
             pendingControlRef.current.delete(resp.req_id);
@@ -949,6 +963,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               );
             }
           }
+        },
+        onDualLaneChange: (active) => {
+          setDualLaneActive(active);
         },
         onLatency: (ms, rawMs) => {
           setLatency(ms);
@@ -1565,6 +1582,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       mute_remote_audio: effectiveAudio && muteRemoteAudioRef.current && Boolean(hostInfo?.audio_mute_remote),
     };
     lastStreamCfgRef.current = cfgPayload;
+    setAbrState(null);
     sessionRef.current.sendConfig(cfgPayload);
   }, [
     status,
@@ -2830,7 +2848,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 className={`badge badge-btn badge-net-pill ${showFpsInPill ? 'with-fps' : 'compact'} ${transport === 'Relay' ? 'badge-blue' : 'badge-green'} ${probingPing ? 'probing' : ''}`}
                 disabled={status !== 'connected' || probingPing}
                 onClick={() => void handlePingNow()}
-                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? lanDesc : transport === 'Direct' ? directDesc : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}`}
+                title={`点击立即测速刷新延迟 · ${transport === 'LAN' ? lanDesc : transport === 'Direct' ? directDesc : transport === 'IPv6' ? '公网 IPv6 直连' : transport === 'P2P' ? 'P2P 打洞直连' : activeRelayName ? `中转 VPS (${activeRelayName})` : '海外 VPS 加密中转'}${dualLaneActive ? ' · 双通道独立控流' : ''}${latency !== null ? ` · 平滑延迟 ${latency}ms` : ''}${rawLatency !== null ? `（实时采样 ${rawLatency}ms）` : ''}${showFpsInPill && status === 'connected' ? ` · 实时帧率 ${fpsCount} FPS` : ''}${showFpsInPill && status === 'connected' && abrState && abrState.bitrateKbps < abrState.targetKbps ? ` · 动态码率 ${(abrState.bitrateKbps / 1000).toFixed(1)}/${(abrState.targetKbps / 1000).toFixed(1)} Mbps` : ''}`}
               >
                 {probingPing ? (
                   <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />

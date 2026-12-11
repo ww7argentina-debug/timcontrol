@@ -181,7 +181,7 @@ export async function completeClientHandshake(
   const sendKey = await deriveAES256Key(sharedBits, salt, 'timcontrol-aes256-c2a');
   const recvKey = await deriveAES256Key(sharedBits, salt, 'timcontrol-aes256-a2c');
 
-  return new E2EECipher(sendKey, recvKey);
+  return new E2EECipher(sendKey, recvKey, sharedBits, salt);
 }
 
 export class E2EECipher {
@@ -191,8 +191,19 @@ export class E2EECipher {
 
   constructor(
     private readonly sendKey: CryptoKey,
-    private readonly recvKey: CryptoKey
+    private readonly recvKey: CryptoKey,
+    private readonly sharedBits?: ArrayBuffer,
+    private readonly salt?: Uint8Array
   ) {}
+
+  async deriveSubCipher(label: string): Promise<E2EECipher> {
+    if (!this.sharedBits || !this.salt || !label) {
+      throw new Error('无法派生子通道密钥');
+    }
+    const sendKey = await deriveAES256Key(this.sharedBits, this.salt, `timcontrol-aes256-${label}-c2a`);
+    const recvKey = await deriveAES256Key(this.sharedBits, this.salt, `timcontrol-aes256-${label}-a2c`);
+    return new E2EECipher(sendKey, recvKey, this.sharedBits, this.salt);
+  }
 
   // Ensures strict in-order encryption and transmission so seq numbers never arrive out-of-order.
   encryptOrdered(plaintext: Uint8Array, onEncrypted: (ct: Uint8Array) => void): Promise<void> {

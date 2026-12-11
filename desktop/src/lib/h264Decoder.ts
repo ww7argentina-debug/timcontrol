@@ -53,6 +53,9 @@ export class WebCodecsH264Decoder {
   private fallbackTriggered = false;
   private lastNeedKeyAt = 0;
   private skippedWhileAwaitingKey = 0;
+  private chunksSinceOutput = 0;
+  private firstInputSinceOutputAt = 0;
+  private silentStallCount = 0;
 
   public static isSupported(): boolean {
     return typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
@@ -157,7 +160,7 @@ export class WebCodecsH264Decoder {
       return true;
     }
     const resolvedCodec = codec || 'avc1.640033';
-    const accel = this.preferSoftware ? 'no-preference' : 'prefer-hardware';
+    const accel = this.preferSoftware ? 'prefer-software' : 'prefer-hardware';
     const key = `${isHEVC ? 'hevc' : 'h264'}:${resolvedCodec}:${width}x${height}:${accel}`;
     if (this.decoder && this.decoder.state === 'configured' && this.configuredKey === key) {
       return true;
@@ -167,6 +170,9 @@ export class WebCodecsH264Decoder {
       this.decoder = new VideoDecoder({
         output: (frame) => {
           this.consecutiveErrors = 0;
+          this.chunksSinceOutput = 0;
+          this.firstInputSinceOutputAt = 0;
+          this.silentStallCount = 0;
           try {
             const q = this.decoder && this.decoder.state === 'configured' ? this.decoder.decodeQueueSize : 0;
             this.onFrame(frame, q);
@@ -204,8 +210,61 @@ export class WebCodecsH264Decoder {
     }
   }
 
+  private handleSilentOutputStall(isHEVC: boolean): boolean {
+    this.silentStallCount += 1;
+    this.chunksSinceOutput = 0;
+    this.firstInputSinceOutputAt = 0;
+    console.warn(
+      `[wangcontrol] WebCodecs ${isHEVC ? 'HEVC' : 'H.264'} output stalled at 0fps (attempt=${this.silentStallCount}, preferSoftware=${this.preferSoftware})`
+    );
+    this.closeDecoderOnly();
+    this.awaitingKeyframe = true;
+    if (isHEVC && this.onHEVCFallback) {
+      this.consecutiveErrors = 0;
+      this.activeHEVC = false;
+      this.onHEVCFallback('HEVC hardware decoder output stalled (0fps)');
+      return false;
+    }
+    if (!this.preferSoftware) {
+      // Hardware D3D11VA/VideoToolbox silently wedged on this profile/resolution (e.g. 4K H.264 L5.2 on iGPU):
+      // immediately switch to explicit software decoding instead of staying stuck at 0fps!
+      this.preferSoftware = true;
+      this.consecutiveErrors = 0;
+      return true;
+    }
+    // Software decoder also stalled: escalate to fatal JPEG fallback so the screen never stays frozen.
+    if (!this.fallbackTriggered) {
+      this.fallbackTriggered = true;
+      this.onFatalFallback?.('WebCodecs decoder output stalled (0fps)');
+    }
+    return false;
+  }
+
   public decode(width: number, height: number, isKeyframe: boolean, annexB: Uint8Array, isHEVC = false): void {
     if (!WebCodecsH264Decoder.isSupported() || annexB.byteLength === 0) return;
+
+    // Silent 0fps stall watchdog: some Windows D3D11VA drivers accept high-level streams (e.g. 4K H.264 L5.2)
+    // without throwing an error, yet never emit a decoded VideoFrame. Detect >=14 queued inputs over >=2.5s
+    // with zero outputs and recover immediately via HEVC->H.264 or hardware->software fallback.
+    if (
+      this.decoder &&
+      this.decoder.state === 'configured' &&
+      this.chunksSinceOutput >= 14 &&
+      this.firstInputSinceOutputAt > 0 &&
+      performance.now() - this.firstInputSinceOutputAt >= 2500
+    ) {
+      const canRetryHere = this.handleSilentOutputStall(this.activeHEVC);
+      if (!canRetryHere) return;
+      if (!isKeyframe) {
+        const now = performance.now();
+        if (now - this.lastNeedKeyAt > 1200) {
+          this.lastNeedKeyAt = now;
+          this.onNeedKeyframe?.();
+        }
+        return;
+      }
+    }
+
     if (isKeyframe || this.activeHEVC !== isHEVC) {
       if (!isKeyframe) {
         this.awaitingKeyframe = true;
@@ -245,6 +304,10 @@ export class WebCodecsH264Decoder {
         data: annexB,
       });
       this.decoder.decode(chunk);
+      this.chunksSinceOutput += 1;
+      if (this.firstInputSinceOutputAt === 0) {
+        this.firstInputSinceOutputAt = performance.now();
+      }
     } catch (err) {
       console.warn('[wangcontrol] decode chunk failed:', err);
       this.handleDecoderError(err instanceof Error ? err.message : String(err));
@@ -281,6 +344,9 @@ export class WebCodecsH264Decoder {
     this.closeDecoderOnly();
     this.awaitingKeyframe = true;
     this.skippedWhileAwaitingKey = 0;
+    this.chunksSinceOutput = 0;
+    this.firstInputSinceOutputAt = 0;
+    this.silentStallCount = 0;
     this.preferSoftware = false;
     this.consecutiveErrors = 0;
     this.fallbackTriggered = false;
