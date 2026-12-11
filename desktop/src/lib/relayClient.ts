@@ -16,13 +16,22 @@ export function resolveRelayList(
   legacySecret: string
 ): RelayEntry[] {
   if (Array.isArray(relays)) {
-    return relays.map((r, i) => ({
-      id: r.id || `relay-${i + 1}`,
-      name: typeof r.name === 'string' ? r.name : '',
-      url: typeof r.url === 'string' ? r.url : '',
-      secret: typeof r.secret === 'string' ? r.secret : '',
-      enabled: r.enabled !== false,
-    }));
+    return relays.map((r, i) => {
+      const scopeMode: 'all' | 'selected' = r.scopeMode === 'selected' ? 'selected' : 'all';
+      const allowedDeviceIds = Array.isArray(r.allowedDeviceIds)
+        ? Array.from(new Set(r.allowedDeviceIds.map((id) => String(id).trim()).filter(Boolean)))
+        : undefined;
+      const hostDeviceId = typeof r.hostDeviceId === 'string' && r.hostDeviceId.trim() ? r.hostDeviceId.trim() : undefined;
+      return {
+        id: r.id || `relay-${i + 1}`,
+        name: typeof r.name === 'string' ? r.name : '',
+        url: typeof r.url === 'string' ? r.url : '',
+        secret: typeof r.secret === 'string' ? r.secret : '',
+        enabled: r.enabled !== false,
+        ...(scopeMode === 'selected' ? { scopeMode, allowedDeviceIds: allowedDeviceIds || [] } : {}),
+        ...(hostDeviceId ? { hostDeviceId } : {}),
+      };
+    });
   }
   const trimmed = (legacyUrl || '').trim();
   if (!trimmed) return [];
@@ -58,6 +67,121 @@ export function getEnabledRelays(settings: {
     out.push({ ...entry, url });
   }
   return out;
+}
+
+/** Returns true if an enabled relay entry permits the given host device ID to mount it. */
+export function isRelayAllowedForDevice(relay: RelayEntry, deviceId: string): boolean {
+  if (!relay.enabled || !relay.url.trim()) return false;
+  if (relay.scopeMode === 'selected') {
+    if (!deviceId) return false;
+    return Array.isArray(relay.allowedDeviceIds) && relay.allowedDeviceIds.includes(deviceId);
+  }
+  return true;
+}
+
+/** Returns the exact deduplicated list of enabled relays that a specific host is allowed to mount. */
+export function getRelaysForDevice(relays: RelayEntry[], deviceId: string): RelayEntry[] {
+  const seen = new Set<string>();
+  const out: RelayEntry[] = [];
+  for (const r of relays) {
+    if (!isRelayAllowedForDevice(r, deviceId)) continue;
+    const url = r.url.trim();
+    const key = normalizeRelayKey(url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...r, url });
+  }
+  return out;
+}
+
+/**
+ * Returns enabled relays suitable for newly provisioned hosts (+ 添加主机):
+ * excludes relays explicitly scoped to 'selected' hosts so private/shared dedicated relays
+ * never leak onto newly added machines.
+ */
+export function getDefaultNewHostRelays(relays: RelayEntry[]): RelayEntry[] {
+  const seen = new Set<string>();
+  const out: RelayEntry[] = [];
+  for (const r of relays) {
+    if (!r.enabled || !r.url.trim()) continue;
+    if (r.scopeMode === 'selected') continue;
+    const url = r.url.trim();
+    const key = normalizeRelayKey(url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...r, url });
+  }
+  return out;
+}
+
+/**
+ * Finds the RelayEntry representing a relay-host VPS's own colocated relay (if any),
+ * matching by remembered hostDeviceId, self_relay_url, public IPv4 hostname, or exact relay name.
+ */
+export function findSelfRelayEntry(
+  relays: RelayEntry[],
+  device: Pick<DeviceInfo, 'id' | 'name' | 'public_ip' | 'is_relay_host' | 'self_relay_url'>
+): RelayEntry | undefined {
+  if (device.id) {
+    const byId = relays.find((r) => r.hostDeviceId && r.hostDeviceId === device.id);
+    if (byId) return byId;
+  }
+  const selfKey = device.self_relay_url ? normalizeRelayKey(device.self_relay_url) : '';
+  if (selfKey) {
+    const byUrl = relays.find((r) => r.url.trim() && normalizeRelayKey(r.url) === selfKey);
+    if (byUrl) return byUrl;
+  }
+  const pubIp = (device.public_ip || '').trim().toLowerCase();
+  if (pubIp && device.is_relay_host) {
+    const byIp = relays.find((r) => {
+      const raw = r.url.trim();
+      if (!raw) return false;
+      try {
+        const u = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `wss://${raw}`);
+        return u.hostname.replace(/^\[|\]$/g, '').toLowerCase() === pubIp;
+      } catch {
+        return false;
+      }
+    });
+    if (byIp) return byIp;
+  }
+  const devName = (device.name || '').trim().toLowerCase();
+  if (devName && device.is_relay_host) {
+    const byName = relays.find((r) => (r.name || '').trim().toLowerCase() === devName);
+    if (byName) return byName;
+  }
+  return undefined;
+}
+
+/**
+ * Determines whether a relay host should keep its local 127.0.0.1 loopback relay registration.
+ * When the user scopes that relay to 'selected' hosts and explicitly excludes the relay VPS itself,
+ * returns false ONLY if the VPS remains safely reachable via at least one other relay or direct TCP port.
+ */
+export function computeKeepLoopbackForHost(
+  relays: RelayEntry[],
+  device: Pick<DeviceInfo, 'id' | 'name' | 'public_ip' | 'ipv6s' | 'lan_port' | 'is_relay_host' | 'self_relay_url'>,
+  hasManualDirectEndpoint = false
+): { keepLoopback: boolean; blockedBySafetyGuard: boolean } {
+  const selfEntry = findSelfRelayEntry(relays, device);
+  if (!selfEntry || selfEntry.scopeMode !== 'selected') {
+    return { keepLoopback: true, blockedBySafetyGuard: false };
+  }
+  if (isRelayAllowedForDevice(selfEntry, device.id)) {
+    return { keepLoopback: true, blockedBySafetyGuard: false };
+  }
+  const selfKey = normalizeRelayKey(selfEntry.url);
+  const otherAllowed = getRelaysForDevice(relays, device.id).filter(
+    (r) => normalizeRelayKey(r.url) !== selfKey
+  );
+  const hasDirectPort =
+    hasManualDirectEndpoint ||
+    Boolean((device.lan_port || 0) > 0 && ((device.public_ip || '').trim() || (device.ipv6s || []).some(Boolean)));
+  if (otherAllowed.length > 0 || hasDirectPort) {
+    return { keepLoopback: false, blockedBySafetyGuard: false };
+  }
+  // Safety anti-lockout: never remove the last reachable path to a relay VPS!
+  return { keepLoopback: true, blockedBySafetyGuard: true };
 }
 
 const RELAY_CONNECT_TIMEOUT_MS = 10_000;

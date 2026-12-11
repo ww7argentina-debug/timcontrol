@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Server,
   Settings,
+  SlidersHorizontal,
   Trash2,
   Unplug,
   Wifi,
@@ -89,6 +90,7 @@ interface SidebarProps {
   onEditDirectEndpoint?: (device: DeviceInfo) => void;
   onRenameDevice?: (device: DeviceInfo) => void;
   onSwitchRelayRole?: (device: DeviceInfo) => void;
+  onConfigureRelayScope?: (device: DeviceInfo) => void;
   onSyncRelaysToDevice?: (device: DeviceInfo) => void;
   onOpenRDP: (device: DeviceInfo) => void;
   onRemoveManual: (id: string) => void;
@@ -333,6 +335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onEditDirectEndpoint,
   onRenameDevice,
   onSwitchRelayRole,
+  onConfigureRelayScope,
   onSyncRelaysToDevice,
   onOpenRDP,
   onRemoveManual,
@@ -1644,6 +1647,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
+              {onConfigureRelayScope && (Boolean(dev.is_relay_host) || Boolean(dev.self_relay_url)) && (
+                <button
+                  className="card-menu-item"
+                  onClick={() => {
+                    setMenuState(null);
+                    onConfigureRelayScope(dev);
+                  }}
+                >
+                  <SlidersHorizontal size={13} color="#60a5fa" />
+                  <span>分配中转主机</span>
+                </button>
+              )}
+
               {onSwitchRelayRole &&
                 (dev.os || '').toLowerCase() === 'linux' &&
                 !isUnraidDevice(dev) &&
@@ -1691,7 +1707,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
-              {isConnected && hasRelay && onSyncRelaysToDevice && (
+              {(isConnected || (dev.online && hasAnyKey)) && hasRelay && onSyncRelaysToDevice && (
                 <button
                   className="card-menu-item"
                   onClick={() => {

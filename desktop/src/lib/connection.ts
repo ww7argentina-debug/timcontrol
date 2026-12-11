@@ -1985,6 +1985,103 @@ export function runHeadlessAgentRename(params: {
   });
 }
 
+export interface HeadlessRelaySyncOutcome {
+  ok: boolean;
+  message?: string;
+  error?: string;
+}
+
+// runHeadlessRelaySync opens a brief, video-paused E2EE control session to an online host whose tab
+// is not currently open, pushes its exact allowed relay list (and keep_loopback policy), waits for
+// hot-reload confirmation, and disconnects cleanly.
+export function runHeadlessRelaySync(params: {
+  device: DeviceInfo;
+  accessSecret: string;
+  dialRelayUrl: string;
+  dialRelaySecret: string;
+  dialRelays?: RelayEndpointRef[];
+  directEndpoint?: string;
+  relayLatencyByUrl?: Record<string, number>;
+  targetRelays: Array<{ url: string; secret: string }>;
+  keepLoopback?: boolean;
+}): Promise<HeadlessRelaySyncOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let sent = false;
+    const reqId = `bsync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let sess: WangControlSession | null = null;
+
+    const finish = (outcome: HeadlessRelaySyncOutcome) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        sess?.disconnect();
+      } catch {
+        // ignore
+      }
+      sess = null;
+      resolve(outcome);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ ok: false, error: '连接超时（15s）' });
+    }, 15000);
+
+    sess = new WangControlSession(
+      {
+        device: params.device,
+        accessSecret: params.accessSecret,
+        relayUrl: params.dialRelayUrl,
+        relaySecret: params.dialRelaySecret,
+        relays: params.dialRelays,
+        directEndpoint: params.directEndpoint,
+        relayLatencyByUrl: params.relayLatencyByUrl,
+        routeMode: 'auto',
+      },
+      {
+        onStatus: (st, detail) => {
+          if (settled) return;
+          if (st === 'connected' && !sent) {
+            sent = true;
+            sess?.sendConfig({
+              display_index: 0,
+              quality: 48,
+              max_fps: 1,
+              scale: 1,
+              pause_video: true,
+            });
+            sess?.requestSyncRelays(reqId, params.targetRelays, params.keepLoopback ?? true);
+            return;
+          }
+          if (st === 'error') {
+            finish({ ok: false, error: detail || '认证或连接失败（请核对访问密钥）' });
+            return;
+          }
+          if (st === 'reconnecting' && !sent) {
+            finish({ ok: false, error: detail || '无法连接到该主机' });
+          }
+        },
+        onControlResp: (resp) => {
+          if (settled) return;
+          if (resp.req_id === reqId || resp.op === 'sync_relays') {
+            const rawErr = resp.error || '';
+            const friendlyErr = rawErr.includes('unsupported control op')
+              ? '被控端版本较旧，请先升级'
+              : rawErr;
+            finish({
+              ok: resp.ok,
+              message: resp.message,
+              error: friendlyErr || undefined,
+            });
+          }
+        },
+      }
+    );
+    void sess.connect();
+  });
+}
+
 export interface RelayEnvInspectOutcome {
   ok: boolean;
   env?: RelayEnvInfo;

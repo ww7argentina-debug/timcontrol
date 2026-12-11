@@ -7,6 +7,12 @@ export interface RelayEntry {
   url: string;
   secret: string;
   enabled: boolean;
+  /** 'all' (default) mounts on every host; 'selected' mounts ONLY on allowedDeviceIds. */
+  scopeMode?: 'all' | 'selected';
+  /** Explicit host device IDs permitted to mount this relay when scopeMode === 'selected'. */
+  allowedDeviceIds?: string[];
+  /** Optional remembered device ID of the colocated relay VPS so self-matching survives unregistering from itself. */
+  hostDeviceId?: string;
 }
 
 export interface AppSettings {

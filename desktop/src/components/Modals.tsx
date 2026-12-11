@@ -24,6 +24,7 @@ import {
   Server,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   Trash2,
@@ -39,7 +40,15 @@ import {
 } from '../lib/connection';
 import { DetectedCert, DeviceInfo, RelayEnvInfo } from '../lib/protocol';
 import { isUnraidDevice } from '../lib/regions';
-import { RelayNodeStatus, resolveRelayList } from '../lib/relayClient';
+import {
+  computeKeepLoopbackForHost,
+  findSelfRelayEntry,
+  getDefaultNewHostRelays,
+  getRelaysForDevice,
+  normalizeRelayKey,
+  RelayNodeStatus,
+  resolveRelayList,
+} from '../lib/relayClient';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { HiddenDeviceRecord, isDeviceHidden, VaultSyncApi } from '../lib/vault';
 import { SyncSettingsPane } from './SyncSettingsPane';
@@ -222,9 +231,18 @@ function buildMacAgentDeployCommand(
 export interface HostRelayStatusSummary {
   id: string;
   name: string;
+  os?: string;
+  group?: string;
+  online?: boolean;
   connected: boolean;
+  hasKey?: boolean;
+  isRelayHost?: boolean;
+  selfRelayUrl?: string;
+  publicIp?: string;
+  hasDirectPort?: boolean;
   mountedCount: number;
   mountedNames: string[];
+  mountedUrls?: string[];
 }
 
 export interface HostUpgradeTarget {
@@ -241,6 +259,7 @@ export interface HostUpgradeTarget {
 interface SettingsModalProps {
   settings: AppSettings;
   initialTab?: SettingsTab;
+  initialExpandedRelayId?: string | null;
   latestReleaseVersion?: string;
   onLatestVersionFound?: (ver: string) => void;
   relayStatusById?: Record<string, RelayNodeStatus>;
@@ -253,8 +272,12 @@ interface SettingsModalProps {
   ) => Promise<AgentUpgradeOutcome>;
   onSyncRelaysToHosts?: (
     relays: RelayEntry[],
-    targetIds?: string[]
-  ) => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }>;
+    targetIds?: string[],
+    opts?: {
+      includeHeadless?: boolean;
+      onProgress?: (done: number, total: number, currentName: string) => void;
+    }
+  ) => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }>; warnings?: string[] }>;
   vaultSync?: VaultSyncApi;
   hiddenDevices?: Record<string, HiddenDeviceRecord>;
   onRestoreHiddenDevice?: (deviceId: string) => void;
@@ -271,6 +294,11 @@ function serializeRelaysForDiff(relays: RelayEntry[]): string {
         url: r.url.trim(),
         secret: r.secret,
         enabled: r.enabled,
+        scopeMode: r.scopeMode === 'selected' ? 'selected' : 'all',
+        allowedDeviceIds:
+          r.scopeMode === 'selected'
+            ? Array.from(new Set((r.allowedDeviceIds || []).filter(Boolean))).sort()
+            : [],
       }))
   );
 }
@@ -278,6 +306,7 @@ function serializeRelaysForDiff(relays: RelayEntry[]): string {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   initialTab = 'security',
+  initialExpandedRelayId = null,
   latestReleaseVersion = '',
   onLatestVersionFound,
   relayStatusById = {},
@@ -298,11 +327,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [appVersion, setAppVersion] = useState('1.2.0');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
-  const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>({});
+  const [expandedRelayIds, setExpandedRelayIds] = useState<Record<string, boolean>>(() =>
+    initialExpandedRelayId ? { [initialExpandedRelayId]: true } : {}
+  );
   const [copiedRelayCmdId, setCopiedRelayCmdId] = useState<string | null>(null);
   const [copiedNewAgentCmd, setCopiedNewAgentCmd] = useState(false);
   const [copiedAccess, setCopiedAccess] = useState(false);
   const [syncingRelays, setSyncingRelays] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{ done: number; total: number } | null>(null);
   const [syncJustSucceeded, setSyncJustSucceeded] = useState(false);
   const [relaySyncFeedback, setRelaySyncFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(
     null
@@ -334,8 +366,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!initialExpandedRelayId || activeTab !== 'relay') return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-relay-card-id="${CSS.escape(initialExpandedRelayId)}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [initialExpandedRelayId, activeTab]);
+
   const formRelays = form.relays || [];
   const enabledRelayCount = formRelays.filter((r) => r.enabled && r.url.trim()).length;
+  const defaultNewHostRelayCount = getDefaultNewHostRelays(formRelays).length;
+  const scopedOnlyRelayCount = enabledRelayCount - defaultNewHostRelayCount;
+
+  const connectedHostCount = connectedHosts.length;
+  const headlessSyncableCount = hostRelayStatuses.filter((h) => !h.connected && h.online && h.hasKey).length;
+  const missingKeyOnlineCount = hostRelayStatuses.filter((h) => !h.connected && h.online && !h.hasKey).length;
+  const totalSyncableHosts = Math.max(
+    connectedHostCount,
+    hostRelayStatuses.filter((h) => h.connected || (h.online && h.hasKey)).length
+  );
 
   const isDirty =
     serializeRelaysForDiff(formRelays) !== serializeRelaysForDiff(initialRelays) ||
@@ -376,14 +429,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }));
   };
 
+  const setRelayScopeMode = (id: string, mode: 'all' | 'selected') => {
+    setForm((prev) => ({
+      ...prev,
+      relays: (prev.relays || []).map((r) => {
+        if (r.id !== id) return r;
+        if (mode === 'all') {
+          const { scopeMode: _s, allowedDeviceIds: _a, ...rest } = r;
+          return rest;
+        }
+        return {
+          ...r,
+          scopeMode: 'selected',
+          allowedDeviceIds: Array.isArray(r.allowedDeviceIds) ? r.allowedDeviceIds : [],
+        };
+      }),
+    }));
+  };
+
+  const toggleRelayAllowedDevice = (relayId: string, deviceId: string) => {
+    setForm((prev) => ({
+      ...prev,
+      relays: (prev.relays || []).map((r) => {
+        if (r.id !== relayId) return r;
+        const cur = Array.isArray(r.allowedDeviceIds) ? r.allowedDeviceIds : [];
+        const exists = cur.includes(deviceId);
+        const nextIds = exists ? cur.filter((x) => x !== deviceId) : [...cur, deviceId];
+        return {
+          ...r,
+          scopeMode: 'selected',
+          allowedDeviceIds: nextIds,
+        };
+      }),
+    }));
+  };
+
+  const setRelayAllowedDevices = (relayId: string, deviceIds: string[]) => {
+    setForm((prev) => ({
+      ...prev,
+      relays: (prev.relays || []).map((r) =>
+        r.id === relayId ? { ...r, scopeMode: 'selected', allowedDeviceIds: Array.from(new Set(deviceIds)) } : r
+      ),
+    }));
+  };
+
   const buildCleanedForm = (): AppSettings => {
     const cleanedRelays = (form.relays || [])
       .filter((r) => r.url.trim() || r.secret.trim())
-      .map((r, i) => ({
-        ...r,
-        name: r.name.trim() || (i === 0 ? '主中转 VPS' : `备用中转 #${i + 1}`),
-        url: r.url.trim(),
-      }));
+      .map((r, i) => {
+        const cleanUrl = r.url.trim();
+        const urlKey = cleanUrl ? normalizeRelayKey(cleanUrl) : '';
+        const matchedSelfHost =
+          urlKey && !r.hostDeviceId
+            ? hostRelayStatuses.find(
+                (h) => h.selfRelayUrl && normalizeRelayKey(h.selfRelayUrl) === urlKey
+              )
+            : undefined;
+        const scopeMode: 'all' | 'selected' = r.scopeMode === 'selected' ? 'selected' : 'all';
+        const allowedDeviceIds =
+          scopeMode === 'selected'
+            ? Array.from(new Set((r.allowedDeviceIds || []).filter(Boolean)))
+            : undefined;
+        const hostDeviceId = r.hostDeviceId || matchedSelfHost?.id || undefined;
+        return {
+          id: r.id,
+          name: r.name.trim() || (i === 0 ? '主中转 VPS' : `备用中转 #${i + 1}`),
+          url: cleanUrl,
+          secret: r.secret,
+          enabled: r.enabled,
+          ...(scopeMode === 'selected' ? { scopeMode, allowedDeviceIds: allowedDeviceIds || [] } : {}),
+          ...(hostDeviceId ? { hostDeviceId } : {}),
+        };
+      });
     const firstEnabled = cleanedRelays.find((r) => r.enabled && r.url);
     return {
       ...form,
@@ -395,13 +512,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handlePushRelaysToConnected = async () => {
     if (!onSyncRelaysToHosts || syncingRelays) return;
-    if (connectedHosts.length === 0) {
-      setRelaySyncFeedback({ kind: 'info', text: '当前没有已连接的在线主机，请先在侧边栏连接主机后再点击一键推送。' });
+    if (totalSyncableHosts === 0) {
+      setRelaySyncFeedback({
+        kind: 'info',
+        text: '当前没有可同步的在线主机（已连接或已保存密钥），请先在侧边栏连接主机后再点击同步。',
+      });
       return;
     }
     const cleaned = buildCleanedForm();
     onSave(cleaned);
     setSyncingRelays(true);
+    setSyncProgress({ done: 0, total: totalSyncableHosts });
     setSyncJustSucceeded(false);
     if (syncSuccessTimerRef.current) {
       window.clearTimeout(syncSuccessTimerRef.current);
@@ -409,11 +530,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     setRelaySyncFeedback({
       kind: 'info',
-      text: `正在将已启用的中转配置加密推送到 ${connectedHosts.length} 台已连接主机...`,
+      text: `正在按各自中转范围策略加密推送至 ${totalSyncableHosts} 台在线主机（热加载免重启）...`,
     });
     try {
-      const res = await onSyncRelaysToHosts(cleaned.relays || []);
+      const res = await onSyncRelaysToHosts(cleaned.relays || [], undefined, {
+        includeHeadless: true,
+        onProgress: (done, total) => setSyncProgress({ done, total }),
+      });
       const nowStr = new Date().toTimeString().slice(0, 8);
+      const warnSuffix =
+        res.warnings && res.warnings.length > 0 ? `；提示：${res.warnings.join('；')}` : '';
       if (res.failed.length === 0) {
         setSyncJustSucceeded(true);
         syncSuccessTimerRef.current = window.setTimeout(() => {
@@ -422,13 +548,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         }, 2500);
         setRelaySyncFeedback({
           kind: 'ok',
-          text: `已同步并热加载至 ${res.succeeded.join('、')}（${nowStr} · 无需重启）`,
+          text: `已同步并热加载至 ${res.succeeded.length} 台主机（${res.succeeded.join('、')} · ${nowStr}）${warnSuffix}`,
         });
       } else if (res.succeeded.length > 0) {
         const failDetail = res.failed.map((f) => `${f.name}（${f.error}）`).join('；');
         setRelaySyncFeedback({
           kind: 'err',
-          text: `部分成功（${nowStr}）：${res.succeeded.join('、')} 已生效；失败：${failDetail}`,
+          text: `部分成功（${nowStr}）：${res.succeeded.join('、')} 已生效；失败：${failDetail}${warnSuffix}`,
         });
       } else {
         const failDetail = res.failed.map((f) => `${f.name}（${f.error}）`).join('；');
@@ -436,12 +562,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     } finally {
       setSyncingRelays(false);
+      setSyncProgress(null);
     }
   };
 
   const handleCopyNewAgentCmd = async () => {
     const cleaned = buildCleanedForm();
-    const cmd = buildNewAgentDeployCommand(cleaned.relays || [], cleaned.githubRepo);
+    const defaultRelays = getDefaultNewHostRelays(cleaned.relays || []);
+    const cmd = buildNewAgentDeployCommand(defaultRelays, cleaned.githubRepo);
     try {
       if (window.wangcontrol?.writeClipboard) {
         await window.wangcontrol.writeClipboard(cmd);
@@ -1041,9 +1169,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       const missingSec = entry.enabled && hasUrl && !entry.secret.trim();
                       const isExpanded = Boolean(expandedRelayIds[entry.id]);
                       const displayHost = entry.url.trim().replace(/^wss?:\/\//i, '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+                      const isScoped = entry.scopeMode === 'selected';
+                      const allowedIds = Array.isArray(entry.allowedDeviceIds) ? entry.allowedDeviceIds : [];
+                      const selectedHostNames = allowedIds
+                        .map((id) => hostRelayStatuses.find((h) => h.id === id)?.name || id)
+                        .filter(Boolean);
+                      const entryUrlKey = entry.url.trim() ? normalizeRelayKey(entry.url) : '';
+                      const selfHost = hostRelayStatuses.find((h) => {
+                        if (entry.hostDeviceId && h.id === entry.hostDeviceId) return true;
+                        if (entryUrlKey && h.selfRelayUrl && normalizeRelayKey(h.selfRelayUrl) === entryUrlKey) {
+                          return true;
+                        }
+                        if (h.isRelayHost && entry.name.trim() && h.name.trim().toLowerCase() === entry.name.trim().toLowerCase()) {
+                          return true;
+                        }
+                        return false;
+                      });
+                      const selfUnchecked = Boolean(isScoped && selfHost && !allowedIds.includes(selfHost.id));
+                      const selfSafetyGuard = selfUnchecked && selfHost
+                        ? computeKeepLoopbackForHost(
+                            formRelays,
+                            {
+                              id: selfHost.id,
+                              name: selfHost.name,
+                              public_ip: selfHost.publicIp,
+                              lan_port: selfHost.hasDirectPort ? 17890 : 0,
+                              is_relay_host: true,
+                              self_relay_url: selfHost.selfRelayUrl || entryUrlKey,
+                            },
+                            Boolean(selfHost.hasDirectPort)
+                          ).blockedBySafetyGuard
+                        : false;
                       return (
                         <div
                           key={entry.id}
+                          data-relay-card-id={entry.id}
                           className={`settings-group-card relay-entry-card ${isExpanded ? 'is-expanded' : 'is-collapsed'} ${!entry.enabled ? 'is-disabled' : ''}`}
                         >
                           <div
@@ -1057,7 +1217,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 toggleRelayExpanded(entry.id);
                               }
                             }}
-                            title={isExpanded ? '点击收起详情' : '点击展开编辑地址、密钥与部署命令'}
+                            title={isExpanded ? '点击收起详情' : '点击展开编辑地址、密钥、服务主机范围与部署命令'}
                           >
                             <div className="relay-entry-row-left">
                               <span className="relay-chevron">
@@ -1077,6 +1237,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               className="relay-entry-head-actions"
                               onClick={(e) => e.stopPropagation()}
                             >
+                              <button
+                                type="button"
+                                className={`relay-scope-pill ${isScoped ? 'is-scoped' : 'is-all'}`}
+                                onClick={() => setExpandedRelayIds((prev) => ({ ...prev, [entry.id]: true }))}
+                                title={
+                                  isScoped
+                                    ? selectedHostNames.length > 0
+                                      ? `仅服务指定主机（${selectedHostNames.length} 台）：${selectedHostNames.join('、')}`
+                                      : '仅指定主机（尚未勾选任何主机，点击展开选择）'
+                                    : '服务全部主机（点击展开可改为仅指定主机）'
+                                }
+                              >
+                                {isScoped ? (allowedIds.length > 0 ? `仅 ${allowedIds.length} 台` : '未指定') : '全部'}
+                              </button>
                               {missingSec ? (
                                 <span className="relay-live-pill warn" title="尚未填写中转密钥，点击展开填写或自动生成">
                                   <span className="dot warn" />
@@ -1195,6 +1369,107 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 )}
                               </div>
 
+                              <div className="relay-scope-box">
+                                <div className="relay-scope-header">
+                                  <div className="relay-scope-title">
+                                    <SlidersHorizontal size={12} color="#60a5fa" />
+                                    <span>服务主机范围</span>
+                                  </div>
+                                  <div className="relay-scope-seg" role="radiogroup" aria-label="服务主机范围">
+                                    <button
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={!isScoped}
+                                      className={`relay-scope-seg-btn ${!isScoped ? 'active' : ''}`}
+                                      onClick={() => setRelayScopeMode(entry.id, 'all')}
+                                    >
+                                      全部主机
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={isScoped}
+                                      className={`relay-scope-seg-btn ${isScoped ? 'active' : ''}`}
+                                      onClick={() => setRelayScopeMode(entry.id, 'selected')}
+                                    >
+                                      仅指定主机
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {!isScoped ? (
+                                  <div className="relay-scope-desc">
+                                    默认挂载到全部主机；如需把此中转单独分给他人（例如只暴露某 1 台电脑）或分流流量，请切换为「仅指定主机」。
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="relay-scope-subrow">
+                                      <span className="relay-scope-count">
+                                        已选 {allowedIds.length} / {hostRelayStatuses.length} 台（未勾选主机同步后将从此中转隐身）
+                                      </span>
+                                      {hostRelayStatuses.length > 0 && (
+                                        <div className="relay-scope-quick-actions">
+                                          <button
+                                            type="button"
+                                            className="relay-scope-link-btn"
+                                            onClick={() =>
+                                              setRelayAllowedDevices(
+                                                entry.id,
+                                                hostRelayStatuses.map((h) => h.id)
+                                              )
+                                            }
+                                          >
+                                            全选
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="relay-scope-link-btn"
+                                            onClick={() => setRelayAllowedDevices(entry.id, [])}
+                                          >
+                                            清空
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {hostRelayStatuses.length === 0 ? (
+                                      <div className="relay-scope-desc">
+                                        当前尚未发现被控主机；等主机上线后可在此勾选允许接入此中转的设备。
+                                      </div>
+                                    ) : (
+                                      <div className="relay-scope-host-grid">
+                                        {hostRelayStatuses.map((h) => {
+                                          const checked = allowedIds.includes(h.id);
+                                          const isSelf = Boolean(selfHost && selfHost.id === h.id);
+                                          return (
+                                            <button
+                                              key={h.id}
+                                              type="button"
+                                              className={`relay-scope-host-btn ${checked ? 'selected' : ''}`}
+                                              onClick={() => toggleRelayAllowedDevice(entry.id, h.id)}
+                                              title={`${h.name}${isSelf ? '（本中转所在 VPS）' : ''}${h.online ? ' · 在线' : ' · 离线'}`}
+                                            >
+                                              <span className={`dot ${h.online ? 'online' : 'offline'}`} />
+                                              <span className="relay-scope-host-name">{h.name}</span>
+                                              {isSelf && <span className="relay-scope-self-tag">本机</span>}
+                                              {checked && <Check size={11} className="relay-scope-check" />}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+
+                                    {selfUnchecked && selfHost && (
+                                      <div className={`relay-scope-self-note ${selfSafetyGuard ? 'warn' : 'info'}`}>
+                                        {selfSafetyGuard
+                                          ? `⚠ 本机「${selfHost.name}」目前无其他可用中转或直连端口，同步时会自动保留本机以防失联。`
+                                          : `本机「${selfHost.name}」未勾选：同步后也将从此中转名录隐身，仍可通过其他中转或公网直连正常管理。`}
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+
                               {(() => {
                                 const targetHint = describeRelayDeployTarget(entry.url);
                                 return (
@@ -1240,18 +1515,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="settings-group-title" style={{ marginBottom: 3 }}>
                           <Send size={13} color="#60a5fa" />
-                          <span>一键同步中转到已连接主机</span>
+                          <span>应用并同步中转策略到全部在线主机</span>
                         </div>
                         <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
-                          {connectedHosts.length > 0
-                            ? `当前在线已连接 ${connectedHosts.length} 台：${connectedHosts.map((h) => h.name).join('、')}（免敲命令，热加载即时生效）`
-                            : '先在侧边栏连接你的 Windows / Ubuntu 主机后，点此即可把上方中转列表一键下发，无需手动敲命令。'}
+                          {totalSyncableHosts > 0
+                            ? `可同步 ${totalSyncableHosts} 台在线主机（已打开标签 ${connectedHostCount} 台 · 后台静默同步 ${headlessSyncableCount} 台），按上方范围精准下发并清理多余节点，免重启即时生效${missingKeyOnlineCount > 0 ? `；另有 ${missingKeyOnlineCount} 台未保存密钥` : ''}。`
+                            : '请先在侧边栏连接主机并保存访问密钥，点此即可把上方中转与主机分配策略一键下发到全部在线主机。'}
                         </div>
                       </div>
                       <button
                         type="button"
                         className={`btn btn-sm ${syncJustSucceeded ? 'relay-sync-btn succeeded' : 'btn-primary relay-sync-btn'}`}
-                        disabled={syncingRelays || connectedHosts.length === 0}
+                        disabled={syncingRelays || totalSyncableHosts === 0}
                         onClick={() => void handlePushRelaysToConnected()}
                       >
                         {syncJustSucceeded ? (
@@ -1263,10 +1538,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <>
                             <RefreshCw size={12} className={syncingRelays ? 'spin' : ''} />
                             {syncingRelays
-                              ? '同步中...'
-                              : connectedHosts.length > 0
-                              ? `一键同步 (${connectedHosts.length}台)`
-                              : '暂无在线主机'}
+                              ? syncProgress && syncProgress.total > 0
+                                ? `同步中 ${syncProgress.done}/${syncProgress.total}`
+                                : '同步中...'
+                              : totalSyncableHosts > 0
+                              ? `应用并同步 (${totalSyncableHosts}台)`
+                              : '暂无可同步主机'}
                           </>
                         )}
                       </button>
@@ -1284,15 +1561,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span className="relay-host-chips-label">实时挂载状态</span>
                         <div className="relay-host-chips">
                           {hostRelayStatuses.map((h) => {
-                            const isFull = h.mountedCount >= enabledRelayCount;
+                            const expectedEntries = getRelaysForDevice(formRelays, h.id);
+                            const expectedKeys = new Set(
+                              expectedEntries.map((r) => normalizeRelayKey(r.url)).filter(Boolean)
+                            );
+                            if (h.isRelayHost) {
+                              const selfEntry = findSelfRelayEntry(formRelays, {
+                                id: h.id,
+                                name: h.name,
+                                public_ip: h.publicIp,
+                                is_relay_host: h.isRelayHost,
+                                self_relay_url: h.selfRelayUrl,
+                              });
+                              const selfKey = h.selfRelayUrl
+                                ? normalizeRelayKey(h.selfRelayUrl)
+                                : selfEntry?.url.trim()
+                                ? normalizeRelayKey(selfEntry.url)
+                                : '';
+                              if (selfKey && selfEntry?.enabled) {
+                                const { keepLoopback } = computeKeepLoopbackForHost(
+                                  formRelays,
+                                  {
+                                    id: h.id,
+                                    name: h.name,
+                                    public_ip: h.publicIp,
+                                    lan_port: h.hasDirectPort ? 17890 : 0,
+                                    is_relay_host: true,
+                                    self_relay_url: selfKey,
+                                  },
+                                  Boolean(h.hasDirectPort)
+                                );
+                                if (keepLoopback) expectedKeys.add(selfKey);
+                              }
+                            }
+                            const mountedSet = new Set((h.mountedUrls || []).filter(Boolean));
+                            const hasMissing = Array.from(expectedKeys).some((k) => !mountedSet.has(k));
+                            const hasExtra = Array.from(mountedSet).some((k) => !expectedKeys.has(k));
+                            const isMatched = !hasMissing && !hasExtra;
+                            const expectedCount = expectedKeys.size;
+                            const expectedNames = Array.from(expectedKeys).map((k) => {
+                              const found = formRelays.find((r) => r.url.trim() && normalizeRelayKey(r.url) === k);
+                              return found?.name.trim() || k;
+                            });
                             return (
                               <span
                                 key={h.id}
-                                className={`relay-host-chip ${isFull ? 'is-full' : 'is-partial'}`}
+                                className={`relay-host-chip ${isMatched ? 'is-full' : 'is-partial'}`}
                                 title={
-                                  h.mountedNames.length > 0
-                                    ? `${h.name} 已在线挂载 ${h.mountedCount}/${enabledRelayCount} 台中转：${h.mountedNames.join('、')}`
-                                    : `${h.name} 暂未在中转 VPS 上线`
+                                  isMatched
+                                    ? `${h.name} 已按策略挂载 ${h.mountedCount}/${expectedCount} 台中转${h.mountedNames.length ? `：${h.mountedNames.join('、')}` : ''}`
+                                    : `${h.name} 待同步：当前已挂载 ${h.mountedNames.length ? h.mountedNames.join('、') : '无'} → 策略目标 ${expectedNames.length ? expectedNames.join('、') : '无'}`
                                 }
                               >
                                 <span className="relay-host-chip-name">{h.name}</span>
@@ -1301,16 +1619,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     · {h.mountedNames.join(' / ')}
                                   </span>
                                 ) : (
-                                  <span className="relay-host-chip-ratio">0/{enabledRelayCount}</span>
+                                  <span className="relay-host-chip-ratio">0/{expectedCount}</span>
                                 )}
-                                {isFull ? (
+                                {isMatched ? (
                                   <Check size={11} style={{ flexShrink: 0 }} />
                                 ) : (
-                                  h.mountedNames.length > 0 && (
-                                    <span className="relay-host-chip-ratio">
-                                      {h.mountedCount}/{enabledRelayCount}
-                                    </span>
-                                  )
+                                  <span className="relay-host-chip-ratio">
+                                    {h.mountedCount}→{expectedCount}
+                                  </span>
                                 )}
                               </span>
                             );
@@ -1330,14 +1646,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <span>接入新的普通被控 VPS</span>
                         </div>
                         <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
-                          免域名、免证书：复制命令粘贴到新 Ubuntu / Debian VPS 执行，默认优先公网直连（TCP 17890 全程端到端加密），不通时自动通过上方 {enabledRelayCount} 台中转兜底
+                          {defaultNewHostRelayCount > 0
+                            ? `免域名、免证书：复制命令粘贴到新 Ubuntu / Debian VPS 执行，默认优先公网直连（TCP 17890 全程端到端加密），不通时自动通过 ${defaultNewHostRelayCount} 台全局中转兜底${scopedOnlyRelayCount > 0 ? `（已自动跳过 ${scopedOnlyRelayCount} 台仅指定主机专用中转）` : ''}`
+                            : `当前 ${scopedOnlyRelayCount} 台中转均设为「仅指定主机」，新接入命令将仅启用公网直连，稍后可按需勾选加入指定中转。`}
                         </div>
                       </div>
                       <button
                         type="button"
                         className={`btn btn-sm relay-agent-cmd-btn ${copiedNewAgentCmd ? 'copied' : ''}`}
                         onClick={() => void handleCopyNewAgentCmd()}
-                        title="复制自动挂载所有已启用中转的被控端一键安装命令"
+                        title="复制自动挂载全局中转的被控端一键安装命令"
                       >
                         {copiedNewAgentCmd ? (
                           <>
@@ -1661,6 +1979,13 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
     [enabledRelays]
   );
 
+  const defaultNewRelays = React.useMemo(
+    () => getDefaultNewHostRelays(activeRelays),
+    [activeRelays]
+  );
+
+  const scopedOnlyCount = activeRelays.length - defaultNewRelays.length;
+
   const [mode, setMode] = useState<'vps' | 'unraid' | 'macos' | 'lan'>(
     initialMode || (activeRelays.length > 0 ? 'vps' : 'lan')
   );
@@ -1693,33 +2018,33 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
   const vpsJoinCommand = React.useMemo(
     () =>
-      buildNewAgentDeployCommand(activeRelays, githubRepo, {
+      buildNewAgentDeployCommand(defaultNewRelays, githubRepo, {
         name: vpsName,
         accessSecret: vpsSecret,
         group: 'Overseas VPS',
       }),
-    [activeRelays, githubRepo, vpsName, vpsSecret]
+    [defaultNewRelays, githubRepo, vpsName, vpsSecret]
   );
 
   const unraidJoinCommand = React.useMemo(
     () =>
-      buildUnraidDeployCommand(activeRelays, githubRepo, {
+      buildUnraidDeployCommand(defaultNewRelays, githubRepo, {
         name: unraidName,
         accessSecret: unraidSecret,
         group: 'Unraid',
       }),
-    [activeRelays, githubRepo, unraidName, unraidSecret]
+    [defaultNewRelays, githubRepo, unraidName, unraidSecret]
   );
 
   const macJoinCommand = React.useMemo(
     () =>
-      buildMacAgentDeployCommand(activeRelays, githubRepo, {
+      buildMacAgentDeployCommand(defaultNewRelays, githubRepo, {
         name: macName,
         accessSecret: macSecret,
         group: 'Home LAN',
         virtualDisplay: macVirtualDisplay,
       }),
-    [activeRelays, githubRepo, macName, macSecret, macVirtualDisplay]
+    [defaultNewRelays, githubRepo, macName, macSecret, macVirtualDisplay]
   );
 
   const handleCopyMacCmd = async () => {
@@ -1881,12 +2206,21 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
               <>
                 <div className="settings-group-card" style={{ marginBottom: 12 }}>
                   <div className="vps-relay-pill-list">
-                    <span className="vps-relay-pill-label">自动挂载中转（{activeRelays.length} 台容灾）：</span>
-                    {activeRelays.map((r, i) => (
+                    <span className="vps-relay-pill-label">
+                      {defaultNewRelays.length > 0
+                        ? `自动挂载中转（${defaultNewRelays.length} 台全局容灾）：`
+                        : '当前全部中转均设为「仅指定主机」（新主机默认仅公网直连）：'}
+                    </span>
+                    {defaultNewRelays.map((r, i) => (
                       <span key={r.id} className="badge badge-blue">
                         {r.name.trim() || `中转 #${i + 1}`}
                       </span>
                     ))}
+                    {scopedOnlyCount > 0 && (
+                      <span className="badge badge-muted" title="仅指定主机的专用中转不会自动写入新主机安装命令">
+                        已跳过 {scopedOnlyCount} 台专用中转
+                      </span>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
@@ -1981,18 +2315,23 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
             </div>
 
             <div className="settings-group-card" style={{ marginBottom: 12 }}>
-              {activeRelays.length > 0 ? (
+              {defaultNewRelays.length > 0 ? (
                 <div className="vps-relay-pill-list">
-                  <span className="vps-relay-pill-label">自动挂载中转（{activeRelays.length} 台穿透，免公网 IP）：</span>
-                  {activeRelays.map((r, i) => (
+                  <span className="vps-relay-pill-label">自动挂载中转（{defaultNewRelays.length} 台穿透，免公网 IP）：</span>
+                  {defaultNewRelays.map((r, i) => (
                     <span key={r.id} className="badge badge-blue">
                       {r.name.trim() || `中转 #${i + 1}`}
                     </span>
                   ))}
+                  {scopedOnlyCount > 0 && (
+                    <span className="badge badge-muted">已跳过 {scopedOnlyCount} 台专用中转</span>
+                  )}
                 </div>
               ) : (
                 <div className="field-hint" style={{ marginTop: 0, marginBottom: 8 }}>
-                  当前未配置中转 VPS，将仅启用局域网直连；如需远程连朋友家 UNRAID，建议先配置 1 台中转节点。
+                  {scopedOnlyCount > 0
+                    ? `当前 ${scopedOnlyCount} 台中转均设为「仅指定主机」，新 UNRAID 暂仅启用局域网直连，上线后可按需在中转设置中勾选。`
+                    : '当前未配置中转 VPS，将仅启用局域网直连；如需远程连朋友家 UNRAID，建议先配置 1 台中转节点。'}
                 </div>
               )}
 
@@ -2083,18 +2422,23 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
             </div>
 
             <div className="settings-group-card" style={{ marginBottom: 12 }}>
-              {activeRelays.length > 0 ? (
+              {defaultNewRelays.length > 0 ? (
                 <div className="vps-relay-pill-list">
-                  <span className="vps-relay-pill-label">自动挂载中转（{activeRelays.length} 台穿透，局域网仍优先直连）：</span>
-                  {activeRelays.map((r, i) => (
+                  <span className="vps-relay-pill-label">自动挂载中转（{defaultNewRelays.length} 台穿透，局域网仍优先直连）：</span>
+                  {defaultNewRelays.map((r, i) => (
                     <span key={r.id} className="badge badge-blue">
                       {r.name.trim() || `中转 #${i + 1}`}
                     </span>
                   ))}
+                  {scopedOnlyCount > 0 && (
+                    <span className="badge badge-muted">已跳过 {scopedOnlyCount} 台专用中转</span>
+                  )}
                 </div>
               ) : (
                 <div className="field-hint" style={{ marginTop: 0, marginBottom: 8 }}>
-                  当前未配置中转 VPS，将自动启用局域网直连发现；如需外网远程连回这台 Mac，建议先配置至少 1 台中转节点。
+                  {scopedOnlyCount > 0
+                    ? `当前 ${scopedOnlyCount} 台中转均设为「仅指定主机」，新 Mac 将优先局域网直连，上线后可按需在中转设置中勾选。`
+                    : '当前未配置中转 VPS，将自动启用局域网直连发现；如需外网远程连回这台 Mac，建议先配置至少 1 台中转节点。'}
                 </div>
               )}
 

@@ -116,7 +116,10 @@ interface RemoteWorkspaceProps {
     connected: boolean,
     rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null,
     syncRelaysFn?:
-      | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
+      | ((
+          relays: Array<{ url: string; secret: string }>,
+          keepLoopback?: boolean
+        ) => Promise<{ ok: boolean; message?: string; error?: string }>)
       | null,
     tabId?: string,
     routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
@@ -1121,7 +1124,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   );
 
   const syncRemoteRelays = useCallback(
-    (relays: Array<{ url: string; secret: string }>): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    (
+      relays: Array<{ url: string; secret: string }>,
+      keepLoopback = true
+    ): Promise<{ ok: boolean; message?: string; error?: string }> => {
       const sess = sessionRef.current;
       if (!sess) {
         return Promise.resolve({ ok: false, error: '当前未连接到远程主机' });
@@ -1136,11 +1142,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           clearTimeout(timer);
           const rawErr = resp.error || '';
           const friendlyErr = rawErr.includes('unsupported control op')
-            ? '被控端版本较旧，请先点顶部工具栏「升级」升至 v0.6.15 后即可一键同步'
+            ? '被控端版本较旧，请先点顶部工具栏「升级」升至最新版后即可一键同步'
             : rawErr;
           resolve({ ok: resp.ok, message: resp.message, error: friendlyErr || undefined });
         });
-        sess.requestSyncRelays(reqId, relays, true);
+        sess.requestSyncRelays(reqId, relays, keepLoopback);
       });
     },
     []

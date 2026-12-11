@@ -12,12 +12,23 @@ import {
   runHeadlessAgentUpgrade,
   runHeadlessInspectRelayEnv,
   runHeadlessRelayRoleSwitch,
+  runHeadlessRelaySync,
   runHeadlessSelfUninstall,
   runHeadlessSetProbeTargets,
   TransportKind,
 } from './lib/connection';
 import { isHomeLanDevice, isUnraidDevice } from './lib/regions';
-import { getEnabledRelays, MultiRelayPool, normalizeRelayKey, RelayNodeStatus, resolveRelayList, VaultUpdateNotice } from './lib/relayClient';
+import {
+  computeKeepLoopbackForHost,
+  findSelfRelayEntry,
+  getEnabledRelays,
+  getRelaysForDevice,
+  MultiRelayPool,
+  normalizeRelayKey,
+  RelayNodeStatus,
+  resolveRelayList,
+  VaultUpdateNotice,
+} from './lib/relayClient';
 import {
   applyVaultPayload,
   collectLocalVaultPayload,
@@ -232,6 +243,7 @@ export const App: React.FC = () => {
   const [lanTelemetryById, setLanTelemetryById] = useState<Record<string, DeviceTelemetry>>({});
   const [lanProbesById, setLanProbesById] = useState<Record<string, LanProbeStatus>>({});
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
+  const [settingsInitialRelayId, setSettingsInitialRelayId] = useState<string | null>(null);
   const [addManualMode, setAddManualMode] = useState<'vps' | 'unraid' | 'macos' | 'lan' | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{
     device: DeviceInfo;
@@ -259,7 +271,10 @@ export const App: React.FC = () => {
       {
         deviceId: string;
         rotateFn: (newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
-        syncRelaysFn?: (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>;
+        syncRelaysFn?: (
+          relays: Array<{ url: string; secret: string }>,
+          keepLoopback?: boolean
+        ) => Promise<{ ok: boolean; message?: string; error?: string }>;
         upgradeFn?: (repo: string, token: string, force?: boolean) => Promise<AgentUpgradeOutcome>;
         renameFn?: (newName: string) => Promise<AgentRenameOutcome>;
         relayRoleFn?: (opts: {
@@ -288,7 +303,10 @@ export const App: React.FC = () => {
   const remoteSyncRelaysMapRef = useRef<
     Map<
       string,
-      (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>
+      (
+        relays: Array<{ url: string; secret: string }>,
+        keepLoopback?: boolean
+      ) => Promise<{ ok: boolean; message?: string; error?: string }>
     >
   >(new Map());
   const remoteUpgradeMapRef = useRef<
@@ -359,7 +377,10 @@ export const App: React.FC = () => {
       connected: boolean,
       rotateFn: ((newSecret: string) => Promise<{ ok: boolean; message?: string; error?: string }>) | null,
       syncRelaysFn?:
-        | ((relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>)
+        | ((
+            relays: Array<{ url: string; secret: string }>,
+            keepLoopback?: boolean
+          ) => Promise<{ ok: boolean; message?: string; error?: string }>)
         | null,
       tabId?: string,
       routeInfo?: { transport?: TransportKind; relayName?: string; relayUrl?: string },
@@ -407,7 +428,10 @@ export const App: React.FC = () => {
       >();
       const nextSync = new Map<
         string,
-        (relays: Array<{ url: string; secret: string }>) => Promise<{ ok: boolean; message?: string; error?: string }>
+        (
+          relays: Array<{ url: string; secret: string }>,
+          keepLoopback?: boolean
+        ) => Promise<{ ok: boolean; message?: string; error?: string }>
       >();
       const nextUpgrade = new Map<
         string,
@@ -1920,11 +1944,23 @@ export const App: React.FC = () => {
         .map((d) => ({
           id: d.id,
           name: d.name,
+          os: d.os,
+          group: d.group,
+          online: Boolean(d.online),
           connected: connectedDeviceIds.includes(d.id),
+          hasKey: Boolean(deviceSecrets[d.id] || d.access_secret),
+          isRelayHost: Boolean(d.is_relay_host || d.self_relay_url),
+          selfRelayUrl: d.self_relay_url || '',
+          publicIp: d.public_ip || '',
+          hasDirectPort: Boolean(
+            directEndpoints[d.id] ||
+              ((d.lan_port || 0) > 0 && ((d.public_ip || '').trim() || (d.ipv6s || []).some(Boolean)))
+          ),
           mountedCount: (d.relay_endpoints || []).length,
           mountedNames: (d.relay_endpoints || []).map((r) => r.name || r.url),
+          mountedUrls: (d.relay_endpoints || []).map((r) => normalizeRelayKey(r.url)).filter(Boolean),
         })),
-    [allDevices, connectedDeviceIds]
+    [allDevices, connectedDeviceIds, deviceSecrets, directEndpoints]
   );
 
   const hostUpgradeTargets = useMemo(() => {
@@ -2025,48 +2061,190 @@ export const App: React.FC = () => {
   const handleSyncRelaysToHosts = useCallback(
     async (
       relays: RelayEntry[],
-      targetIds?: string[]
-    ): Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }> }> => {
-      const payload = relays
-        .filter((r) => r.enabled && r.url.trim())
-        .map((r) => ({ url: r.url.trim(), secret: r.secret }));
-      const ids = targetIds && targetIds.length > 0 ? targetIds : Array.from(remoteSyncRelaysMapRef.current.keys());
+      targetIds?: string[],
+      opts?: {
+        includeHeadless?: boolean;
+        onProgress?: (done: number, total: number, currentName: string) => void;
+      }
+    ): Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }>; warnings?: string[] }> => {
+      const includeHeadless = Boolean(opts?.includeHeadless);
+      let ids: string[];
+      if (targetIds && targetIds.length > 0) {
+        ids = Array.from(new Set(targetIds));
+      } else if (includeHeadless) {
+        const idSet = new Set<string>(remoteSyncRelaysMapRef.current.keys());
+        for (const d of allDevices) {
+          if (d.source === 'manual' || !d.online) continue;
+          if (deviceSecrets[d.id] || d.access_secret) {
+            idSet.add(d.id);
+          }
+        }
+        ids = Array.from(idSet);
+      } else {
+        ids = Array.from(remoteSyncRelaysMapRef.current.keys());
+      }
+
+      // Build union of current + incoming enabled relays so headless dial can still reach hosts
+      // currently mounted on a relay that is about to be removed.
+      const dialRelayMap = new Map<string, { url: string; secret: string; name?: string }>();
+      for (const r of [...enabledRelays, ...relays]) {
+        if (!r.enabled || !r.url.trim()) continue;
+        const k = normalizeRelayKey(r.url);
+        if (!k) continue;
+        dialRelayMap.set(k, { url: r.url.trim(), secret: r.secret, name: r.name });
+      }
+      const dialRelays = Array.from(dialRelayMap.values());
+
       const succeeded: string[] = [];
       const failed: Array<{ name: string; error: string }> = [];
+      const warnings: string[] = [];
+      let completedCount = 0;
 
-      await Promise.all(
-        ids.map(async (id) => {
-          const devMatch = allDevices.find((d) => d.id === id);
-          const devName =
-            devMatch?.name ||
-            tabs.find((t) => t.device.id === id)?.device.name ||
-            id;
-          const fn = remoteSyncRelaysMapRef.current.get(id);
-          if (!fn) {
-            failed.push({ name: devName, error: '主机未连接' });
-            return;
-          }
-          // Skip a relay VPS's own public URL since keepLoopback preserves its zero-hop 127.0.0.1 link
-          const selfKey = devMatch?.self_relay_url || '';
-          const perHostPayload = selfKey
-            ? payload.filter((r) => normalizeRelayKey(r.url) !== selfKey)
-            : payload;
+      const syncOne = async (id: string) => {
+        const devMatch = allDevices.find((d) => d.id === id);
+        const devName =
+          devMatch?.name ||
+          tabs.find((t) => t.device.id === id)?.device.name ||
+          id;
+
+        const allowedRelays = getRelaysForDevice(relays, id);
+        const selfEntry = devMatch ? findSelfRelayEntry(relays, devMatch) : undefined;
+        const selfKey = devMatch?.self_relay_url
+          ? normalizeRelayKey(devMatch.self_relay_url)
+          : selfEntry?.url.trim()
+          ? normalizeRelayKey(selfEntry.url)
+          : '';
+        const { keepLoopback, blockedBySafetyGuard } = devMatch
+          ? computeKeepLoopbackForHost(relays, devMatch, Boolean(directEndpoints[id]))
+          : { keepLoopback: true, blockedBySafetyGuard: false };
+
+        const mountedKeys = new Set(
+          (devMatch?.relay_endpoints || []).map((ep) => normalizeRelayKey(ep.url)).filter(Boolean)
+        );
+        const mountedSelf = Boolean(selfKey && mountedKeys.has(selfKey));
+
+        // When keepLoopback is true AND the relay host is ALREADY mounted on its own local 127.0.0.1
+        // loopback, omit its public self URL so we don't duplicate a second connection.
+        // When keepLoopback is false, also omit selfKey so it actually disconnects from its own relay.
+        // When keepLoopback is true AND NOT currently mounted on selfKey (re-enabling after removal),
+        // INCLUDE selfKey so the agent re-registers onto its own relay cleanly!
+        const perHostPayload = allowedRelays
+          .map((r) => ({ url: r.url.trim(), secret: r.secret }))
+          .filter((r) => {
+            if (!selfKey) return true;
+            const k = normalizeRelayKey(r.url);
+            if (k !== selfKey) return true;
+            if (!keepLoopback) return false;
+            return !mountedSelf;
+          });
+
+        const effectiveHasRelay = perHostPayload.length > 0 || Boolean(selfKey && keepLoopback && mountedSelf);
+        const hasLan = Boolean((devMatch?.lan_ips || []).some((ip) => ip && !ip.startsWith('127.')));
+        const hasDirect = Boolean(
+          directEndpoints[id] ||
+            ((devMatch?.lan_port || 0) > 0 &&
+              ((devMatch?.public_ip || '').trim() || (devMatch?.ipv6s || []).some(Boolean)))
+        );
+        if (!effectiveHasRelay && !hasLan && !hasDirect) {
+          failed.push({ name: devName, error: '安全保护：至少保留 1 台中转或公网直连，避免主机失联' });
+          completedCount += 1;
+          opts?.onProgress?.(completedCount, ids.length, devName);
+          return;
+        }
+
+        const fn = remoteSyncRelaysMapRef.current.get(id);
+        let ok = false;
+        let errMsg = '';
+        if (fn) {
           try {
-            const res = await fn(perHostPayload);
-            if (res.ok) {
-              succeeded.push(devName);
-            } else {
-              failed.push({ name: devName, error: res.error || '同步失败' });
-            }
+            const res = await fn(perHostPayload, keepLoopback);
+            ok = res.ok;
+            errMsg = res.error || '同步失败';
           } catch (e) {
-            failed.push({ name: devName, error: e instanceof Error ? e.message : String(e) });
+            errMsg = e instanceof Error ? e.message : String(e);
           }
-        })
-      );
+        } else if (includeHeadless && devMatch) {
+          const sec = deviceSecrets[id] || devMatch.access_secret || '';
+          if (!sec) {
+            errMsg = '尚未保存访问密钥';
+          } else {
+            const res = await runHeadlessRelaySync({
+              device: devMatch,
+              accessSecret: sec,
+              dialRelayUrl: settings.relayUrl,
+              dialRelaySecret: settings.relaySecret,
+              dialRelays,
+              directEndpoint: directEndpoints[id] || undefined,
+              relayLatencyByUrl,
+              targetRelays: perHostPayload,
+              keepLoopback,
+            });
+            ok = res.ok;
+            errMsg = res.error || '后台同步失败';
+          }
+        } else {
+          errMsg = '主机未连接';
+        }
 
-      return { succeeded, failed };
+        if (ok) {
+          succeeded.push(devName);
+          if (blockedBySafetyGuard) {
+            warnings.push(`「${devName}」无其他可用线路，已自动保留本机中转防失联`);
+          }
+          // Purge removed relays after giving the agent ~350ms to stop its old relay loop,
+          // so offline ghost entries disappear immediately for both local & shared clients!
+          const expectedKeySet = new Set(perHostPayload.map((r) => normalizeRelayKey(r.url)));
+          if (keepLoopback && selfKey && mountedSelf) {
+            expectedKeySet.add(selfKey);
+          }
+          const removedRelays = dialRelays.filter((r) => {
+            const k = normalizeRelayKey(r.url);
+            if (!k || expectedKeySet.has(k)) return false;
+            return mountedKeys.has(k) || (selfKey === k && !keepLoopback);
+          });
+          if (removedRelays.length > 0) {
+            await new Promise((resolve) => window.setTimeout(resolve, 350));
+            await purgeDeviceFromRelays(id, removedRelays);
+          }
+        } else {
+          failed.push({ name: devName, error: errMsg });
+        }
+
+        completedCount += 1;
+        opts?.onProgress?.(completedCount, ids.length, devName);
+      };
+
+      const concurrency = includeHeadless ? 4 : Math.max(1, ids.length);
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(concurrency, ids.length) }, async () => {
+        while (cursor < ids.length) {
+          const idx = cursor;
+          cursor += 1;
+          await syncOne(ids[idx]);
+        }
+      });
+      await Promise.all(workers);
+
+      if (succeeded.length > 0) {
+        window.setTimeout(() => {
+          relayPoolRef.current?.probeNow();
+          void scanLan(true);
+        }, 900);
+      }
+
+      return { succeeded, failed, warnings: warnings.length > 0 ? warnings : undefined };
     },
-    [allDevices, tabs]
+    [
+      allDevices,
+      deviceSecrets,
+      directEndpoints,
+      enabledRelays,
+      relayLatencyByUrl,
+      scanLan,
+      settings.relaySecret,
+      settings.relayUrl,
+      tabs,
+    ]
   );
 
   const handleSyncRelaysToSingleDevice = useCallback(
@@ -2075,15 +2253,29 @@ export const App: React.FC = () => {
         showScanHint('尚未启用任何中转 VPS，请先点「配置」添加中转', 4000);
         return;
       }
-      showScanHint(`正在将 ${enabledRelays.length} 台中转配置推送至「${device.name}」...`, 0);
-      const { succeeded, failed } = await handleSyncRelaysToHosts(enabledRelays, [device.id]);
+      const allowedCount = getRelaysForDevice(enabledRelays, device.id).length;
+      showScanHint(`正在将 ${allowedCount} 台已分配中转推送至「${device.name}」...`, 0);
+      const { succeeded, failed, warnings } = await handleSyncRelaysToHosts(enabledRelays, [device.id], {
+        includeHeadless: true,
+      });
       if (succeeded.length > 0) {
-        showScanHint(`已同步 ${enabledRelays.length} 台中转至「${device.name}」（热加载即时生效）`, 4500);
+        const warnText = warnings && warnings.length > 0 ? `（${warnings[0]}）` : '（热加载即时生效）';
+        showScanHint(`已同步 ${allowedCount} 台中转至「${device.name}」${warnText}`, 4800);
       } else {
         showScanHint(`同步中转至「${device.name}」失败：${failed[0]?.error || '未知错误'}`, 6000);
       }
     },
     [enabledRelays, handleSyncRelaysToHosts, showScanHint]
+  );
+
+  const handleConfigureRelayScope = useCallback(
+    (device: DeviceInfo) => {
+      const list = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
+      const match = findSelfRelayEntry(list, device);
+      setSettingsInitialRelayId(match?.id || null);
+      setSettingsModalTab('relay');
+    },
+    [settings.relays, settings.relayUrl, settings.relaySecret]
   );
 
   const handleInspectRelayEnv = useCallback(
@@ -2452,7 +2644,10 @@ export const App: React.FC = () => {
         fleetActive={showFleetDashboard}
         onToggleFleet={() => setShowFleetDashboard((v) => !v)}
         onScanLan={() => void scanLan()}
-        onOpenSettings={(tab = 'security') => setSettingsModalTab(tab)}
+        onOpenSettings={(tab = 'security') => {
+          setSettingsInitialRelayId(null);
+          setSettingsModalTab(tab);
+        }}
         onOpenAddManual={() => setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan')}
         onOpenAddUnraid={() => setAddManualMode('unraid')}
         onConnect={handleConnect}
@@ -2463,6 +2658,7 @@ export const App: React.FC = () => {
         onEditDirectEndpoint={(dev) => setDirectEndpointTarget(dev)}
         onRenameDevice={(dev) => setRenameTarget(dev)}
         onSwitchRelayRole={(dev) => setRoleSwitchTarget(dev)}
+        onConfigureRelayScope={handleConfigureRelayScope}
         onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
         onOpenRDP={(dev) => void handleOpenRDP(dev)}
         onRemoveManual={removeManualDevice}
@@ -2640,6 +2836,7 @@ export const App: React.FC = () => {
         <SettingsModal
           settings={settings}
           initialTab={settingsModalTab}
+          initialExpandedRelayId={settingsInitialRelayId}
           latestReleaseVersion={latestReleaseVersion}
           onLatestVersionFound={(v) => setLatestReleaseVersion(v)}
           relayStatusById={relayStatusById}
@@ -2652,7 +2849,10 @@ export const App: React.FC = () => {
           hiddenDevices={hiddenDevices}
           onRestoreHiddenDevice={handleRestoreHiddenDevice}
           onSave={saveSettings}
-          onClose={() => setSettingsModalTab(null)}
+          onClose={() => {
+            setSettingsModalTab(null);
+            setSettingsInitialRelayId(null);
+          }}
         />
       )}
 
