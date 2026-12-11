@@ -390,12 +390,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     hostRelayStatuses.filter((h) => h.connected || (h.online && h.hasKey)).length
   );
 
+  const getHostExpectedRelayKeys = (h: HostRelayStatusSummary): Set<string> => {
+    const expectedEntries = getRelaysForDevice(formRelays, h.id);
+    const expectedKeys = new Set(expectedEntries.map((r) => normalizeRelayKey(r.url)).filter(Boolean));
+    if (h.isRelayHost) {
+      const selfEntry = findSelfRelayEntry(formRelays, {
+        id: h.id,
+        name: h.name,
+        public_ip: h.publicIp,
+        is_relay_host: h.isRelayHost,
+        self_relay_url: h.selfRelayUrl,
+      });
+      const selfKey = h.selfRelayUrl
+        ? normalizeRelayKey(h.selfRelayUrl)
+        : selfEntry?.url.trim()
+        ? normalizeRelayKey(selfEntry.url)
+        : '';
+      if (selfKey && selfEntry?.enabled) {
+        const { keepLoopback } = computeKeepLoopbackForHost(
+          formRelays,
+          {
+            id: h.id,
+            name: h.name,
+            public_ip: h.publicIp,
+            lan_port: h.hasDirectPort ? 17890 : 0,
+            is_relay_host: true,
+            self_relay_url: selfKey,
+          },
+          Boolean(h.hasDirectPort)
+        );
+        if (keepLoopback) expectedKeys.add(selfKey);
+      }
+    }
+    return expectedKeys;
+  };
+
+  const hasPendingSyncHosts =
+    enabledRelayCount > 0 &&
+    hostRelayStatuses.some((h) => {
+      if (!h.connected && !(h.online && h.hasKey)) return false;
+      const expectedKeys = getHostExpectedRelayKeys(h);
+      const mountedSet = new Set((h.mountedUrls || []).filter(Boolean));
+      const hasMissing = Array.from(expectedKeys).some((k) => !mountedSet.has(k));
+      const hasExtra = Array.from(mountedSet).some((k) => !expectedKeys.has(k));
+      return hasMissing || hasExtra;
+    });
+
+  const relaysDirty = serializeRelaysForDiff(formRelays) !== serializeRelaysForDiff(initialRelays);
+
   const isDirty =
-    serializeRelaysForDiff(formRelays) !== serializeRelaysForDiff(initialRelays) ||
+    relaysDirty ||
     form.defaultAccessSecret !== settings.defaultAccessSecret ||
     form.macKeymapMode !== settings.macKeymapMode ||
     form.githubRepo !== settings.githubRepo ||
     form.githubToken !== settings.githubToken;
+
+  const showFooterRelaySync =
+    activeTab === 'relay' &&
+    Boolean(onSyncRelaysToHosts) &&
+    totalSyncableHosts > 0 &&
+    (relaysDirty || hasPendingSyncHosts || syncingRelays || syncJustSucceeded);
 
   const addRelayEntry = () => {
     const nextIdx = formRelays.length + 1;
@@ -1561,39 +1615,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span className="relay-host-chips-label">实时挂载状态</span>
                         <div className="relay-host-chips">
                           {hostRelayStatuses.map((h) => {
-                            const expectedEntries = getRelaysForDevice(formRelays, h.id);
-                            const expectedKeys = new Set(
-                              expectedEntries.map((r) => normalizeRelayKey(r.url)).filter(Boolean)
-                            );
-                            if (h.isRelayHost) {
-                              const selfEntry = findSelfRelayEntry(formRelays, {
-                                id: h.id,
-                                name: h.name,
-                                public_ip: h.publicIp,
-                                is_relay_host: h.isRelayHost,
-                                self_relay_url: h.selfRelayUrl,
-                              });
-                              const selfKey = h.selfRelayUrl
-                                ? normalizeRelayKey(h.selfRelayUrl)
-                                : selfEntry?.url.trim()
-                                ? normalizeRelayKey(selfEntry.url)
-                                : '';
-                              if (selfKey && selfEntry?.enabled) {
-                                const { keepLoopback } = computeKeepLoopbackForHost(
-                                  formRelays,
-                                  {
-                                    id: h.id,
-                                    name: h.name,
-                                    public_ip: h.publicIp,
-                                    lan_port: h.hasDirectPort ? 17890 : 0,
-                                    is_relay_host: true,
-                                    self_relay_url: selfKey,
-                                  },
-                                  Boolean(h.hasDirectPort)
-                                );
-                                if (keepLoopback) expectedKeys.add(selfKey);
-                              }
-                            }
+                            const expectedKeys = getHostExpectedRelayKeys(h);
                             const mountedSet = new Set((h.mountedUrls || []).filter(Boolean));
                             const hasMissing = Array.from(expectedKeys).some((k) => !mountedSet.has(k));
                             const hasExtra = Array.from(mountedSet).some((k) => !expectedKeys.has(k));
@@ -1911,27 +1933,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <footer className="settings-pane-footer">
-            <span className={`settings-dirty-hint ${isDirty ? 'dirty' : ''}`}>
-              {isDirty
+            <span className={`settings-dirty-hint ${isDirty || (activeTab === 'relay' && hasPendingSyncHosts) ? 'dirty' : ''}`}>
+              {showFooterRelaySync && !syncingRelays && !syncJustSucceeded
+                ? '● 中转策略待下发，点右侧「保存并同步」立即生效'
+                : isDirty
                 ? '● 有尚未保存的更改'
                 : vaultSync?.meta.enabled && vaultSync.unlocked
                 ? '已开启端到端加密同步 · 更改将自动密文同步至其他设备'
                 : '设置保存在本机，未开启同步时不会上传云端'}
             </span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn" onClick={onClose} disabled={installing}>
-                取消
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+              <button className="btn" onClick={onClose} disabled={installing || syncingRelays}>
+                {syncJustSucceeded ? '关闭' : '取消'}
               </button>
-              <button
-                className="btn btn-primary"
-                disabled={installing}
-                onClick={() => {
-                  onSave(buildCleanedForm());
-                  onClose();
-                }}
-              >
-                保存配置
-              </button>
+              {showFooterRelaySync ? (
+                <>
+                  {!syncJustSucceeded && (
+                    <button
+                      className="btn"
+                      disabled={installing || syncingRelays}
+                      onClick={() => {
+                        onSave(buildCleanedForm());
+                        onClose();
+                      }}
+                      title="仅保存到本机设置，暂不推送到远程主机"
+                    >
+                      仅保存
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`btn ${syncJustSucceeded ? 'relay-footer-sync-btn succeeded' : 'btn-primary relay-footer-sync-btn'}`}
+                    disabled={installing || syncingRelays}
+                    onClick={() => void handlePushRelaysToConnected()}
+                  >
+                    {syncJustSucceeded ? (
+                      <>
+                        <Check size={13} />
+                        同步成功
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw size={12} className={syncingRelays ? 'spin' : ''} />
+                        {syncingRelays
+                          ? syncProgress && syncProgress.total > 0
+                            ? `同步中 ${syncProgress.done}/${syncProgress.total}`
+                            : '同步中...'
+                          : `保存并同步 (${totalSyncableHosts}台)`}
+                      </>
+                    )}
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="btn btn-primary"
+                  disabled={installing}
+                  onClick={() => {
+                    onSave(buildCleanedForm());
+                    onClose();
+                  }}
+                >
+                  保存配置
+                </button>
+              )}
             </div>
           </footer>
         </section>

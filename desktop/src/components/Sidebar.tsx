@@ -470,8 +470,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const grouped = useMemo(() => {
     const map = new Map<string, DeviceInfo[]>();
-    // Always keep Unraid & Relay VPS groups visible so adding Unraid hosts & managing relays stay one click away
-    map.set('Unraid', []);
+    // Always keep Relay VPS group visible so configuring relays & checking online status stay one click away;
+    // Unraid group appears automatically once any UNRAID host is discovered (users can still add one via "+ 添加主机").
     map.set(RELAY_VPS_GROUP_KEY, []);
     for (const d of devices) {
       const g = d.is_relay_host

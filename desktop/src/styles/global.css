@@ -4222,6 +4222,20 @@ select.select-sm {
   color: #6ee7b7;
 }
 
+.relay-footer-sync-btn {
+  width: 152px;
+  justify-content: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.relay-footer-sync-btn.succeeded {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #6ee7b7;
+}
+
 .relay-sync-feedback {
   display: flex;
   align-items: flex-start;
