@@ -70,10 +70,11 @@ export class WebCodecsH264Decoder {
     return (await WebCodecsH264Decoder.getSupportedHEVCCodec()) !== null;
   }
 
-  // Ownership of each decoded VideoFrame transfers to `onFrame`, which MUST call `frame.close()`
-  // (allowing zero-copy VSync requestAnimationFrame coalescing without blocking decode output!).
+  // Ownership of each decoded VideoFrame transfers to `onFrame`, which MUST call `frame.close()`.
+  // Passes live `decodeQueueSize` so the renderer can blit immediately onto a desynchronized GPU
+  // canvas without requestAnimationFrame VSync beat drops or macOS ProMotion 48Hz idle throttling.
   constructor(
-    private readonly onFrame: (frame: VideoFrame) => void,
+    private readonly onFrame: (frame: VideoFrame, decodeQueueSize: number) => void,
     private readonly onFatalFallback?: (reason: string) => void,
     private readonly onHEVCFallback?: (reason: string) => void,
     private readonly onNeedKeyframe?: () => void
@@ -167,7 +168,8 @@ export class WebCodecsH264Decoder {
         output: (frame) => {
           this.consecutiveErrors = 0;
           try {
-            this.onFrame(frame);
+            const q = this.decoder && this.decoder.state === 'configured' ? this.decoder.decodeQueueSize : 0;
+            this.onFrame(frame, q);
           } catch (err) {
             try {
               frame.close();

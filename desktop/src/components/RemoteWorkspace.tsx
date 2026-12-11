@@ -399,6 +399,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const autoSwitchedTerminalRef = useRef(false);
   const activeViewRef = useRef(tab.activeView);
   activeViewRef.current = tab.activeView;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const onChangeViewRef = useRef(onChangeView);
   onChangeViewRef.current = onChangeView;
   const deviceRef = useRef(tab.device);
@@ -460,8 +462,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const paintChainRef = useRef<Promise<void>>(Promise.resolve());
   const h264DecoderRef = useRef<WebCodecsH264Decoder | null>(null);
-  const pendingVideoFrameRef = useRef<{ frame: VideoFrame; w: number; h: number } | null>(null);
-  const videoRafRef = useRef<number | null>(null);
+  const lastVideoDrawTsRef = useRef(0);
+  const lastVideoDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastStreamCfgRef = useRef<Parameters<WangControlSession['sendConfig']>[0] | null>(null);
   const sessionRef = useRef<WangControlSession | null>(null);
   const frameCounterRef = useRef(0);
@@ -607,73 +609,51 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }).catch(() => {});
   }, []);
 
-  const cancelPendingVideoFrame = useCallback(() => {
-    if (videoRafRef.current !== null) {
-      cancelAnimationFrame(videoRafRef.current);
-      videoRafRef.current = null;
-    }
-    const pending = pendingVideoFrameRef.current;
-    if (pending) {
-      pendingVideoFrameRef.current = null;
-      try {
-        pending.frame.close();
-      } catch {
-        // ignore
-      }
-    }
-  }, []);
-
   const paintH264Frame = useCallback((pkt: H264FramePacket) => {
+    lastVideoDimsRef.current = { w: pkt.width, h: pkt.height };
     if (!h264DecoderRef.current) {
       h264DecoderRef.current = new WebCodecsH264Decoder(
-        (videoFrame) => {
-          // VSync coalescing: keep only the newest decoded VideoFrame and draw once per display VSync
-          // so 60~120fps 4K streams never perform redundant synchronous GPU uploads inside one frame!
-          const prev = pendingVideoFrameRef.current;
-          if (prev) {
+        (videoFrame, pendingQueue) => {
+          // Draw immediately onto the desynchronized GPU canvas and release VideoFrame right away:
+          // eliminates 60Hz-vs-60Hz requestAnimationFrame beat-frequency frame drops, macOS ProMotion
+          // 48Hz idle rAF throttling, and up to 16.7ms of extra VSync wait latency!
+          try {
+            if (!visibleRef.current || activeViewRef.current !== 'desktop') {
+              return;
+            }
+            const now = performance.now();
+            // Burst guard: only skip drawing an intermediate frame when newer frames are already
+            // queued in VideoDecoder AND we just drew < 4ms ago (e.g. TCP burst recovery).
+            if (pendingQueue >= 2 && now - lastVideoDrawTsRef.current < 4) {
+              return;
+            }
+            const canvas = canvasRef.current;
+            if (!canvas) return;
+            const w = videoFrame.displayWidth || lastVideoDimsRef.current.w;
+            const h = videoFrame.displayHeight || lastVideoDimsRef.current.h;
+            if (w <= 0 || h <= 0) return;
+            if (canvas.width !== w || canvas.height !== h) {
+              canvas.width = w;
+              canvas.height = h;
+              canvasCtxRef.current = null;
+            }
+            const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false, desynchronized: true });
+            if (ctx) {
+              canvasCtxRef.current = ctx;
+              ctx.drawImage(videoFrame, 0, 0, w, h);
+              lastVideoDrawTsRef.current = now;
+              frameCounterRef.current += 1;
+            }
+          } finally {
             try {
-              prev.frame.close();
+              videoFrame.close();
             } catch {
               // ignore
             }
           }
-          const w = videoFrame.displayWidth || pkt.width;
-          const h = videoFrame.displayHeight || pkt.height;
-          pendingVideoFrameRef.current = { frame: videoFrame, w, h };
-
-          if (videoRafRef.current === null) {
-            videoRafRef.current = requestAnimationFrame(() => {
-              videoRafRef.current = null;
-              const cur = pendingVideoFrameRef.current;
-              if (!cur) return;
-              pendingVideoFrameRef.current = null;
-              try {
-                const canvas = canvasRef.current;
-                if (!canvas) return;
-                if (canvas.width !== cur.w || canvas.height !== cur.h) {
-                  canvas.width = cur.w;
-                  canvas.height = cur.h;
-                  canvasCtxRef.current = null;
-                }
-                const ctx = canvasCtxRef.current || canvas.getContext('2d', { alpha: false, desynchronized: true });
-                if (ctx) {
-                  canvasCtxRef.current = ctx;
-                  ctx.drawImage(cur.frame, 0, 0, cur.w, cur.h);
-                }
-                frameCounterRef.current += 1;
-              } finally {
-                try {
-                  cur.frame.close();
-                } catch {
-                  // ignore
-                }
-              }
-            });
-          }
         },
         (reason) => {
           // Auto-fallback to incremental JPEG if hardware/software H.264 decoder encounters persistent errors
-          cancelPendingVideoFrame();
           setVideoCodec('jpeg');
           h264DecoderRef.current?.reset();
           if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
@@ -686,7 +666,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         (reason) => {
           // If HEVC encounters an error on this platform, cleanly step down to H.264 instead of JPEG
-          cancelPendingVideoFrame();
           setVideoCodec('h264');
           h264DecoderRef.current?.reset();
           if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
@@ -706,7 +685,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       );
     }
     h264DecoderRef.current.decode(pkt.width, pkt.height, pkt.keyframe, pkt.data, pkt.hevc);
-  }, [cancelPendingVideoFrame]);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -720,16 +699,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   useEffect(() => {
     return () => {
-      cancelPendingVideoFrame();
       h264DecoderRef.current?.reset();
       h264DecoderRef.current = null;
     };
-  }, [cancelPendingVideoFrame]);
+  }, []);
 
   useEffect(() => {
+    let lastTs = performance.now();
     const timer = window.setInterval(() => {
-      setFpsCount(frameCounterRef.current);
+      const now = performance.now();
+      const elapsedSec = Math.max(0.25, (now - lastTs) / 1000);
+      lastTs = now;
+      const count = frameCounterRef.current;
       frameCounterRef.current = 0;
+      setFpsCount(Math.round(count / elapsedSec));
     }, 1000);
     return () => clearInterval(timer);
   }, []);
@@ -1558,7 +1541,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       effectiveScale = Math.max(0.45, Math.min(1.0, p.maxWidth / dispW));
     }
     // Reset decoder cleanly on preset/display/codec transitions so software-fallback or stale refs never linger.
-    cancelPendingVideoFrame();
     h264DecoderRef.current?.reset();
     const effectiveAudio =
       !isHeadlessHost && visible && audioEnabledRef.current && Boolean(hostInfo?.audio_available);
@@ -1593,7 +1575,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     hostInfo?.audio_aac,
     hostInfo?.audio_mute_remote,
     hostInfo?.displays,
-    cancelPendingVideoFrame,
   ]);
 
   // Probe WebCodecs AAC-LC support once and manage RemoteAudioPlayer lifecycle cleanly
@@ -2950,6 +2931,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                         detail: 'H.265 原生支持 4K 120Hz 零拷贝低延迟串流',
                       },
                       3600
+                    );
+                  } else if (
+                    nextPreset === 'gaming-120' &&
+                    curDisp &&
+                    (curDisp.refresh_rate || 0) > 0 &&
+                    (curDisp.refresh_rate || 0) <= 65
+                  ) {
+                    showTimedDropToast(
+                      {
+                        kind: 'done',
+                        title: `已切至高码率模式（当前屏幕上限 ${curDisp.refresh_rate}Hz）`,
+                        detail: `被控端显示器 ${curDisp.width}×${curDisp.height}@${curDisp.refresh_rate}Hz，已自动对齐 ${curDisp.refresh_rate}fps；连接 120Hz+ 高刷屏将自动满帧`,
+                      },
+                      4200
                     );
                   }
                   e.currentTarget.blur();
