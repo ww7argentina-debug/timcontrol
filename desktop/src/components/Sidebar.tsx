@@ -32,7 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
-import { canAutoPublicDirect, isPublicIPv4, TransportKind } from '../lib/connection';
+import { canAutoPublicDirect, TransportKind } from '../lib/connection';
 import { findSelfRelayEntry } from '../lib/relayClient';
 import { isHomeLanDevice, isUnraidDevice } from '../lib/regions';
 import { notifyLocalVaultChanged, VAULT_APPLIED_EVENT } from '../lib/vault';
@@ -1426,11 +1426,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   const agentVer = normalizeVersion(liveAgentVersions[dev.id] || dev.version);
                   const compareTarget = normalizeVersion(latestReleaseVersion || appVersion);
                   const agentOutdated = Boolean(agentVer && compareTarget && isVersionOlder(agentVer, compareTarget));
-                  const isHeadless =
-                    dev.os === 'linux' &&
-                    Array.isArray(dev.displays) &&
-                    dev.displays.length === 1 &&
-                    (dev.displays[0]?.name || '').toLowerCase() === 'headless';
                   const activeRoute = isConnected ? activeRoutesByDevice[dev.id] : undefined;
                   const activeRelayUrlKey =
                     activeRoute?.transport === 'Relay' ? normalizeRelayUrlKey(activeRoute.relayUrl) : '';
@@ -1551,25 +1546,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       ? 'badge-lan-idle'
                       : 'badge-blue';
 
-                  const hoverIpHint =
-                    dev.lan_ips && dev.lan_ips[0]
-                      ? dev.lan_ips[0]
-                      : isPublicIPv4(dev.public_ip)
-                      ? `${dev.public_ip}${dev.lan_port ? `:${dev.lan_port}` : ''}`
-                      : isHeadless
-                      ? '无桌面终端'
-                      : '';
-                  const hoverDetails = [
-                    dev.name,
-                    `${dev.os}/${dev.arch}`,
-                    hoverIpHint,
-                    dev.privilege_label || '',
-                    agentVer ? `v${agentVer}${agentOutdated ? `（可升 v${compareTarget}）` : ''}` : '',
-                    hasDeviceKey ? '已存密钥' : '待填密钥',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
-
                   const isRowDragging =
                     activeDrag?.kind === 'device' &&
                     activeDrag.deviceId === dev.id &&
@@ -1581,7 +1557,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       data-drag-device-id={dev.id}
                       data-drag-group={groupName}
                       className={`device-row ${isConnected ? 'connected' : ''} ${!dev.online ? 'offline' : ''} ${isActive ? 'is-active' : ''} ${isRowDragging ? 'is-dragging' : ''}`}
-                      title={`${hoverDetails}（${items.length >= 2 ? '可拖拽排序 · ' : ''}右键更多操作）`}
                       onPointerDown={(e) => {
                         if (e.button !== 0 || items.length < 2) return;
                         const target = e.target as HTMLElement | null;
