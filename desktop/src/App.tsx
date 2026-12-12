@@ -2514,6 +2514,135 @@ export const App: React.FC = () => {
     [handleDisconnectDevice, clearDeviceLocalMetadata, showScanHint]
   );
 
+  // Live online device IDs (before hidden-device filtering) so Settings can distinguish
+  // genuinely hidden live hosts ("仍在线") from stale/uninstalled ghosts ("已离线").
+  const liveOnlineDeviceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const d of [...relayDevices, ...lanDevices]) {
+      if (d.online) ids.add(d.id);
+    }
+    return Array.from(ids);
+  }, [relayDevices, lanDevices]);
+
+  // Auto-expire stale remote-uninstall entries once they have stayed offline for > 10 minutes
+  // so old uninstalled hosts never accumulate forever inside "已隐藏的主机".
+  useEffect(() => {
+    const EXPIRE_MS = 10 * 60 * 1000;
+    const now = Date.now();
+    const onlineSet = new Set(liveOnlineDeviceIds);
+    const expiredIds: string[] = [];
+    let nextDueMs = Infinity;
+    for (const [devId, rec] of Object.entries(hiddenDevices)) {
+      if (!isDeviceHidden(rec) || rec.reason !== 'uninstalled' || onlineSet.has(devId)) {
+        continue;
+      }
+      const elapsed = now - (rec.hidden_at || 0);
+      if (elapsed >= EXPIRE_MS) {
+        expiredIds.push(devId);
+      } else {
+        nextDueMs = Math.min(nextDueMs, EXPIRE_MS - elapsed + 1000);
+      }
+    }
+    if (expiredIds.length > 0) {
+      setHiddenDevices((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const id of expiredIds) {
+          const cur = next[id];
+          if (cur && isDeviceHidden(cur)) {
+            next[id] = { ...cur, restored_at: now, purged_at: now };
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        saveHiddenDevices(next);
+        return next;
+      });
+      scheduleVaultAutoPushRef.current();
+      return;
+    }
+    if (Number.isFinite(nextDueMs)) {
+      const timer = window.setTimeout(() => {
+        const ts = Date.now();
+        setHiddenDevices((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const [devId, cur] of Object.entries(prev)) {
+            if (
+              isDeviceHidden(cur) &&
+              cur.reason === 'uninstalled' &&
+              !onlineSet.has(devId) &&
+              ts - (cur.hidden_at || 0) >= EXPIRE_MS
+            ) {
+              next[devId] = { ...cur, restored_at: ts, purged_at: ts };
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          saveHiddenDevices(next);
+          return next;
+        });
+        scheduleVaultAutoPushRef.current();
+      }, Math.max(1000, nextDueMs));
+      return () => window.clearTimeout(timer);
+    }
+  }, [hiddenDevices, liveOnlineDeviceIds]);
+
+  const handleDeleteHiddenDevices = useCallback(
+    (deviceIds: string[]) => {
+      const uniqueIds = Array.from(new Set(deviceIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+      const targets = uniqueIds.filter((id) => isDeviceHidden(hiddenDevices[id]));
+      if (targets.length === 0) return;
+      const now = Date.now();
+      const onlineSet = new Set(liveOnlineDeviceIds);
+      const removedNames = targets.map((id) => hiddenDevices[id]?.name || id);
+      const targetSet = new Set(targets);
+
+      setHiddenDevices((prev) => {
+        const next: Record<string, HiddenDeviceRecord> = { ...prev };
+        let changed = false;
+        for (const id of targetSet) {
+          const existing = next[id];
+          if (!existing || !isDeviceHidden(existing)) continue;
+          // Write both restored_at and purged_at tombstones so newer AND older (< v1.6.6)
+          // synced clients drop these entries cleanly without resurrecting on Vault merge.
+          next[id] = {
+            ...existing,
+            restored_at: now,
+            purged_at: now,
+          };
+          changed = true;
+        }
+        if (!changed) return prev;
+        saveHiddenDevices(next);
+        return next;
+      });
+
+      const relayRefs = enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name }));
+      for (const id of targets) {
+        if (!onlineSet.has(id)) {
+          setRelayDevices((prev) => prev.filter((d) => d.id !== id));
+          setLanDevices((prev) => prev.filter((d) => d.id !== id));
+          if (hiddenDevices[id]?.reason === 'uninstalled') {
+            clearDeviceLocalMetadata(id);
+          }
+          if (relayRefs.length > 0) {
+            void purgeDeviceFromRelays(id, relayRefs);
+          }
+        }
+      }
+      scheduleVaultAutoPushRef.current();
+      showScanHint(
+        removedNames.length === 1
+          ? `已彻底清除记录「${removedNames[0]}」`
+          : `已彻底清理 ${removedNames.length} 条已离线记录`,
+        3200
+      );
+    },
+    [liveOnlineDeviceIds, enabledRelays, hiddenDevices, clearDeviceLocalMetadata, showScanHint]
+  );
+
   const handleRestoreHiddenDevice = useCallback(
     (deviceId: string) => {
       const recName = hiddenDevices[deviceId]?.name || deviceId;
@@ -2847,7 +2976,9 @@ export const App: React.FC = () => {
           onSyncRelaysToHosts={handleSyncRelaysToHosts}
           vaultSync={vaultSyncApi}
           hiddenDevices={hiddenDevices}
+          liveOnlineDeviceIds={liveOnlineDeviceIds}
           onRestoreHiddenDevice={handleRestoreHiddenDevice}
+          onDeleteHiddenDevices={handleDeleteHiddenDevices}
           onSave={saveSettings}
           onClose={() => {
             setSettingsModalTab(null);

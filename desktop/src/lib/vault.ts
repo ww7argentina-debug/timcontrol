@@ -20,11 +20,14 @@ export interface HiddenDeviceRecord {
   os?: string;
   hidden_at: number;
   restored_at?: number;
+  purged_at?: number;
   reason?: 'hidden' | 'uninstalled';
 }
 
 export function isDeviceHidden(rec?: HiddenDeviceRecord | null): boolean {
-  return Boolean(rec && rec.hidden_at > (rec.restored_at || 0));
+  if (!rec) return false;
+  const clearedAt = Math.max(rec.restored_at || 0, rec.purged_at || 0);
+  return rec.hidden_at > clearedAt;
 }
 
 export function loadHiddenDevices(): Record<string, HiddenDeviceRecord> {
@@ -63,8 +66,8 @@ function mergeHiddenDevices(
     } else if (!a && b) {
       out[id] = b;
     } else if (a && b) {
-      const aTs = Math.max(a.hidden_at || 0, a.restored_at || 0);
-      const bTs = Math.max(b.hidden_at || 0, b.restored_at || 0);
+      const aTs = Math.max(a.hidden_at || 0, a.restored_at || 0, a.purged_at || 0);
+      const bTs = Math.max(b.hidden_at || 0, b.restored_at || 0, b.purged_at || 0);
       out[id] = bTs >= aTs ? b : a;
     }
   }

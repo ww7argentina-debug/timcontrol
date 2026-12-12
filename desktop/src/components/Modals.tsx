@@ -280,7 +280,9 @@ interface SettingsModalProps {
   ) => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }>; warnings?: string[] }>;
   vaultSync?: VaultSyncApi;
   hiddenDevices?: Record<string, HiddenDeviceRecord>;
+  liveOnlineDeviceIds?: string[];
   onRestoreHiddenDevice?: (deviceId: string) => void;
+  onDeleteHiddenDevices?: (deviceIds: string[]) => void;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -317,7 +319,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncRelaysToHosts,
   vaultSync,
   hiddenDevices = {},
+  liveOnlineDeviceIds = [],
   onRestoreHiddenDevice,
+  onDeleteHiddenDevices,
   onSave,
   onClose,
 }) => {
@@ -1122,6 +1126,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     .filter(([, rec]) => isDeviceHidden(rec))
                     .sort((a, b) => (b[1].hidden_at || 0) - (a[1].hidden_at || 0));
                   if (hiddenEntries.length === 0) return null;
+                  const onlineIdSet = new Set(liveOnlineDeviceIds);
+                  const offlineHiddenIds = hiddenEntries
+                    .filter(([devId]) => !onlineIdSet.has(devId))
+                    .map(([devId]) => devId);
                   return (
                     <div className="settings-group-card">
                       <div className="settings-group-head">
@@ -1129,12 +1137,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <EyeOff size={14} color="#f59e0b" />
                           <span>已隐藏的主机</span>
                         </div>
-                        <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          {hiddenEntries.length} 台
-                        </span>
+                        <div className="hidden-hosts-head-right">
+                          {offlineHiddenIds.length > 0 && onDeleteHiddenDevices && (
+                            <button
+                              type="button"
+                              className="btn btn-sm hidden-host-clear-btn"
+                              title="一键清除所有已离线 / 已卸载的历史残留记录"
+                              onClick={() => onDeleteHiddenDevices(offlineHiddenIds)}
+                            >
+                              <Trash2 size={11} />
+                              清理已离线 ({offlineHiddenIds.length})
+                            </button>
+                          )}
+                          <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                            {hiddenEntries.length} 台
+                          </span>
+                        </div>
                       </div>
                       <div className="hidden-hosts-list">
                         {hiddenEntries.map(([devId, rec]) => {
+                          const isOnline = onlineIdSet.has(devId);
                           const hiddenTime = rec.hidden_at
                             ? new Date(rec.hidden_at).toLocaleDateString('zh-CN', {
                                 month: '2-digit',
@@ -1154,26 +1176,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <span className="hidden-host-name" title={rec.name || devId}>
                                   {rec.name || devId}
                                 </span>
+                                <span className={`hidden-host-status ${isOnline ? 'online' : 'offline'}`}>
+                                  {isOnline ? '仍在线' : '已离线'}
+                                </span>
                                 {hiddenTime && (
                                   <span className="hidden-host-date">
                                     {hiddenTime} {rec.reason === 'uninstalled' ? '卸载' : '隐藏'}
                                   </span>
                                 )}
                               </div>
-                              <button
-                                type="button"
-                                className="btn btn-sm hidden-host-restore-btn"
-                                onClick={() => onRestoreHiddenDevice?.(devId)}
-                              >
-                                <RotateCcw size={11} />
-                                恢复显示
-                              </button>
+                              {isOnline ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm hidden-host-restore-btn"
+                                  title="取消隐藏，重新显示在侧边栏"
+                                  onClick={() => onRestoreHiddenDevice?.(devId)}
+                                >
+                                  <RotateCcw size={11} />
+                                  恢复显示
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm hidden-host-restore-btn hidden-host-delete-btn"
+                                  title="彻底清除此离线记录（同步后不会复活；若该主机日后重新上线仍会自动发现）"
+                                  onClick={() =>
+                                    onDeleteHiddenDevices
+                                      ? onDeleteHiddenDevices([devId])
+                                      : onRestoreHiddenDevice?.(devId)
+                                  }
+                                >
+                                  <Trash2 size={11} />
+                                  删除记录
+                                </button>
+                              )}
                             </div>
                           );
                         })}
                       </div>
                       <div className="field-hint" style={{ marginTop: 8, marginBottom: 0 }}>
-                        隐藏状态会通过端到端加密配置库在 Mac / Windows 间同步；点击「恢复显示」即可重新出现在侧边栏。
+                        隐藏与清理记录均通过端到端加密配置库在多端同步；「已离线」记录删除后不会复活，远程卸载的主机离线后也会自动清理。
                       </div>
                     </div>
                   );
