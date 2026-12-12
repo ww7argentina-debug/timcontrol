@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { canAutoPublicDirect, isPublicIPv4, TransportKind } from '../lib/connection';
+import { findSelfRelayEntry } from '../lib/relayClient';
 import { isHomeLanDevice, isUnraidDevice } from '../lib/regions';
 import { notifyLocalVaultChanged, VAULT_APPLIED_EVENT } from '../lib/vault';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
@@ -431,6 +432,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     alignRight?: boolean;
   } | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; flipped: boolean } | null>(null);
+  const [relayHover, setRelayHover] = useState<{
+    deviceId: string;
+    anchorLeft: number;
+    anchorTop: number;
+  } | null>(null);
+  const [relayHoverTop, setRelayHoverTop] = useState<number | null>(null);
+  const relayHoverRef = useRef<HTMLDivElement | null>(null);
+  const relayHoverTimerRef = useRef<number | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(loadCollapsedGroups);
   const [deviceOrder, setDeviceOrder] = useState<Record<string, string[]>>(loadDeviceOrder);
   const [groupOrder, setGroupOrder] = useState<string[]>(loadGroupOrder);
@@ -677,6 +686,141 @@ export const Sidebar: React.FC<SidebarProps> = ({
       listEl?.removeEventListener('scroll', close);
     };
   }, [menuState]);
+
+  // Close relay hover popover cleanly when menus open, drag starts, sidebar collapses, or scroll happens
+  useEffect(() => {
+    if (menuState || activeDrag || collapsed) {
+      if (relayHoverTimerRef.current !== null) {
+        window.clearTimeout(relayHoverTimerRef.current);
+        relayHoverTimerRef.current = null;
+      }
+      setRelayHover(null);
+    }
+  }, [menuState, activeDrag, collapsed]);
+
+  useEffect(() => {
+    const listEl = listRef.current;
+    if (!relayHover || !listEl) return;
+    const hide = () => setRelayHover(null);
+    listEl.addEventListener('scroll', hide, { passive: true });
+    window.addEventListener('resize', hide);
+    return () => {
+      listEl.removeEventListener('scroll', hide);
+      window.removeEventListener('resize', hide);
+    };
+  }, [relayHover]);
+
+  useEffect(() => {
+    return () => {
+      if (relayHoverTimerRef.current !== null) {
+        window.clearTimeout(relayHoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!relayHover || !relayHoverRef.current) {
+      setRelayHoverTop(null);
+      return;
+    }
+    const h = relayHoverRef.current.getBoundingClientRect().height || 140;
+    const clampedTop = Math.max(10, Math.min(relayHover.anchorTop, window.innerHeight - h - 12));
+    setRelayHoverTop(Math.round(clampedTop));
+  }, [relayHover, devices.length]);
+
+  const cancelRelayHoverClose = () => {
+    if (relayHoverTimerRef.current !== null) {
+      window.clearTimeout(relayHoverTimerRef.current);
+      relayHoverTimerRef.current = null;
+    }
+  };
+
+  const scheduleRelayHoverClose = () => {
+    cancelRelayHoverClose();
+    relayHoverTimerRef.current = window.setTimeout(() => {
+      relayHoverTimerRef.current = null;
+      setRelayHover(null);
+    }, 260);
+  };
+
+  // Per-Relay VPS summary: how many OTHER hosts are actively mounted on each relay (excluding self loopback),
+  // plus scoped policy targets (pending/offline) for the hover popover card.
+  const relayHostSummaryByDeviceId = useMemo(() => {
+    type HostedItem = {
+      id: string;
+      name: string;
+      os: string;
+      status: 'online' | 'pending' | 'offline';
+    };
+    const out = new Map<
+      string,
+      {
+        relayName: string;
+        isScoped: boolean;
+        onlineCount: number;
+        hosts: HostedItem[];
+      }
+    >();
+    const deviceById = new Map<string, DeviceInfo>();
+    for (const d of devices) {
+      deviceById.set(d.id, d);
+    }
+
+    for (const dev of devices) {
+      if (!dev.is_relay_host && !dev.self_relay_url) continue;
+      const selfEntry = findSelfRelayEntry(enabledRelays, dev);
+      const selfKey = normalizeRelayUrlKey(selfEntry?.url || dev.self_relay_url);
+      if (!selfKey) continue;
+      const isScoped = selfEntry?.scopeMode === 'selected';
+      const seen = new Set<string>();
+      const hosts: HostedItem[] = [];
+
+      for (const other of devices) {
+        if (other.id === dev.id) continue;
+        const mountedOnThis = (other.relay_endpoints || []).some(
+          (ep) => normalizeRelayUrlKey(ep.url) === selfKey
+        );
+        if (!mountedOnThis) continue;
+        seen.add(other.id);
+        hosts.push({
+          id: other.id,
+          name: other.name || other.id,
+          os: other.os || 'linux',
+          status: other.online ? 'online' : 'offline',
+        });
+      }
+
+      if (isScoped && selfEntry?.allowedDeviceIds) {
+        for (const aid of selfEntry.allowedDeviceIds) {
+          if (!aid || aid === dev.id || seen.has(aid)) continue;
+          const match = deviceById.get(aid);
+          if (!match) continue;
+          seen.add(aid);
+          hosts.push({
+            id: match.id,
+            name: match.name || match.id,
+            os: match.os || 'linux',
+            status: match.online ? 'pending' : 'offline',
+          });
+        }
+      }
+
+      const rank = (s: HostedItem['status']) => (s === 'online' ? 0 : s === 'pending' ? 1 : 2);
+      hosts.sort((a, b) => {
+        const dr = rank(a.status) - rank(b.status);
+        return dr !== 0 ? dr : a.name.localeCompare(b.name, 'zh-CN');
+      });
+
+      const onlineCount = hosts.filter((h) => h.status === 'online').length;
+      out.set(dev.id, {
+        relayName: selfEntry?.name?.trim() || dev.name || '中转 VPS',
+        isScoped,
+        onlineCount,
+        hosts,
+      });
+    }
+    return out;
+  }, [devices, enabledRelays]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, DeviceInfo[]>();
@@ -1509,6 +1653,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
 
                       <div className="device-row-right">
+                        {(() => {
+                          const relaySummary = relayHostSummaryByDeviceId.get(dev.id);
+                          if (!relaySummary) return null;
+                          const countText = relaySummary.onlineCount > 99 ? '99+' : String(relaySummary.onlineCount);
+                          return (
+                            <button
+                              type="button"
+                              className={`device-relay-count-btn ${relaySummary.isScoped ? 'is-scoped' : 'is-global'} ${relaySummary.onlineCount === 0 ? 'is-empty' : ''} ${relayHover?.deviceId === dev.id ? 'is-hovered' : ''}`}
+                              aria-label={`${relaySummary.relayName} 当前为 ${relaySummary.onlineCount} 台主机中转`}
+                              onMouseEnter={(e) => {
+                                if (menuState || activeDrag) return;
+                                cancelRelayHoverClose();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const sideRect = e.currentTarget.closest('.sidebar')?.getBoundingClientRect();
+                                setRelayHover({
+                                  deviceId: dev.id,
+                                  anchorLeft: Math.round((sideRect ? sideRect.right : rect.right) + 8),
+                                  anchorTop: Math.round(rect.top - 10),
+                                });
+                              }}
+                              onMouseLeave={scheduleRelayHoverClose}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                cancelRelayHoverClose();
+                                setRelayHover(null);
+                                if (onConfigureRelayScope) {
+                                  onConfigureRelayScope(dev);
+                                } else {
+                                  onOpenSettings('relay');
+                                }
+                              }}
+                            >
+                              {countText}
+                            </button>
+                          );
+                        })()}
                         {isUnraidDevice(dev) && (
                           <button
                             type="button"
@@ -2062,6 +2242,73 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Trash2 size={13} />
                 <span>{dev.source === 'manual' ? '删除此手动主机' : '移除 / 卸载主机'}</span>
               </button>
+            </div>,
+            document.body
+          );
+        })()}
+      {relayHover &&
+        !menuState &&
+        !activeDrag &&
+        (() => {
+          const summary = relayHostSummaryByDeviceId.get(relayHover.deviceId);
+          const targetDev = devices.find((d) => d.id === relayHover.deviceId);
+          if (!summary) return null;
+          return createPortal(
+            <div
+              ref={relayHoverRef}
+              className="relay-hosts-hover-card"
+              style={{
+                left: relayHover.anchorLeft,
+                top: relayHoverTop ?? relayHover.anchorTop,
+                visibility: relayHoverTop !== null ? 'visible' : 'hidden',
+              }}
+              onMouseEnter={cancelRelayHoverClose}
+              onMouseLeave={scheduleRelayHoverClose}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="relay-hosts-hover-head">
+                <div className="relay-hosts-hover-title-wrap">
+                  <span className="relay-hosts-hover-title">{summary.relayName}</span>
+                  <span className={`relay-hosts-hover-mode ${summary.isScoped ? 'is-scoped' : 'is-global'}`}>
+                    {summary.isScoped ? '仅指定主机' : '全局中转'}
+                  </span>
+                </div>
+                <span className="relay-hosts-hover-total">{summary.onlineCount} 台</span>
+              </div>
+              {summary.hosts.length === 0 ? (
+                <div className="relay-hosts-hover-empty">暂无其他主机挂载此中转</div>
+              ) : (
+                <div className="relay-hosts-hover-list">
+                  {summary.hosts.map((h) => (
+                    <div key={h.id} className={`relay-hosts-hover-item is-${h.status}`}>
+                      <span
+                        className={`dot ${h.status === 'online' ? 'online' : h.status === 'pending' ? 'standby' : 'offline'}`}
+                        style={{ width: 6, height: 6, flexShrink: 0 }}
+                      />
+                      {renderOsIcon(h.os)}
+                      <span className="relay-hosts-hover-name">{h.name}</span>
+                      <span className={`relay-hosts-hover-status is-${h.status}`}>
+                        {h.status === 'online' ? '在线' : h.status === 'pending' ? '待同步' : '离线'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div
+                className="relay-hosts-hover-foot"
+                onClick={() => {
+                  cancelRelayHoverClose();
+                  setRelayHover(null);
+                  if (targetDev && onConfigureRelayScope) {
+                    onConfigureRelayScope(targetDev);
+                  } else {
+                    onOpenSettings('relay');
+                  }
+                }}
+              >
+                <SlidersHorizontal size={10.5} />
+                <span>点击数字或此处调整适用主机</span>
+              </div>
             </div>,
             document.body
           );
