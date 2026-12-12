@@ -2279,12 +2279,12 @@ export const App: React.FC = () => {
   );
 
   const handleInspectRelayEnv = useCallback(
-    async (device: DeviceInfo): Promise<RelayEnvInspectOutcome> => {
+    async (device: DeviceInfo, signal?: AbortSignal): Promise<RelayEnvInspectOutcome> => {
       const liveFn = remoteInspectRelayEnvMapRef.current.get(device.id);
       if (liveFn) {
         return liveFn();
       }
-      const sec = deviceSecrets[device.id] || device.access_secret || '';
+      const sec = deviceSecrets[device.id] || device.access_secret || settings.defaultAccessSecret || '';
       if (!sec) {
         return { ok: false, error: '尚未保存此主机访问密钥' };
       }
@@ -2294,9 +2294,11 @@ export const App: React.FC = () => {
         relayUrl: settings.relayUrl,
         relaySecret: settings.relaySecret,
         relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+        directEndpoint: directEndpoints[device.id],
+        signal,
       });
     },
-    [deviceSecrets, enabledRelays, settings.relayUrl, settings.relaySecret]
+    [deviceSecrets, directEndpoints, enabledRelays, settings.defaultAccessSecret, settings.relayUrl, settings.relaySecret]
   );
 
   const handleSwitchRelayRole = useCallback(
@@ -2333,7 +2335,7 @@ export const App: React.FC = () => {
           githubToken: token,
         });
       } else {
-        const sec = deviceSecrets[device.id] || device.access_secret || '';
+        const sec = deviceSecrets[device.id] || device.access_secret || settings.defaultAccessSecret || '';
         if (!sec) {
           return { ok: false, error: '尚未保存此主机访问密钥，请先连接一次或设置密钥' };
         }
@@ -2350,6 +2352,7 @@ export const App: React.FC = () => {
           relayUrl: settings.relayUrl,
           relaySecret: settings.relaySecret,
           relays: enabledRelays.map((r) => ({ url: r.url, secret: r.secret, name: r.name })),
+          directEndpoint: directEndpoints[device.id],
           githubRepo: repo,
           githubToken: token,
         });
@@ -2357,7 +2360,8 @@ export const App: React.FC = () => {
 
       if (!res.ok) return res;
 
-      const curRelays = settings.relays || [];
+      const latestSettings = settingsRef.current;
+      const curRelays = latestSettings.relays || [];
       if (opts.action === 'promote' && res.relayUrl) {
         const newKey = normalizeRelayKey(res.relayUrl);
         const existsIdx = curRelays.findIndex((r) => normalizeRelayKey(r.url) === newKey);
@@ -2378,7 +2382,7 @@ export const App: React.FC = () => {
             enabled: true,
           });
         }
-        saveSettings({ ...settings, relays: nextRelays });
+        saveSettings({ ...latestSettings, relays: nextRelays });
         setRelayDevices((prev) =>
           prev.map((d) =>
             d.id === device.id ? { ...d, is_relay_host: true, self_relay_url: newKey } : d
@@ -2390,7 +2394,7 @@ export const App: React.FC = () => {
           ? curRelays.filter((r) => normalizeRelayKey(r.url) !== selfKey)
           : curRelays;
         if (nextRelays.length !== curRelays.length) {
-          saveSettings({ ...settings, relays: nextRelays });
+          saveSettings({ ...latestSettings, relays: nextRelays });
         }
         relayPoolRef.current?.clearKnownRelayHost(device.id);
         setRelayDevices((prev) =>
@@ -2407,7 +2411,7 @@ export const App: React.FC = () => {
       }
       return res;
     },
-    [settings, enabledRelays, deviceSecrets, handleSyncRelaysToHosts, showScanHint]
+    [settings, enabledRelays, deviceSecrets, directEndpoints, handleSyncRelaysToHosts, showScanHint]
   );
 
   const handleEditDeviceSecret = (device: DeviceInfo) => {
@@ -3069,7 +3073,9 @@ export const App: React.FC = () => {
           <RelayRoleSwitchModal
             device={liveTarget}
             isConnected={connectedDeviceIds.includes(liveTarget.id)}
-            hasSavedKey={Boolean(deviceSecrets[liveTarget.id] || liveTarget.access_secret)}
+            hasSavedKey={Boolean(
+              deviceSecrets[liveTarget.id] || liveTarget.access_secret || settings.defaultAccessSecret
+            )}
             enabledRelays={enabledRelays}
             matchedSelfRelay={matchedSelfRelay}
             connectedHostsCount={connectedDeviceIds.filter((id) => id !== liveTarget.id).length}

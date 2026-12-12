@@ -3329,7 +3329,7 @@ interface RelayRoleSwitchModalProps {
   enabledRelays: RelayEntry[];
   matchedSelfRelay?: RelayEntry | null;
   connectedHostsCount: number;
-  onInspectRelayEnv?: (device: DeviceInfo) => Promise<RelayEnvInspectOutcome>;
+  onInspectRelayEnv?: (device: DeviceInfo, signal?: AbortSignal) => Promise<RelayEnvInspectOutcome>;
   onSwitchRole: (
     device: DeviceInfo,
     opts: {
@@ -3397,8 +3397,14 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
   const [envLoading, setEnvLoading] = useState(false);
   const [envInfo, setEnvInfo] = useState<RelayEnvInfo | null>(null);
   const [envUnsupported, setEnvUnsupported] = useState(false);
+  const [envError, setEnvError] = useState('');
+  const [inspectAttempt, setInspectAttempt] = useState(0);
   const [selectedCert, setSelectedCert] = useState<DetectedCert | null>(null);
   const domainTouchedRef = useRef(false);
+  const latestDeviceRef = useRef(device);
+  latestDeviceRef.current = device;
+  const latestInspectRef = useRef(onInspectRelayEnv);
+  latestInspectRef.current = onInspectRelayEnv;
   const [working, setWorking] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncResult, setSyncResult] = useState<string>('');
@@ -3409,12 +3415,18 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
 
   const needsKeyFirst = !isConnected && !hasSavedKey;
 
+  // Stabilize probe against sub-second heartbeat/telemetry object refreshes of `device`
+  // so multi-host relay broadcasts never cancel and loop the in-flight SSL/443 inspection.
   useEffect(() => {
-    if (isDemote || needsKeyFirst || !onInspectRelayEnv) return;
+    const inspectFn = latestInspectRef.current;
+    if (isDemote || needsKeyFirst || !inspectFn) return;
+    const snapDevice = latestDeviceRef.current;
+    const ac = new AbortController();
     let cancelled = false;
     setEnvLoading(true);
     setEnvUnsupported(false);
-    void onInspectRelayEnv(device)
+    setEnvError('');
+    void inspectFn(snapDevice, ac.signal)
       .then((res) => {
         if (cancelled) return;
         if (res.ok && res.env) {
@@ -3424,13 +3436,20 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
             const firstExact = certs.find((c) => !c.is_wildcard);
             const chosen = firstExact || certs[0];
             const autoDom = chosen.is_wildcard
-              ? `${normalizeHostSlug(device.name)}.${chosen.domain.slice(2)}`
+              ? `${normalizeHostSlug(snapDevice.name)}.${chosen.domain.slice(2)}`
               : chosen.domain;
             setDomain(autoDom);
             setSelectedCert(chosen);
           }
         } else if (res.unsupported) {
           setEnvUnsupported(true);
+        } else if (res.error && res.error !== '已取消检测') {
+          setEnvError(res.error);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setEnvError(err instanceof Error ? err.message : '检测本机证书环境失败');
         }
       })
       .finally(() => {
@@ -3438,8 +3457,9 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
       });
     return () => {
       cancelled = true;
+      ac.abort();
     };
-  }, [device, isDemote, needsKeyFirst, onInspectRelayEnv]);
+  }, [device.id, isDemote, needsKeyFirst, inspectAttempt]);
 
   const handleSelectCertChip = (cert: DetectedCert) => {
     domainTouchedRef.current = true;
@@ -3658,8 +3678,30 @@ export const RelayRoleSwitchModal: React.FC<RelayRoleSwitchModalProps> = ({
                         部署时会自动优先匹配本机现成证书（升级主机至 v1.0.3 可在此实时预览已有证书与 443 状态）。
                       </div>
                     ) : (
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                        部署时将自动优先检测本机已有 SSL 证书与 443 端口占用。
+                      <div className="relay-env-port-row">
+                        <span
+                          style={{
+                            fontSize: 11.5,
+                            color: envError ? '#fbbf24' : 'var(--text-muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={envError || undefined}
+                        >
+                          {envError
+                            ? `环境预检未完成（${envError}），可直接部署或重试`
+                            : '部署时将自动优先检测本机已有 SSL 证书与 443 端口占用。'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm relay-env-retry-btn"
+                          disabled={working}
+                          onClick={() => setInspectAttempt((n) => n + 1)}
+                        >
+                          <RefreshCw size={10} />
+                          重试检测
+                        </button>
                       </div>
                     )}
                   </div>

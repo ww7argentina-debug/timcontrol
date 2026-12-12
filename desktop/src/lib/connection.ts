@@ -2335,17 +2335,28 @@ export function runHeadlessInspectRelayEnv(params: {
   relayUrl: string;
   relaySecret: string;
   relays?: RelayEndpointRef[];
+  directEndpoint?: string;
+  signal?: AbortSignal;
 }): Promise<RelayEnvInspectOutcome> {
   return new Promise((resolve) => {
+    if (params.signal?.aborted) {
+      resolve({ ok: false, error: '已取消检测' });
+      return;
+    }
     let settled = false;
     let sent = false;
     const reqId = `benv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let sess: WangControlSession | null = null;
 
+    const onAbort = () => {
+      finish({ ok: false, error: '已取消检测' });
+    };
+
     const finish = (outcome: RelayEnvInspectOutcome) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      params.signal?.removeEventListener('abort', onAbort);
       try {
         sess?.disconnect();
       } catch {
@@ -2355,9 +2366,11 @@ export function runHeadlessInspectRelayEnv(params: {
       resolve(outcome);
     };
 
+    params.signal?.addEventListener('abort', onAbort, { once: true });
+
     const timer = window.setTimeout(() => {
       finish({ ok: false, error: '检测本机证书环境超时' });
-    }, 12000);
+    }, 15000);
 
     sess = new WangControlSession(
       {
@@ -2366,6 +2379,7 @@ export function runHeadlessInspectRelayEnv(params: {
         relayUrl: params.relayUrl,
         relaySecret: params.relaySecret,
         relays: params.relays,
+        directEndpoint: params.directEndpoint,
         routeMode: 'auto',
       },
       {
@@ -2438,6 +2452,7 @@ export function runHeadlessRelayRoleSwitch(params: {
   relayUrl: string;
   relaySecret: string;
   relays?: RelayEndpointRef[];
+  directEndpoint?: string;
   githubRepo?: string;
   githubToken?: string;
   onStage?: (stage: 'connecting' | 'working') => void;
@@ -2481,6 +2496,7 @@ export function runHeadlessRelayRoleSwitch(params: {
         relayUrl: params.relayUrl,
         relaySecret: params.relaySecret,
         relays: params.relays,
+        directEndpoint: params.directEndpoint,
         routeMode: 'auto',
       },
       {
