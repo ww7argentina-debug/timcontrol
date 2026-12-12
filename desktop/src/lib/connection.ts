@@ -100,10 +100,23 @@ export function isPublicIPv4(ip?: string): boolean {
   return true;
 }
 
-// Public VPS nodes with direct TCP enabled report lan_port > 0, no private LAN IPs (beacon off),
-// and a routable public IPv4 or IPv6 address — eligible for automatic Direct-First connections.
+// True only when a Relay VPS is currently registered on its own colocated relay (1-hop WSS self-direct).
+// Scoped Relay VPS hosts that intentionally detached their local loopback stay classified as Relay VPS
+// in the sidebar while dialing directly over TCP 17890 (with other relays as failover).
+export function isSelfRelayMounted(
+  device: Pick<DeviceInfo, 'is_relay_host' | 'self_relay_url' | 'relay_endpoints'>
+): boolean {
+  if (!device.is_relay_host || !device.self_relay_url) return false;
+  const selfKey = normalizeRelayKey(device.self_relay_url);
+  if (!selfKey) return false;
+  return (device.relay_endpoints || []).some((ep) => normalizeRelayKey(ep.url) === selfKey);
+}
+
+// Public VPS nodes (and scoped Relay VPS hosts whose own loopback is detached) with direct TCP enabled
+// report lan_port > 0, no private LAN IPs (beacon off), and a routable public IPv4 or IPv6 address —
+// eligible for automatic Direct-First connections.
 export function canAutoPublicDirect(device: DeviceInfo): boolean {
-  if (device.is_relay_host) return false;
+  if (isSelfRelayMounted(device)) return false;
   const port = device.lan_port === 0 ? 0 : device.lan_port || 0;
   if (port <= 0) return false;
   if ((device.lan_ips || []).some(Boolean)) return false;
@@ -1022,16 +1035,17 @@ export class WangControlSession {
     const lanIPs = port > 0 ? (device.lan_ips || []).filter(Boolean) : [];
     const ipv6s = port > 0 ? (device.ipv6s || []).filter(Boolean) : [];
     const candidateRelays = buildCandidateRelays(this.params);
-    const selfRelayKey = device.self_relay_url ? normalizeRelayKey(device.self_relay_url) : '';
+    const selfRelayMounted = isSelfRelayMounted(device);
     let lastDirectErr = '';
 
-    // Fast Path for Relay VPS in 'auto' mode: connect 1-hop straight to its own public/TLS port
-    // (skipping 4.8s P2P wait!) and fail over to backup relays automatically if unreachable.
+    // Fast Path for Relay VPS in 'auto' mode (when mounted on its own loopback relay):
+    // connect 1-hop straight to its own public/TLS port (skipping 4.8s P2P wait!) and fail over
+    // to backup relays automatically if unreachable. Scoped relays with loopback detached fall
+    // through to Stage 1.5 Public IPv4/IPv6 direct TCP first!
     if (
       routeMode === 'auto' &&
       !this.params.preferredRelayUrl &&
-      device.is_relay_host &&
-      selfRelayKey &&
+      selfRelayMounted &&
       !this.params.directEndpoint &&
       candidateRelays.length > 0
     ) {
@@ -1059,7 +1073,7 @@ export class WangControlSession {
     // Stage 1.5: Public Direct IPv4 / DDNS (manual endpoint OR automatic Public VPS IPv4:port!)
     const directWsUrl = normalizeDirectWsUrl(this.params.directEndpoint);
     const autoPublicV4 =
-      !device.is_relay_host && lanIPs.length === 0 && port > 0 && isPublicIPv4(device.public_ip)
+      !selfRelayMounted && lanIPs.length === 0 && port > 0 && isPublicIPv4(device.public_ip)
         ? `ws://${device.public_ip!.trim()}:${port}/ws/direct`
         : '';
 

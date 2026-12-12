@@ -1307,7 +1307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   const isLanReachable = lanReachableIds.includes(dev.id);
                   const hasDirectEndpoint = Boolean(directEndpoints[dev.id]);
                   const isAutoPublicDirect = canAutoPublicDirect(dev);
-                  const isRelaySelfDirect = Boolean(dev.is_relay_host && selfRelayKey);
+                  const isRelaySelfDirect = Boolean(dev.is_relay_host && selfRelayKey && selfRelayEntry);
                   const hasDirectOption = Boolean(
                     isLanReachable ||
                       hasDirectEndpoint ||
@@ -1333,7 +1333,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : `当前通过中转「${routePillLabel}」连接`;
                     } else if (activeRoute.transport === 'Direct') {
                       routePillLabel = '直连';
-                      if (dev.is_relay_host) {
+                      if (isRelaySelfDirect) {
                         const selfName = selfRelayEntry?.name || activeRoute.relayName || dev.name;
                         routePillTip = canSwitchRoute
                           ? `当前直连本机节点（${selfName}）· 点击可借道其他中转`
@@ -1699,8 +1699,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const isLanPinnedNow = isConnected && activeMenuRoute?.routeMode === 'lan';
           const hasDevDirect = Boolean(directEndpoints[dev.id]);
           const isMenuAutoPublicDirect = canAutoPublicDirect(dev);
-          const menuSelfRelayKey =
-            dev.is_relay_host && dev.self_relay_url ? normalizeRelayUrlKey(dev.self_relay_url) : '';
           let menuRelays = getOrderedMountedRelays(dev, enabledRelays);
           if (menuRelays.length === 0 && hasRelay && dev.source !== 'manual') {
             menuRelays = enabledRelays
@@ -1710,6 +1708,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 name: r.name.trim() || `中转 #${i + 1}`,
               }));
           }
+          const rawMenuSelfRelayKey =
+            dev.is_relay_host && dev.self_relay_url ? normalizeRelayUrlKey(dev.self_relay_url) : '';
+          const menuSelfRelayKey =
+            rawMenuSelfRelayKey && menuRelays.some((r) => normalizeRelayUrlKey(r.url) === rawMenuSelfRelayKey)
+              ? rawMenuSelfRelayKey
+              : '';
           const switchableMenuRelays = menuSelfRelayKey
             ? menuRelays.filter((r) => normalizeRelayUrlKey(r.url) !== menuSelfRelayKey)
             : menuRelays;

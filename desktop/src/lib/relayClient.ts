@@ -514,6 +514,32 @@ export class MultiRelayPool {
     this.onStatus(onlineCount > 0, summary, byId);
   }
 
+  public updateEntriesMetadata(nextEntries: RelayEntry[]): void {
+    if (this.stopped) return;
+    let changed = false;
+    for (const cur of this.entries) {
+      const curKey = normalizeRelayKey(cur.url);
+      const next =
+        nextEntries.find((e) => e.id === cur.id) ||
+        (curKey ? nextEntries.find((e) => normalizeRelayKey(e.url) === curKey) : undefined);
+      if (!next) continue;
+      if (
+        cur.name !== next.name ||
+        cur.hostDeviceId !== next.hostDeviceId ||
+        cur.scopeMode !== next.scopeMode
+      ) {
+        cur.name = next.name;
+        cur.hostDeviceId = next.hostDeviceId;
+        cur.scopeMode = next.scopeMode;
+        cur.allowedDeviceIds = next.allowedDeviceIds;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.emitMergedDevices();
+    }
+  }
+
   public clearKnownRelayHost(deviceId: string): void {
     this.knownRelayHosts.delete(deviceId);
     this.emitMergedDevices();
@@ -548,10 +574,23 @@ export class MultiRelayPool {
     const liveRelayIds = new Set<string>();
     const liveLoopbackUrlById = new Map<string, string>();
     const relayUrlByHost = new Map<string, string>();
+    const scopedRelayUrlByName = new Map<string, string>();
     for (const entry of this.entries) {
       const epKey = normalizeRelayKey(entry.url);
+      if (!epKey) continue;
       const h = urlHostname(entry.url);
-      if (h && epKey) relayUrlByHost.set(h, epKey);
+      if (h) relayUrlByHost.set(h, epKey);
+      // Remembered Relay VPS hostDeviceId keeps scoped relays (whose 127.0.0.1 loopback was
+      // intentionally detached so guest/shared clients only see selected hosts) under "中转 VPS".
+      if (entry.hostDeviceId) {
+        liveRelayIds.add(entry.hostDeviceId);
+        if (!liveLoopbackUrlById.has(entry.hostDeviceId)) {
+          liveLoopbackUrlById.set(entry.hostDeviceId, epKey);
+        }
+      } else if (entry.scopeMode === 'selected' && entry.name.trim()) {
+        // Legacy fallback for scoped domain-based relays saved before hostDeviceId was persisted
+        scopedRelayUrlByName.set(entry.name.trim().toLowerCase(), epKey);
+      }
     }
     for (const entry of this.entries) {
       const devs = this.devicesByRelay.get(entry.id) || [];
@@ -565,6 +604,17 @@ export class MultiRelayPool {
           const matchedSelf = d.public_ip ? relayUrlByHost.get(d.public_ip.toLowerCase()) : undefined;
           if (matchedSelf && !liveLoopbackUrlById.has(d.id)) {
             liveLoopbackUrlById.set(d.id, matchedSelf);
+          }
+        } else if (d.os === 'linux' && !(d.lan_ips && d.lan_ips.some(Boolean))) {
+          const matchedByIp = d.public_ip ? relayUrlByHost.get(d.public_ip.toLowerCase()) : undefined;
+          const matchedByName =
+            !matchedByIp && d.name ? scopedRelayUrlByName.get(d.name.trim().toLowerCase()) : undefined;
+          const matched = matchedByIp || matchedByName;
+          if (matched) {
+            liveRelayIds.add(d.id);
+            if (!liveLoopbackUrlById.has(d.id)) {
+              liveLoopbackUrlById.set(d.id, matched);
+            }
           }
         }
       }

@@ -1337,6 +1337,12 @@ export const App: React.FC = () => {
     };
   }, [enabledRelaysKey]);
 
+  // Propagate relay scope / hostDeviceId / name metadata changes into the live pool without
+  // tearing down WebSocket connections, so scoped Relay VPS hosts stay under "中转 VPS".
+  useEffect(() => {
+    relayPoolRef.current?.updateEntriesMetadata(enabledRelays);
+  }, [enabledRelays]);
+
   // Keep a live list of known LAN IPs (from relay & manual devices) so Electron can probe them directly
   useEffect(() => {
     const targets: Array<{ ip: string; port?: number }> = [];
@@ -2372,6 +2378,7 @@ export const App: React.FC = () => {
             url: res.relayUrl,
             secret: res.relaySecret || opts.relaySecret || nextRelays[existsIdx].secret,
             enabled: true,
+            hostDeviceId: device.id,
           };
         } else {
           nextRelays.push({
@@ -2380,6 +2387,7 @@ export const App: React.FC = () => {
             url: res.relayUrl,
             secret: res.relaySecret || opts.relaySecret || '',
             enabled: true,
+            hostDeviceId: device.id,
           });
         }
         saveSettings({ ...latestSettings, relays: nextRelays });
@@ -2390,9 +2398,11 @@ export const App: React.FC = () => {
         );
         showScanHint(`「${device.name}」已升级为中转 VPS 并自动加入中转列表`, 5000);
       } else if (opts.action === 'demote') {
-        const nextRelays = selfKey
-          ? curRelays.filter((r) => normalizeRelayKey(r.url) !== selfKey)
-          : curRelays;
+        const nextRelays = curRelays.filter((r) => {
+          if (r.hostDeviceId && r.hostDeviceId === device.id) return false;
+          if (selfKey && normalizeRelayKey(r.url) === selfKey) return false;
+          return true;
+        });
         if (nextRelays.length !== curRelays.length) {
           saveSettings({ ...latestSettings, relays: nextRelays });
         }
