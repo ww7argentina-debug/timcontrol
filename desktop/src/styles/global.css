@@ -2029,7 +2029,8 @@ select.select-sm {
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
-.transfer-icon-box.uploading {
+.transfer-icon-box.uploading,
+.transfer-icon-box.downloading {
   background: linear-gradient(145deg, #3b82f6, #1d4ed8);
 }
 
@@ -2039,6 +2040,39 @@ select.select-sm {
 
 .transfer-icon-box.error {
   background: linear-gradient(145deg, #ef4444, #b91c1c);
+}
+
+.clip-file-card {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 448px;
+  max-width: calc(100% - 28px);
+  padding: 13px 16px;
+  border-radius: 16px;
+  background: rgba(14, 21, 36, 0.94);
+  backdrop-filter: blur(26px) saturate(175%);
+  -webkit-backdrop-filter: blur(26px) saturate(175%);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  z-index: 68;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+  animation: modalPop 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.clip-file-card.ready {
+  border-color: rgba(16, 185, 129, 0.42);
+}
+
+.clip-file-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .transfer-card-info {

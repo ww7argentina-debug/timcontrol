@@ -70,12 +70,70 @@ export interface CapturedDropSource {
   topLevelNames: string[];
 }
 
+export interface UploadableFile {
+  name: string;
+  size: number;
+  lastModified: number;
+  slice?: (start?: number, end?: number) => Blob;
+  readSlice?: (start: number, end: number) => Promise<Uint8Array>;
+}
+
 export interface UploadFileItem {
-  file: File;
+  file: UploadableFile;
   /** Path segments relative to destination directory, e.g. ["Folder", "sub", "a.png"] */
   relativeParts: string[];
   /** Human-readable relative path joined with "/" */
   displayPath: string;
+}
+
+async function readUploadableSlice(file: UploadableFile, start: number, end: number): Promise<Uint8Array> {
+  if (file.readSlice) {
+    return file.readSlice(start, end);
+  }
+  if (file.slice) {
+    return new Uint8Array(await file.slice(start, end).arrayBuffer());
+  }
+  throw new Error(`无法读取文件内容: ${file.name}`);
+}
+
+export function buildUploadBatchFromLocalPaths(expanded: {
+  files: Array<{
+    localPath: string;
+    name: string;
+    size: number;
+    lastModified: number;
+    relativeParts: string[];
+    displayPath: string;
+  }>;
+  mkdirDirs: string[][];
+  topLevelFolders: string[];
+  topLevelFiles: string[];
+  skippedUnreadable: number;
+  totalBytes: number;
+}): ExpandedUploadBatch {
+  const readChunk = window.wangcontrol?.localReadChunk;
+  const files: UploadFileItem[] = expanded.files.map((item) => ({
+    file: {
+      name: item.name,
+      size: item.size,
+      lastModified: item.lastModified,
+      readSlice: async (start: number, end: number) => {
+        if (!readChunk) throw new Error('本地文件分块读取接口不可用');
+        const data = await readChunk(item.localPath, start, end - start);
+        return data instanceof Uint8Array ? data : new Uint8Array(data);
+      },
+    },
+    relativeParts: item.relativeParts,
+    displayPath: item.displayPath,
+  }));
+  return {
+    files,
+    mkdirDirs: expanded.mkdirDirs,
+    topLevelFolders: expanded.topLevelFolders,
+    topLevelFiles: expanded.topLevelFiles,
+    skippedUnreadable: expanded.skippedUnreadable,
+    totalBytes: expanded.totalBytes,
+  };
 }
 
 export interface ExpandedUploadBatch {
@@ -367,7 +425,7 @@ export function buildBatchDoneSummary(
 
 export interface PipelinedUploadOptions {
   session: WangControlSession;
-  file: File;
+  file: UploadableFile;
   remotePath: string;
   transferId: string;
   useBinary: boolean;
@@ -417,8 +475,7 @@ export async function streamUploadFile(opts: PipelinedUploadOptions): Promise<vo
     const chunkSize = 512 * 1024;
     for (let off = 0; off < file.size; off += chunkSize) {
       if (shouldAbort()) break;
-      const slice = file.slice(off, Math.min(file.size, off + chunkSize));
-      const buf = new Uint8Array(await slice.arrayBuffer());
+      const buf = await readUploadableSlice(file, off, Math.min(file.size, off + chunkSize));
       const chunkResp = await sendFileReqTracked(
         {
           op: 'upload_chunk',
@@ -509,7 +566,7 @@ export async function streamUploadFile(opts: PipelinedUploadOptions): Promise<vo
       if (shouldAbort()) break;
 
       const end = Math.min(file.size, off + chunkSize);
-      const buf = new Uint8Array(await file.slice(off, end).arrayBuffer());
+      const buf = await readUploadableSlice(file, off, end);
       seq += 1;
       inflight.set(seq, buf.byteLength);
       session.sendFileChunkBin(seq, transferId, buf);

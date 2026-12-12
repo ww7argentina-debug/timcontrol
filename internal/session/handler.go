@@ -1157,6 +1157,22 @@ func (h *Handler) inputLoop() {
 }
 
 func clipboardFingerprint(msg protocol.ClipboardMsg) string {
+	if len(msg.Files) > 0 {
+		h := sha256.New()
+		for _, f := range msg.Files {
+			h.Write([]byte(f.Path))
+			h.Write([]byte{0})
+			h.Write([]byte(strconv.FormatInt(f.Size, 10)))
+			h.Write([]byte{0})
+			h.Write([]byte(strconv.Itoa(f.FileCount)))
+			h.Write([]byte{0})
+		}
+		h.Write([]byte(strconv.FormatInt(msg.TotalBytes, 10)))
+		h.Write([]byte{0})
+		h.Write([]byte(strconv.Itoa(msg.TotalFiles)))
+		sum := h.Sum(nil)
+		return "files:" + hex.EncodeToString(sum[:16])
+	}
 	if msg.ImageBase64 != "" {
 		sum := sha256.Sum256([]byte(msg.ImageBase64))
 		return "img:" + hex.EncodeToString(sum[:16])
@@ -1176,7 +1192,7 @@ func (h *Handler) clipboardLoop() {
 			h.clipMu.Unlock()
 		}
 	}
-	ticker := time.NewTicker(900 * time.Millisecond)
+	ticker := time.NewTicker(700 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
@@ -1200,7 +1216,7 @@ func (h *Handler) clipboardLoop() {
 			if !changed {
 				continue
 			}
-			if len(msg.Text) <= 512*1024 && len(msg.ImageBase64) <= 16*1024*1024 {
+			if len(msg.Files) > 0 || (len(msg.Text) <= 512*1024 && len(msg.ImageBase64) <= 16*1024*1024) {
 				_ = h.sendJSON(protocol.MsgClipboard, msg)
 			}
 		}
@@ -1292,7 +1308,7 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 
 	case protocol.MsgClipboard:
 		var msg protocol.ClipboardMsg
-		if json.Unmarshal(payload, &msg) == nil && (msg.Text != "" || msg.ImageBase64 != "") {
+		if json.Unmarshal(payload, &msg) == nil && (msg.Text != "" || msg.ImageBase64 != "" || len(msg.Files) > 0) {
 			if fp := clipboardFingerprint(msg); fp != "" {
 				h.clipMu.Lock()
 				h.lastClipHash = fp
@@ -1363,6 +1379,8 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 			}
 			h.files.handle(req, disps, insp, func(resp protocol.FileResp) {
 				_ = h.sendJSON(protocol.MsgFileResp, resp)
+			}, func(pkt []byte) error {
+				return h.sendEncryptedRaw(pkt)
 			})
 		}
 
@@ -1373,6 +1391,9 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 				_ = h.sendEncryptedRaw(pkt)
 			}(ack)
 		})
+
+	case protocol.MsgFileChunkAck:
+		h.files.handleDownloadAck(payload)
 
 	case protocol.MsgPing:
 		var p protocol.PingPongMsg

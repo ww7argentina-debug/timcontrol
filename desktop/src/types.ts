@@ -124,6 +124,36 @@ declare global {
       writeClipboard: (text: string) => Promise<void>;
       readClipboardPayload?: () => Promise<{ text?: string; image_base64?: string; image_mime?: string }>;
       writeClipboardPayload?: (payload: { text?: string; image_base64?: string; image_mime?: string }) => Promise<void>;
+      readClipboardFiles?: () => Promise<string[]>;
+      writeClipboardFiles?: (paths: string[]) => Promise<{ ok: boolean; error?: string }>;
+      clipCacheBegin?: () => Promise<{ ok: boolean; dirPath?: string; error?: string }>;
+      dlPickDir?: (title?: string) => Promise<{ ok: boolean; canceled?: boolean; dirPath?: string }>;
+      dlPickSave?: (defaultName: string) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string }>;
+      dlCheckConflicts?: (
+        baseDir: string,
+        relPaths: string[]
+      ) => Promise<Array<{ relPath: string; existingPath: string; isDir: boolean; size: number; modTime: number }>>;
+      dlMkdir?: (dirPath: string) => Promise<{ ok: boolean; error?: string }>;
+      dlOpen?: (filePath: string) => Promise<{ ok: boolean; id?: number; path?: string; error?: string }>;
+      dlWrite?: (id: number, chunk: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
+      dlClose?: (id: number, abort?: boolean) => Promise<{ ok: boolean }>;
+      dlReveal?: (targetPath: string) => Promise<void>;
+      localExpandPaths?: (paths: string[]) => Promise<{
+        files: Array<{
+          localPath: string;
+          name: string;
+          size: number;
+          lastModified: number;
+          relativeParts: string[];
+          displayPath: string;
+        }>;
+        mkdirDirs: string[][];
+        topLevelFolders: string[];
+        topLevelFiles: string[];
+        skippedUnreadable: number;
+        totalBytes: number;
+      }>;
+      localReadChunk?: (filePath: string, offset: number, length: number) => Promise<Uint8Array>;
       checkUpdate: (opts: { repo?: string; token?: string }) => Promise<UpdateCheckResult>;
       installUpdate: (opts: {
         assetUrl: string;

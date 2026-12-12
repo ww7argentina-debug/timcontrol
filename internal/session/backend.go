@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"image"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/wangcontrol/wangcontrol/internal/audio"
 	"github.com/wangcontrol/wangcontrol/internal/capture"
@@ -201,10 +205,72 @@ func (b *LocalBackend) InjectInput(ev protocol.InputEvent, displayIdx int) error
 	return b.injector.Handle(ev, disp)
 }
 
+func buildClipboardFilesMsg(paths []string) protocol.ClipboardMsg {
+	const (
+		maxScanEntries = 4000
+		maxScanDur     = 250 * time.Millisecond
+	)
+	deadline := time.Now().Add(maxScanDur)
+	msg := protocol.ClipboardMsg{}
+	scannedEntries := 0
+
+	for _, rawPath := range paths {
+		info, err := os.Stat(rawPath)
+		if err != nil {
+			continue
+		}
+		ref := protocol.ClipboardFileRef{
+			Path:  rawPath,
+			Name:  filepath.Base(rawPath),
+			IsDir: info.IsDir(),
+		}
+		if !info.IsDir() {
+			ref.Size = info.Size()
+			ref.FileCount = 1
+			msg.TotalBytes += info.Size()
+			msg.TotalFiles++
+		} else {
+			var dirBytes int64
+			var dirFiles int
+			_ = filepath.WalkDir(rawPath, func(_ string, d fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return nil
+				}
+				scannedEntries++
+				if scannedEntries > maxScanEntries || time.Now().After(deadline) {
+					msg.Truncated = true
+					return fs.SkipAll
+				}
+				if d.IsDir() {
+					return nil
+				}
+				fi, err := d.Info()
+				if err == nil {
+					dirBytes += fi.Size()
+					dirFiles++
+				}
+				return nil
+			})
+			ref.Size = dirBytes
+			ref.FileCount = dirFiles
+			msg.TotalBytes += dirBytes
+			msg.TotalFiles += dirFiles
+		}
+		msg.Files = append(msg.Files, ref)
+	}
+	return msg
+}
+
 func (b *LocalBackend) ReadClipboard() (protocol.ClipboardMsg, error) {
 	c, err := clipboard.ReadContent()
 	if err != nil {
 		return protocol.ClipboardMsg{}, err
+	}
+	if len(c.FilePaths) > 0 {
+		msg := buildClipboardFilesMsg(c.FilePaths)
+		if len(msg.Files) > 0 {
+			return msg, nil
+		}
 	}
 	if len(c.ImagePNG) > 0 {
 		return protocol.ClipboardMsg{
@@ -216,6 +282,17 @@ func (b *LocalBackend) ReadClipboard() (protocol.ClipboardMsg, error) {
 }
 
 func (b *LocalBackend) WriteClipboard(msg protocol.ClipboardMsg) error {
+	if len(msg.Files) > 0 {
+		paths := make([]string, 0, len(msg.Files))
+		for _, f := range msg.Files {
+			if f.Path != "" {
+				paths = append(paths, f.Path)
+			}
+		}
+		if len(paths) > 0 {
+			return clipboard.WriteContent(clipboard.Content{FilePaths: paths})
+		}
+	}
 	if msg.ImageBase64 != "" {
 		raw, err := base64.StdEncoding.DecodeString(msg.ImageBase64)
 		if err != nil {

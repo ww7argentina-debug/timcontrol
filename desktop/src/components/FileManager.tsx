@@ -5,6 +5,7 @@ import {
   Download,
   File,
   Folder,
+  FolderOpen,
   FolderPlus,
   FolderUp,
   HardDrive,
@@ -30,7 +31,12 @@ import {
   streamUploadFile,
   supportsBinaryUpload,
 } from '../lib/fileUpload';
-import { base64ToBytes, FileChunkAck, FileEntry, FileResp } from '../lib/protocol';
+import {
+  downloadRemoteTreeToDir,
+  streamDownloadSingleFile,
+  supportsBinaryDownload,
+} from '../lib/fileDownload';
+import { base64ToBytes, FileChunkAck, FileDownloadBin, FileEntry, FileResp } from '../lib/protocol';
 import { FileConflictModal } from './FileConflictModal';
 
 interface FileManagerProps {
@@ -42,6 +48,7 @@ interface FileManagerProps {
   agentVersion?: string;
   registerFileListener: (fn: (resp: FileResp) => void) => () => void;
   registerFileChunkAck: (fn: (ack: FileChunkAck) => void) => () => void;
+  registerFileDownloadBin: (fn: (pkt: FileDownloadBin) => void) => () => void;
 }
 
 function formatSize(bytes: number): string {
@@ -91,6 +98,7 @@ interface TransferProgressState {
   detail: string;
   pct: number;
   cancellable?: boolean;
+  revealPath?: string;
 }
 
 export const FileManager: React.FC<FileManagerProps> = ({
@@ -102,6 +110,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
   agentVersion,
   registerFileListener,
   registerFileChunkAck,
+  registerFileDownloadBin,
 }) => {
   const [roots, setRoots] = useState<FileEntry[]>([]);
   const [currentPath, setCurrentPath] = useState(remoteOS === 'windows' ? 'C:\\' : '/');
@@ -117,6 +126,8 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const uploadAbortRef = useRef(false);
   const uploadBusyRef = useRef(false);
+  const downloadAbortRef = useRef(false);
+  const downloadBusyRef = useRef(false);
   const [uploadConflict, setUploadConflict] = useState<FileConflictPromptData | null>(null);
   const uploadConflictResolverRef = useRef<((decision: FileConflictDecision) => void) | null>(null);
 
@@ -225,7 +236,7 @@ export const FileManager: React.FC<FileManagerProps> = ({
             a.href = url;
             a.download = dl.name;
             a.click();
-            URL.revokeObjectURL(url);
+            window.setTimeout(() => URL.revokeObjectURL(url), 60000);
             window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 3500);
           }
           break;
@@ -262,8 +273,205 @@ export const FileManager: React.FC<FileManagerProps> = ({
     return dir.endsWith(sep) ? dir + name : dir + sep + name;
   };
 
-  const handleDownload = (entry: FileEntry) => {
+  const handleDownload = async (entry: FileEntry) => {
     if (!session) return;
+    if (downloadBusyRef.current) {
+      setStatusMsg('当前已有下载正在进行中，请等待完成或取消后再操作');
+      return;
+    }
+
+    // Native Electron streaming disk download (zero memory bloat, supports files & entire folders!)
+    if (window.wangcontrol?.dlOpen && window.wangcontrol?.dlPickSave && window.wangcontrol?.dlPickDir) {
+      if (entry.is_dir) {
+        const picked = await window.wangcontrol.dlPickDir(`选择保存文件夹「${entry.name}」的位置`);
+        if (!picked?.ok || !picked.dirPath) return;
+        downloadBusyRef.current = true;
+        downloadAbortRef.current = false;
+        setStatusMsg('');
+        setTransfer({
+          kind: 'downloading',
+          title: `正在下载文件夹「${entry.name}」`,
+          doneBytes: 0,
+          totalBytes: 0,
+          speed: '扫描中',
+          eta: '计算中...',
+          detail: entry.name,
+          pct: 0,
+          cancellable: true,
+        });
+        const startedAt = performance.now();
+        try {
+          const res = await downloadRemoteTreeToDir({
+            session,
+            remotePaths: [entry.path],
+            targetDir: picked.dirPath,
+            agentVersion,
+            checkConflicts: true,
+            shouldAbort: () => downloadAbortRef.current,
+            sendFileReqTracked: sendUploadReqAndWait,
+            registerFileResp: registerFileListener,
+            registerFileDownloadBin,
+            promptConflict: (data) =>
+              new Promise<FileConflictDecision>((resolve) => {
+                setTransfer(null);
+                uploadConflictResolverRef.current = resolve;
+                setUploadConflict(data);
+              }),
+            onProgress: (p) => {
+              const pct =
+                p.totalBytes > 0
+                  ? Math.min(99, Math.round((p.doneBytes / p.totalBytes) * 100))
+                  : Math.min(99, Math.round((p.fileIndex / Math.max(1, p.fileCount)) * 100));
+              setTransfer({
+                kind: 'downloading',
+                title: `正在下载文件夹「${entry.name}」`,
+                fileIndex: p.fileIndex,
+                fileCount: p.fileCount,
+                doneBytes: p.doneBytes,
+                totalBytes: p.totalBytes,
+                speed: formatSpeed(p.speedBps),
+                eta: formatETA(p.totalBytes - p.doneBytes, p.speedBps),
+                detail: p.currentName,
+                pct,
+                cancellable: true,
+              });
+            },
+          });
+          if (res.cancelled || downloadAbortRef.current) {
+            setTransfer({
+              kind: 'error',
+              title: '已取消文件夹下载',
+              doneBytes: 0,
+              totalBytes: res.totalBytes,
+              speed: '已停止',
+              eta: '',
+              detail: entry.name,
+              pct: 0,
+            });
+            window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 3500);
+            return;
+          }
+          const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+          const bps = res.totalBytes / elapsed;
+          setTransfer({
+            kind: 'done',
+            title: `文件夹下载完成（共 ${res.downloadedFiles} 个文件）`,
+            fileIndex: res.downloadedFiles,
+            fileCount: res.downloadedFiles,
+            doneBytes: res.totalBytes,
+            totalBytes: res.totalBytes,
+            speed: res.totalBytes > 0 ? `均速 ${formatSpeed(bps)}` : '已完成',
+            eta: `耗时 ${elapsed.toFixed(1)}s`,
+            detail: picked.dirPath,
+            pct: 100,
+            revealPath: res.topLocalPaths[0] || picked.dirPath,
+          });
+          window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 6500);
+        } catch (err) {
+          setTransfer({
+            kind: 'error',
+            title: '文件夹下载失败',
+            doneBytes: 0,
+            totalBytes: 0,
+            speed: '失败',
+            eta: '',
+            detail: err instanceof Error ? err.message : String(err),
+            pct: 0,
+          });
+        } finally {
+          downloadBusyRef.current = false;
+        }
+        return;
+      }
+
+      const saveRes = await window.wangcontrol.dlPickSave(entry.name);
+      if (!saveRes?.ok || !saveRes.filePath) return;
+      downloadBusyRef.current = true;
+      downloadAbortRef.current = false;
+      setStatusMsg('');
+      const tid = `fmdl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const startedAt = performance.now();
+      let lastPaint = 0;
+      setTransfer({
+        kind: 'downloading',
+        title: '正在下载文件',
+        doneBytes: 0,
+        totalBytes: entry.size,
+        speed: '准备中',
+        eta: '计算中...',
+        detail: entry.name,
+        pct: 0,
+        cancellable: true,
+      });
+      try {
+        const written = await streamDownloadSingleFile({
+          session,
+          remotePath: entry.path,
+          localPath: saveRes.filePath,
+          transferId: tid,
+          useBinary: supportsBinaryDownload(agentVersion),
+          shouldAbort: () => downloadAbortRef.current,
+          registerFileResp: registerFileListener,
+          registerFileDownloadBin,
+          onBytesWritten: (done, total) => {
+            const now = performance.now();
+            if (now - lastPaint < 80 && done < total) return;
+            lastPaint = now;
+            const effTotal = Math.max(1, total || entry.size);
+            const elapsed = Math.max(0.05, (now - startedAt) / 1000);
+            const bps = done / elapsed;
+            setTransfer({
+              kind: 'downloading',
+              title: '正在下载文件',
+              doneBytes: done,
+              totalBytes: total || entry.size,
+              speed: formatSpeed(bps),
+              eta: formatETA(Math.max(0, effTotal - done), bps),
+              detail: entry.name,
+              pct: Math.min(99, Math.round((done / effTotal) * 100)),
+              cancellable: true,
+            });
+          },
+        });
+        const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        const bps = written / elapsed;
+        setTransfer({
+          kind: 'done',
+          title: '下载完成',
+          doneBytes: written,
+          totalBytes: written || entry.size,
+          speed: `均速 ${formatSpeed(bps)}`,
+          eta: `耗时 ${elapsed.toFixed(1)}s`,
+          detail: saveRes.filePath,
+          pct: 100,
+          revealPath: saveRes.filePath,
+        });
+        window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'done' ? null : cur)), 6500);
+      } catch (err) {
+        const isCancel = downloadAbortRef.current || (err instanceof Error && err.message === 'cancelled');
+        setTransfer({
+          kind: 'error',
+          title: isCancel ? '已取消下载' : '下载失败',
+          doneBytes: 0,
+          totalBytes: entry.size,
+          speed: isCancel ? '已停止' : '失败',
+          eta: '',
+          detail: isCancel ? entry.name : err instanceof Error ? err.message : String(err),
+          pct: 0,
+        });
+        window.setTimeout(() => setTransfer((cur) => (cur?.kind === 'error' ? null : cur)), 4000);
+      } finally {
+        downloadBusyRef.current = false;
+      }
+      return;
+    }
+
+    if (entry.is_dir) {
+      setStatusMsg('当前环境暂不支持直接下载文件夹');
+      return;
+    }
+
+    // Legacy browser fallback (non-Electron)
     const tid = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     downloadsRef.current.set(tid, { name: entry.name, chunks: [], bytes: 0, startedAt: performance.now() });
     setStatusMsg('');
@@ -747,16 +955,27 @@ export const FileManager: React.FC<FileManagerProps> = ({
 
             <div className="transfer-card-right">
               <span className={`transfer-pct ${transfer.kind}`}>{transfer.pct}%</span>
-              {transfer.cancellable && transfer.kind === 'uploading' && (
+              {transfer.cancellable && (transfer.kind === 'uploading' || transfer.kind === 'downloading') && (
                 <button
                   type="button"
                   className="transfer-cancel-btn"
-                  title="取消本次上传"
+                  title={transfer.kind === 'downloading' ? '取消本次下载' : '取消本次上传'}
                   onClick={() => {
-                    uploadAbortRef.current = true;
+                    if (transfer.kind === 'downloading') downloadAbortRef.current = true;
+                    else uploadAbortRef.current = true;
                   }}
                 >
                   <X size={13} />
+                </button>
+              )}
+              {transfer.kind === 'done' && transfer.revealPath && (
+                <button
+                  type="button"
+                  className="transfer-cancel-btn"
+                  title="打开所在位置"
+                  onClick={() => void window.wangcontrol?.dlReveal?.(transfer.revealPath!)}
+                >
+                  <FolderOpen size={13} />
                 </button>
               )}
             </div>
@@ -852,18 +1071,16 @@ export const FileManager: React.FC<FileManagerProps> = ({
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: 6 }}>
-                      {!item.is_dir && (
-                        <button
-                          className="btn btn-sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDownload(item);
-                          }}
-                          title="下载到本地"
-                        >
-                          <Download size={12} />
-                        </button>
-                      )}
+                      <button
+                        className="btn btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDownload(item);
+                        }}
+                        title={item.is_dir ? '下载整个文件夹到本地' : '下载到本地'}
+                      >
+                        <Download size={12} />
+                      </button>
                       <button
                         className="btn btn-sm btn-danger"
                         onClick={(e) => {

@@ -2,21 +2,29 @@ package session
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
-const fileChunkSize = 512 * 1024 // 512 KB per download chunk
-const uploadBufSize = 1024 * 1024 // 1 MB buffered disk writer for full-speed Gigabit NVMe/SSD writes
+const fileChunkSize = 512 * 1024       // 512 KB per download chunk
+const uploadBufSize = 1024 * 1024      // 1 MB buffered disk writer for full-speed Gigabit NVMe/SSD writes
+const maxDownloadInFlight = 8          // 8 x 512KB = 4MB sliding window caps renderer memory while saturating 1Gbps LAN
+const maxDownloadTreeEntries = 50000   // safety cap for giant directory trees
 
 type uploadEntry struct {
 	mu   sync.Mutex
@@ -24,14 +32,22 @@ type uploadEntry struct {
 	buf  *bufio.Writer
 }
 
+type downloadEntry struct {
+	cancel context.CancelFunc
+	ackSeq atomic.Uint32
+	ackCh  chan struct{}
+}
+
 type fileManager struct {
-	mu      sync.Mutex
-	uploads map[string]*uploadEntry
+	mu        sync.Mutex
+	uploads   map[string]*uploadEntry
+	downloads map[string]*downloadEntry
 }
 
 func newFileManager() *fileManager {
 	return &fileManager{
-		uploads: make(map[string]*uploadEntry),
+		uploads:   make(map[string]*uploadEntry),
+		downloads: make(map[string]*downloadEntry),
 	}
 }
 
@@ -44,6 +60,52 @@ func (fm *fileManager) closeAll() {
 		_ = u.file.Close()
 		u.mu.Unlock()
 		delete(fm.uploads, id)
+	}
+	for id, d := range fm.downloads {
+		d.cancel()
+		delete(fm.downloads, id)
+	}
+}
+
+func (fm *fileManager) handleDownloadAck(payload []byte) {
+	seq, okFlag, tid, _, ok := protocol.DecodeFileChunkAck(payload)
+	if !ok || tid == "" {
+		return
+	}
+	fm.mu.Lock()
+	d := fm.downloads[tid]
+	fm.mu.Unlock()
+	if d == nil {
+		return
+	}
+	if !okFlag {
+		d.cancel()
+		return
+	}
+	for {
+		cur := d.ackSeq.Load()
+		if seq <= cur {
+			break
+		}
+		if d.ackSeq.CompareAndSwap(cur, seq) {
+			break
+		}
+	}
+	select {
+	case d.ackCh <- struct{}{}:
+	default:
+	}
+}
+
+func (fm *fileManager) cancelDownload(tid string) {
+	if tid == "" {
+		return
+	}
+	fm.mu.Lock()
+	d := fm.downloads[tid]
+	fm.mu.Unlock()
+	if d != nil {
+		d.cancel()
 	}
 }
 
@@ -69,7 +131,7 @@ func (fm *fileManager) handleBinaryChunk(payload []byte, sendAck func(seq uint32
 	sendAck(seq, true, tid, "")
 }
 
-func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayInfo, inspector WindowInspector, send func(protocol.FileResp)) {
+func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayInfo, inspector WindowInspector, send func(protocol.FileResp), sendBin func([]byte) error) {
 	replyErr := func(err error) {
 		send(protocol.FileResp{
 			ReqID: req.ReqID,
@@ -208,7 +270,14 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 		send(protocol.FileResp{ReqID: req.ReqID, Op: "rename", OK: true, Path: req.NewPath})
 
 	case "download":
-		go fm.streamDownload(req, send)
+		go fm.streamDownload(req, send, sendBin)
+
+	case "download_cancel":
+		fm.cancelDownload(req.TransferID)
+		send(protocol.FileResp{ReqID: req.ReqID, Op: "download_cancel", OK: true, TransferID: req.TransferID})
+
+	case "download_tree":
+		go fm.buildDownloadTree(req, send)
 
 	case "upload_start":
 		dir := filepath.Dir(req.Path)
@@ -282,7 +351,112 @@ func (fm *fileManager) handle(req protocol.FileReq, displays []protocol.DisplayI
 	}
 }
 
-func (fm *fileManager) streamDownload(req protocol.FileReq, send func(protocol.FileResp)) {
+func uniqueTopRelName(used map[string]int, rawName string) string {
+	name := strings.TrimSpace(rawName)
+	if name == "" || name == "." || name == ".." {
+		name = "untitled"
+	}
+	key := strings.ToLower(name)
+	n := used[key]
+	used[key] = n + 1
+	if n == 0 {
+		return name
+	}
+	ext := path.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	return fmt.Sprintf("%s (%d)%s", stem, n+1, ext)
+}
+
+func (fm *fileManager) buildDownloadTree(req protocol.FileReq, send func(protocol.FileResp)) {
+	sources := req.Paths
+	if len(sources) == 0 && req.Path != "" {
+		sources = []string{req.Path}
+	}
+	if len(sources) == 0 {
+		send(protocol.FileResp{ReqID: req.ReqID, Op: "download_tree", OK: false, Error: "no source paths provided"})
+		return
+	}
+
+	var entries []protocol.FileTreeEntry
+	var totalBytes int64
+	var totalFiles int
+	usedTop := make(map[string]int)
+
+	for _, rawSrc := range sources {
+		src := strings.TrimSpace(rawSrc)
+		if src == "" {
+			continue
+		}
+		info, err := os.Stat(src)
+		if err != nil {
+			continue
+		}
+		topName := uniqueTopRelName(usedTop, filepath.Base(src))
+		if !info.IsDir() {
+			entries = append(entries, protocol.FileTreeEntry{
+				RelPath: topName,
+				Path:    src,
+				Size:    info.Size(),
+				IsDir:   false,
+			})
+			totalBytes += info.Size()
+			totalFiles++
+			continue
+		}
+
+		// Record top-level folder explicitly so empty folders are preserved too
+		entries = append(entries, protocol.FileTreeEntry{
+			RelPath: topName,
+			Path:    src,
+			IsDir:   true,
+		})
+		_ = filepath.WalkDir(src, func(curPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || curPath == src {
+				return nil
+			}
+			if len(entries) >= maxDownloadTreeEntries {
+				return fs.SkipAll
+			}
+			relOS, err := filepath.Rel(src, curPath)
+			if err != nil || relOS == "." {
+				return nil
+			}
+			relPosix := topName + "/" + filepath.ToSlash(relOS)
+			if d.IsDir() {
+				entries = append(entries, protocol.FileTreeEntry{
+					RelPath: relPosix,
+					Path:    curPath,
+					IsDir:   true,
+				})
+				return nil
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			entries = append(entries, protocol.FileTreeEntry{
+				RelPath: relPosix,
+				Path:    curPath,
+				Size:    fi.Size(),
+				IsDir:   false,
+			})
+			totalBytes += fi.Size()
+			totalFiles++
+			return nil
+		})
+	}
+
+	send(protocol.FileResp{
+		ReqID:       req.ReqID,
+		Op:          "download_tree",
+		OK:          true,
+		TreeEntries: entries,
+		TotalSize:   totalBytes,
+		TotalFiles:  totalFiles,
+	})
+}
+
+func (fm *fileManager) streamDownload(req protocol.FileReq, send func(protocol.FileResp), sendBin func([]byte) error) {
 	f, err := os.Open(req.Path)
 	if err != nil {
 		send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: err.Error(), TransferID: req.TransferID})
@@ -295,9 +469,35 @@ func (fm *fileManager) streamDownload(req protocol.FileReq, send func(protocol.F
 		send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: err.Error(), TransferID: req.TransferID})
 		return
 	}
+	if info.IsDir() {
+		send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: "cannot download directory directly; use download_tree", TransferID: req.TransferID})
+		return
+	}
 	total := info.Size()
-	buf := make([]byte, fileChunkSize)
-	var offset int64
+
+	ctx, cancel := context.WithCancel(context.Background())
+	dl := &downloadEntry{
+		cancel: cancel,
+		ackCh:  make(chan struct{}, 16),
+	}
+	if req.TransferID != "" {
+		fm.mu.Lock()
+		if prev := fm.downloads[req.TransferID]; prev != nil {
+			prev.cancel()
+		}
+		fm.downloads[req.TransferID] = dl
+		fm.mu.Unlock()
+		defer func() {
+			cancel()
+			fm.mu.Lock()
+			if fm.downloads[req.TransferID] == dl {
+				delete(fm.downloads, req.TransferID)
+			}
+			fm.mu.Unlock()
+		}()
+	} else {
+		defer cancel()
+	}
 
 	if total == 0 {
 		send(protocol.FileResp{
@@ -312,7 +512,69 @@ func (fm *fileManager) streamDownload(req protocol.FileReq, send func(protocol.F
 		return
 	}
 
+	buf := make([]byte, fileChunkSize)
+
+	// High-speed flow-controlled binary download path (v1.6.4+, zero base64 overhead, <=4MB in flight)
+	if req.Binary && sendBin != nil && req.TransferID != "" {
+		var seq uint32
+		for {
+			select {
+			case <-ctx.Done():
+				send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: "cancelled", TransferID: req.TransferID})
+				return
+			default:
+			}
+			n, rerr := f.Read(buf)
+			if n > 0 {
+				seq++
+				// Wait for sliding-window credit before pushing chunk `seq`
+				for seq > maxDownloadInFlight && seq-dl.ackSeq.Load() > maxDownloadInFlight {
+					timer := time.NewTimer(30 * time.Second)
+					select {
+					case <-dl.ackCh:
+						timer.Stop()
+					case <-ctx.Done():
+						timer.Stop()
+						send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: "cancelled", TransferID: req.TransferID})
+						return
+					case <-timer.C:
+						send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: "download flow-control timeout", TransferID: req.TransferID})
+						return
+					}
+				}
+				pkt := protocol.EncodeFileDownloadBin(seq, req.TransferID, buf[:n])
+				if werr := sendBin(pkt); werr != nil {
+					return
+				}
+			}
+			if rerr == io.EOF {
+				send(protocol.FileResp{
+					ReqID:      req.ReqID,
+					Op:         "download",
+					OK:         true,
+					Path:       req.Path,
+					TransferID: req.TransferID,
+					TotalSize:  total,
+					EOF:        true,
+				})
+				return
+			}
+			if rerr != nil {
+				send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: rerr.Error(), TransferID: req.TransferID})
+				return
+			}
+		}
+	}
+
+	// Legacy base64 JSON download path for older controllers (< v1.6.4)
+	var offset int64
 	for {
+		select {
+		case <-ctx.Done():
+			send(protocol.FileResp{ReqID: req.ReqID, Op: "download", OK: false, Error: "cancelled", TransferID: req.TransferID})
+			return
+		default:
+		}
 		n, err := f.Read(buf)
 		eof := err == io.EOF || offset+int64(n) >= total
 		if n > 0 {

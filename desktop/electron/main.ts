@@ -7,6 +7,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
 
@@ -1860,7 +1861,249 @@ app.whenReady().then(() => {
   ipcMain.handle('wangcontrol:clipboard-write', (_ev, text: string) => {
     clipboard.writeText(text || '');
   });
+
+  const hasLocalClipboardFilesFast = (): boolean => {
+    try {
+      if (process.platform === 'darwin') {
+        return clipboard.has('NSFilenamesPboardType') || clipboard.has('public.file-url');
+      }
+      if (process.platform === 'win32') {
+        return (
+          clipboard.has('FileNameW') ||
+          clipboard.has('Shell IDList Array') ||
+          clipboard.has('Preferred DropEffect')
+        );
+      }
+      if (process.platform === 'linux') {
+        return clipboard.has('text/uri-list');
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  };
+
+  const decodeXmlEntities = (s: string): string =>
+    s
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, '&');
+
+  const encodeXmlEntities = (s: string): string =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const readLocalClipboardFilePaths = async (): Promise<string[]> => {
+    try {
+      if (process.platform === 'darwin') {
+        let paths: string[] = [];
+        if (clipboard.has('NSFilenamesPboardType')) {
+          const rawBuf = clipboard.readBuffer('NSFilenamesPboardType');
+          if (rawBuf && rawBuf.byteLength > 0) {
+            let xml = '';
+            if (rawBuf.byteLength >= 6 && rawBuf.subarray(0, 6).toString('ascii') === 'bplist') {
+              try {
+                const converted = execFileSync('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '-'], {
+                  input: rawBuf,
+                  timeout: 1500,
+                });
+                xml = converted.toString('utf8');
+              } catch {
+                xml = '';
+              }
+            } else {
+              xml = rawBuf.toString('utf8');
+            }
+            if (xml) {
+              const re = /<string>([\s\S]*?)<\/string>/g;
+              let m: RegExpExecArray | null;
+              while ((m = re.exec(xml)) !== null) {
+                const p = decodeXmlEntities(m[1]).trim();
+                if (p) paths.push(p);
+              }
+            }
+          }
+        }
+        if (paths.length === 0 && clipboard.has('public.file-url')) {
+          const rawUrl = (clipboard.read('public.file-url') || '').trim();
+          if (rawUrl.startsWith('file://')) {
+            try {
+              const p = fileURLToPath(rawUrl);
+              if (p) paths.push(p);
+            } catch {
+              // ignore invalid URL
+            }
+          }
+        }
+        return paths.filter((p) => {
+          try {
+            return fs.existsSync(p);
+          } catch {
+            return false;
+          }
+        });
+      }
+
+      if (process.platform === 'win32') {
+        if (!hasLocalClipboardFilesFast()) return [];
+        const ps = [
+          'Add-Type -AssemblyName System.Windows.Forms',
+          '$list = [System.Windows.Forms.Clipboard]::GetFileDropList()',
+          'if ($list -and $list.Count -gt 0) {',
+          '  $arr = @(); foreach ($x in $list) { $arr += [string]$x }',
+          '  $j = ConvertTo-Json -InputObject $arr -Compress',
+          '  [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($j)))',
+          '}',
+        ].join('; ');
+        const { stdout } = await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-STA', '-Command', ps],
+          { timeout: 3000, windowsHide: true }
+        );
+        const b64 = (stdout || '').trim();
+        if (!b64) return [];
+        const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf8')) as unknown;
+        const arr = Array.isArray(parsed) ? parsed : typeof parsed === 'string' ? [parsed] : [];
+        return arr
+          .map((x) => (typeof x === 'string' ? x.trim() : ''))
+          .filter((p) => {
+            if (!p) return false;
+            try {
+              return fs.existsSync(p);
+            } catch {
+              return false;
+            }
+          });
+      }
+
+      if (process.platform === 'linux' && clipboard.has('text/uri-list')) {
+        const raw = clipboard.readBuffer('text/uri-list').toString('utf8');
+        const out: string[] = [];
+        for (const line of raw.split(/\r?\n/)) {
+          const t = line.trim();
+          if (!t || t.startsWith('#') || !t.startsWith('file://')) continue;
+          try {
+            const p = fileURLToPath(t);
+            if (p && fs.existsSync(p)) out.push(p);
+          } catch {
+            // ignore
+          }
+        }
+        return out;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  };
+
+  const writeLocalClipboardFilePaths = async (rawPaths: string[]): Promise<{ ok: boolean; error?: string }> => {
+    const valid = rawPaths
+      .map((p) => (p || '').trim())
+      .filter((p) => {
+        if (!p) return false;
+        try {
+          return fs.existsSync(p);
+        } catch {
+          return false;
+        }
+      });
+    if (valid.length === 0) {
+      return { ok: false, error: '没有可写入剪贴板的本地文件' };
+    }
+    try {
+      if (process.platform === 'darwin') {
+        const script = [
+          'use framework "AppKit"',
+          'use framework "Foundation"',
+          'on run argv',
+          '  set pb to current application\'s NSPasteboard\'s generalPasteboard()',
+          '  pb\'s clearContents()',
+          '  set urlArr to current application\'s NSMutableArray\'s array()',
+          '  repeat with p in argv',
+          '    urlArr\'s addObject:(current application\'s NSURL\'s fileURLWithPath:(p as text))',
+          '  end repeat',
+          '  pb\'s writeObjects:urlArr',
+          'end run',
+        ].join('\n');
+        try {
+          await execFileAsync('/usr/bin/osascript', ['-e', script, ...valid], { timeout: 5000 });
+          return { ok: true };
+        } catch {
+          // Fallback: write NSFilenamesPboardType XML plist directly via Electron clipboard
+          const xml =
+            '<?xml version="1.0" encoding="UTF-8"?>\n' +
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
+            '<plist version="1.0"><array>\n' +
+            valid.map((p) => `  <string>${encodeXmlEntities(p)}</string>`).join('\n') +
+            '\n</array></plist>';
+          clipboard.clear();
+          clipboard.writeBuffer('NSFilenamesPboardType', Buffer.from(xml, 'utf8'));
+          if (valid.length === 1) {
+            clipboard.writeBuffer('public.file-url', Buffer.from(pathToFileURL(valid[0]).href, 'utf8'));
+          }
+          return { ok: true };
+        }
+      }
+
+      if (process.platform === 'win32') {
+        const b64 = Buffer.from(JSON.stringify(valid), 'utf8').toString('base64');
+        const ps = [
+          'Add-Type -AssemblyName System.Windows.Forms',
+          '$json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:WC_CLIP_FILES_B64))',
+          '$parsed = ConvertFrom-Json $json',
+          '$arr = if ($parsed -is [System.Array]) { $parsed } else { @($parsed) }',
+          '$col = New-Object System.Collections.Specialized.StringCollection',
+          'foreach ($p in $arr) { if ($p) { [void]$col.Add([string]$p) } }',
+          'if ($col.Count -gt 0) {',
+          '  $do = New-Object System.Windows.Forms.DataObject',
+          '  $do.SetFileDropList($col)',
+          '  $ms = New-Object System.IO.MemoryStream (,[byte[]](1,0,0,0))',
+          '  $do.SetData("Preferred DropEffect", $ms)',
+          '  [System.Windows.Forms.Clipboard]::SetDataObject($do, $true)',
+          '}',
+        ].join('; ');
+        await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-STA', '-Command', ps],
+          {
+            timeout: 5000,
+            windowsHide: true,
+            env: { ...process.env, WC_CLIP_FILES_B64: b64 },
+          }
+        );
+        return { ok: true };
+      }
+
+      if (process.platform === 'linux') {
+        const uriList = valid.map((p) => pathToFileURL(p).href).join('\r\n') + '\r\n';
+        clipboard.writeBuffer('text/uri-list', Buffer.from(uriList, 'utf8'));
+        return { ok: true };
+      }
+
+      return { ok: false, error: '当前平台暂不支持写入文件剪贴板' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  ipcMain.handle('wangcontrol:clipboard-read-files', async () => readLocalClipboardFilePaths());
+  ipcMain.handle('wangcontrol:clipboard-write-files', async (_ev, paths: string[]) =>
+    writeLocalClipboardFilePaths(Array.isArray(paths) ? paths : [])
+  );
+
   ipcMain.handle('wangcontrol:clipboard-read-payload', () => {
+    // Never mistake OS file clipboard entries (Finder filename text / icon thumbnail or Explorer Shell IDList)
+    // for plain text/image in background polling; file paste is handled by clipboard-read-files on Cmd+V/Ctrl+V!
+    if (hasLocalClipboardFilesFast()) {
+      return {};
+    }
     const formats = clipboard.availableFormats();
     const text = clipboard.readText() || '';
     const img = clipboard.readImage();
@@ -1891,6 +2134,298 @@ app.whenReady().then(() => {
       }
     }
     return {};
+  });
+
+  // Streaming local disk download & clipboard staging IPC (zero renderer memory bloat!)
+  const clipCacheRoot = path.join(os.tmpdir(), 'wangcontrol-clip');
+  const activeDlHandles = new Map<number, { handle: fs.promises.FileHandle; filePath: string }>();
+  let nextDlHandleId = 1;
+  let cachedLocalRead: { filePath: string; handle: fs.promises.FileHandle; timer: NodeJS.Timeout } | null = null;
+
+  const closeCachedLocalRead = async () => {
+    const cur = cachedLocalRead;
+    cachedLocalRead = null;
+    if (cur) {
+      clearTimeout(cur.timer);
+      try {
+        await cur.handle.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  ipcMain.handle('wangcontrol:clip-cache-begin', async () => {
+    try {
+      await fs.promises.mkdir(clipCacheRoot, { recursive: true });
+      // Prune stale staging directories (>2 hours old or keeping newest 3) asynchronously
+      try {
+        const items = await fs.promises.readdir(clipCacheRoot, { withFileTypes: true });
+        const dirs = items
+          .filter((d) => d.isDirectory())
+          .map((d) => {
+            const full = path.join(clipCacheRoot, d.name);
+            let mtime = 0;
+            try {
+              mtime = fs.statSync(full).mtimeMs;
+            } catch {
+              mtime = 0;
+            }
+            return { full, mtime };
+          })
+          .sort((a, b) => b.mtime - a.mtime);
+        const now = Date.now();
+        for (let i = 0; i < dirs.length; i++) {
+          if (i >= 3 || now - dirs[i].mtime > 2 * 3600 * 1000) {
+            void fs.promises.rm(dirs[i].full, { recursive: true, force: true }).catch(() => {});
+          }
+        }
+      } catch {
+        // ignore prune errors
+      }
+      const batchDir = path.join(clipCacheRoot, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
+      await fs.promises.mkdir(batchDir, { recursive: true });
+      return { ok: true, dirPath: batchDir };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:dl-pick-dir', async (_ev, title?: string) => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const opts: Electron.OpenDialogOptions = {
+      title: title || '选择保存文件夹',
+      defaultPath: app.getPath('downloads'),
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    return { ok: true, dirPath: res.filePaths[0] };
+  });
+
+  ipcMain.handle('wangcontrol:dl-pick-save', async (_ev, defaultName: string) => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const safeName = path.basename(defaultName || 'download');
+    const opts: Electron.SaveDialogOptions = {
+      title: '保存远程文件',
+      defaultPath: path.join(app.getPath('downloads'), safeName),
+    };
+    const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+    if (res.canceled || !res.filePath) {
+      return { ok: false, canceled: true };
+    }
+    return { ok: true, filePath: res.filePath };
+  });
+
+  ipcMain.handle('wangcontrol:dl-check-conflicts', async (_ev, baseDir: string, relPaths: string[]) => {
+    const out: Array<{ relPath: string; existingPath: string; isDir: boolean; size: number; modTime: number }> = [];
+    if (!baseDir || !Array.isArray(relPaths)) return out;
+    for (const rel of relPaths) {
+      const segs = rel.split('/').filter((s) => s && s !== '.' && s !== '..');
+      if (segs.length === 0) continue;
+      const full = path.join(baseDir, ...segs);
+      try {
+        const st = await fs.promises.stat(full);
+        out.push({
+          relPath: rel,
+          existingPath: full,
+          isDir: st.isDirectory(),
+          size: st.size,
+          modTime: Math.floor(st.mtimeMs / 1000),
+        });
+      } catch {
+        // does not exist
+      }
+    }
+    return out;
+  });
+
+  ipcMain.handle('wangcontrol:dl-mkdir', async (_ev, dirPath: string) => {
+    try {
+      await fs.promises.mkdir(dirPath, { recursive: true });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:dl-open', async (_ev, filePath: string) => {
+    try {
+      const dir = path.dirname(filePath);
+      if (dir) await fs.promises.mkdir(dir, { recursive: true });
+      const handle = await fs.promises.open(filePath, 'w');
+      const id = nextDlHandleId++;
+      activeDlHandles.set(id, { handle, filePath });
+      return { ok: true, id, path: filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:dl-write', async (_ev, id: number, chunk: Uint8Array) => {
+    const entry = activeDlHandles.get(id);
+    if (!entry) return { ok: false, error: 'download handle closed' };
+    try {
+      const buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      await entry.handle.write(buf);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('wangcontrol:dl-close', async (_ev, id: number, abort = false) => {
+    const entry = activeDlHandles.get(id);
+    if (!entry) return { ok: true };
+    activeDlHandles.delete(id);
+    try {
+      await entry.handle.close();
+    } catch {
+      // ignore
+    }
+    if (abort) {
+      try {
+        await fs.promises.unlink(entry.filePath);
+      } catch {
+        // ignore
+      }
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('wangcontrol:dl-reveal', (_ev, targetPath: string) => {
+    if (targetPath) {
+      try {
+        shell.showItemInFolder(targetPath);
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  ipcMain.handle('wangcontrol:local-expand-paths', async (_ev, rawPaths: string[]) => {
+    const files: Array<{
+      localPath: string;
+      name: string;
+      size: number;
+      lastModified: number;
+      relativeParts: string[];
+      displayPath: string;
+    }> = [];
+    const mkdirDirs: string[][] = [];
+    const topLevelFolders: string[] = [];
+    const topLevelFiles: string[] = [];
+    let skippedUnreadable = 0;
+    let totalBytes = 0;
+    const MAX_DEPTH = 32;
+    const MAX_FILES = 50000;
+
+    const walk = async (dirPath: string, dirParts: string[], depth: number): Promise<void> => {
+      if (depth > MAX_DEPTH || files.length >= MAX_FILES) {
+        skippedUnreadable += 1;
+        return;
+      }
+      if (dirParts.length === 1) {
+        mkdirDirs.push(dirParts);
+      }
+      let entries: fs.Dirent[];
+      try {
+        entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+      } catch {
+        if (dirParts.length > 1) mkdirDirs.push(dirParts);
+        skippedUnreadable += 1;
+        return;
+      }
+      if (entries.length === 0 && dirParts.length > 1) {
+        mkdirDirs.push(dirParts);
+        return;
+      }
+      entries.sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      for (const ent of entries) {
+        if (files.length >= MAX_FILES) break;
+        const full = path.join(dirPath, ent.name);
+        if (ent.isSymbolicLink()) continue;
+        if (ent.isDirectory()) {
+          await walk(full, [...dirParts, ent.name], depth + 1);
+        } else if (ent.isFile()) {
+          try {
+            const st = await fs.promises.stat(full);
+            const rel = [...dirParts, ent.name];
+            files.push({
+              localPath: full,
+              name: ent.name,
+              size: st.size,
+              lastModified: Math.floor(st.mtimeMs),
+              relativeParts: rel,
+              displayPath: rel.join('/'),
+            });
+            totalBytes += st.size;
+          } catch {
+            skippedUnreadable += 1;
+          }
+        }
+      }
+    };
+
+    for (const raw of Array.isArray(rawPaths) ? rawPaths : []) {
+      const p = (raw || '').trim();
+      if (!p) continue;
+      try {
+        const st = await fs.promises.stat(p);
+        const name = path.basename(p);
+        if (st.isDirectory()) {
+          topLevelFolders.push(name);
+          await walk(p, [name], 0);
+        } else if (st.isFile()) {
+          topLevelFiles.push(name);
+          files.push({
+            localPath: p,
+            name,
+            size: st.size,
+            lastModified: Math.floor(st.mtimeMs),
+            relativeParts: [name],
+            displayPath: name,
+          });
+          totalBytes += st.size;
+        }
+      } catch {
+        skippedUnreadable += 1;
+      }
+    }
+
+    return {
+      files,
+      mkdirDirs,
+      topLevelFolders,
+      topLevelFiles,
+      skippedUnreadable,
+      totalBytes,
+    };
+  });
+
+  ipcMain.handle('wangcontrol:local-read-chunk', async (_ev, filePath: string, offset: number, length: number) => {
+    if (!cachedLocalRead || cachedLocalRead.filePath !== filePath) {
+      await closeCachedLocalRead();
+      const handle = await fs.promises.open(filePath, 'r');
+      const timer = setTimeout(() => {
+        void closeCachedLocalRead();
+      }, 6000);
+      cachedLocalRead = { filePath, handle, timer };
+    } else {
+      cachedLocalRead.timer.refresh();
+    }
+    const buf = Buffer.allocUnsafe(length);
+    const { bytesRead } = await cachedLocalRead.handle.read(buf, 0, length, offset);
+    if (bytesRead < length) {
+      await closeCachedLocalRead();
+      return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+    }
+    return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
   });
   ipcMain.handle(
     'wangcontrol:clipboard-write-payload',

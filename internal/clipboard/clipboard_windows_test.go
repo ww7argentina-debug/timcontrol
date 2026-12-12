@@ -34,3 +34,23 @@ func TestCF_DIBRoundtrip(t *testing.T) {
 		t.Fatalf("pixel mismatch: got (%d,%d,%d)", r>>8, g>>8, b>>8)
 	}
 }
+
+func TestCF_HDROPRoundtrip(t *testing.T) {
+	want := []string{
+		`C:\Users\t\Desktop\测试报告 2026.pdf`,
+		`D:\Projects\WANG Control\folder`,
+	}
+	raw := encodeCF_HDROP(want)
+	if len(raw) <= 20 {
+		t.Fatalf("encoded CF_HDROP too small: %d", len(raw))
+	}
+	got := decodeCF_HDROP(raw)
+	if len(got) != len(want) {
+		t.Fatalf("got %d paths (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("path[%d]=%q, want %q", i, got[i], want[i])
+		}
+	}
+}

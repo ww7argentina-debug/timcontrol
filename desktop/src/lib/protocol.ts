@@ -19,6 +19,7 @@ export const MsgType = {
   FileResp: 0x21,
   FileChunkBin: 0x22,
   FileChunkAck: 0x23,
+  FileDownloadBin: 0x24,
 
   Ping: 0x30,
   Pong: 0x31,
@@ -128,10 +129,22 @@ export interface DeviceInfo {
   self_relay_url?: string;
 }
 
+export interface ClipboardFileRef {
+  path: string;
+  name: string;
+  size: number;
+  is_dir: boolean;
+  file_count?: number;
+}
+
 export interface ClipboardPayload {
   text?: string;
   image_base64?: string;
   image_mime?: string;
+  files?: ClipboardFileRef[];
+  total_bytes?: number;
+  total_files?: number;
+  truncated?: boolean;
 }
 
 export interface HostInfo {
@@ -217,6 +230,13 @@ export interface FileEntry {
   mode?: string;
 }
 
+export interface FileTreeEntry {
+  rel_path: string;
+  path: string;
+  size: number;
+  is_dir: boolean;
+}
+
 export interface FileResp {
   req_id: string;
   op: string;
@@ -225,10 +245,12 @@ export interface FileResp {
   path?: string;
   target_kind?: 'folder' | 'desktop';
   entries?: FileEntry[];
+  tree_entries?: FileTreeEntry[];
   transfer_id?: string;
   data?: string;
   offset?: number;
   total_size?: number;
+  total_files?: number;
   eof?: boolean;
 }
 
@@ -594,6 +616,12 @@ export interface FileChunkAck {
   error?: string;
 }
 
+export interface FileDownloadBin {
+  seq: number;
+  transfer_id: string;
+  data: Uint8Array;
+}
+
 export function encodeFileChunkBin(seq: number, transferId: string, chunk: Uint8Array): Uint8Array {
   const tidBytes = textEncoder.encode(transferId);
   const out = new Uint8Array(1 + 4 + 1 + tidBytes.length + chunk.byteLength);
@@ -603,6 +631,33 @@ export function encodeFileChunkBin(seq: number, transferId: string, chunk: Uint8
   out.set(tidBytes, 6);
   out.set(chunk, 6 + tidBytes.length);
   return out;
+}
+
+export function encodeFileChunkAck(seq: number, ok: boolean, transferId: string, errMsg = ''): Uint8Array {
+  const tidBytes = textEncoder.encode(transferId.slice(0, 255));
+  const errBytes = errMsg ? textEncoder.encode(errMsg) : new Uint8Array(0);
+  const out = new Uint8Array(1 + 4 + 1 + 1 + tidBytes.length + errBytes.length);
+  out[0] = MsgType.FileChunkAck;
+  new DataView(out.buffer).setUint32(1, seq, false);
+  out[5] = ok ? 1 : 0;
+  out[6] = tidBytes.length;
+  out.set(tidBytes, 7);
+  if (errBytes.length > 0) out.set(errBytes, 7 + tidBytes.length);
+  return out;
+}
+
+export function decodeFileDownloadBin(payload: Uint8Array): FileDownloadBin | null {
+  if (payload.byteLength < 5) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const seq = view.getUint32(0, false);
+  const tidLen = payload[4];
+  if (5 + tidLen > payload.byteLength) return null;
+  const tid = textDecoder.decode(payload.subarray(5, 5 + tidLen));
+  return {
+    seq,
+    transfer_id: tid,
+    data: payload.subarray(5 + tidLen),
+  };
 }
 
 export function decodeFileChunkAck(payload: Uint8Array): FileChunkAck | null {

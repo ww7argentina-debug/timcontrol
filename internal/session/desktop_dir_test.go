@@ -53,7 +53,7 @@ func TestBinaryFileChunkUploadRoundtrip(t *testing.T) {
 	var startOK bool
 	fm.handle(protocol.FileReq{ReqID: "s1", Op: "upload_start", Path: dst, TransferID: "t1"}, nil, nil, func(resp protocol.FileResp) {
 		startOK = resp.OK
-	})
+	}, nil)
 	if !startOK {
 		t.Fatal("upload_start failed")
 	}
@@ -89,7 +89,7 @@ func TestBinaryFileChunkUploadRoundtrip(t *testing.T) {
 	var endOK bool
 	fm.handle(protocol.FileReq{ReqID: "e1", Op: "upload_end", TransferID: "t1"}, nil, nil, func(resp protocol.FileResp) {
 		endOK = resp.OK
-	})
+	}, nil)
 	if !endOK {
 		t.Fatal("upload_end failed")
 	}

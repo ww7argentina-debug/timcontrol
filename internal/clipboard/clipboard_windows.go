@@ -9,7 +9,9 @@ import (
 	"image"
 	_ "image/jpeg"
 	"image/png"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -42,15 +44,19 @@ var (
 const (
 	cfDIB         = 8
 	cfUnicodeText = 13
+	cfHDrop       = 15
 	gmemMoveable  = 0x0002
 	biRGB         = 0
 	biBitfields   = 3
 	maxImageBytes = 12 * 1024 * 1024
+	maxDropBytes  = 4 * 1024 * 1024
 )
 
 var (
-	pngFmtOnce sync.Once
-	cfPNG      uintptr
+	pngFmtOnce        sync.Once
+	cfPNG             uintptr
+	dropEffectFmtOnce sync.Once
+	cfDropEffect      uintptr
 )
 
 func pngClipboardFormat() uintptr {
@@ -60,6 +66,89 @@ func pngClipboardFormat() uintptr {
 		cfPNG = r
 	})
 	return cfPNG
+}
+
+func preferredDropEffectFormat() uintptr {
+	dropEffectFmtOnce.Do(func() {
+		p, _ := windows.UTF16PtrFromString("Preferred DropEffect")
+		r, _, _ := procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(p)))
+		cfDropEffect = r
+	})
+	return cfDropEffect
+}
+
+// decodeCF_HDROP parses a Windows DROPFILES memory block into file paths.
+func decodeCF_HDROP(raw []byte) []string {
+	if len(raw) < 20 {
+		return nil
+	}
+	pFiles := int(binary.LittleEndian.Uint32(raw[0:4]))
+	fWide := binary.LittleEndian.Uint32(raw[16:20]) != 0
+	if pFiles < 20 || pFiles >= len(raw) {
+		return nil
+	}
+	body := raw[pFiles:]
+	var paths []string
+	if fWide {
+		n := len(body) / 2
+		u16 := make([]uint16, n)
+		for i := 0; i < n; i++ {
+			u16[i] = binary.LittleEndian.Uint16(body[i*2 : i*2+2])
+		}
+		start := 0
+		for i := 0; i < len(u16); i++ {
+			if u16[i] == 0 {
+				if i == start {
+					break // double-null terminator
+				}
+				p := strings.TrimSpace(string(utf16.Decode(u16[start:i])))
+				if p != "" {
+					paths = append(paths, p)
+				}
+				start = i + 1
+			}
+		}
+	} else {
+		start := 0
+		for i := 0; i < len(body); i++ {
+			if body[i] == 0 {
+				if i == start {
+					break
+				}
+				p := strings.TrimSpace(string(body[start:i]))
+				if p != "" {
+					paths = append(paths, p)
+				}
+				start = i + 1
+			}
+		}
+	}
+	return paths
+}
+
+// encodeCF_HDROP builds a standard UTF-16LE DROPFILES block with double-null terminator.
+func encodeCF_HDROP(paths []string) []byte {
+	var u16 []uint16
+	for _, rawPath := range paths {
+		p := strings.TrimSpace(rawPath)
+		if p == "" {
+			continue
+		}
+		u16 = append(u16, utf16.Encode([]rune(p))...)
+		u16 = append(u16, 0)
+	}
+	if len(u16) == 0 {
+		return nil
+	}
+	u16 = append(u16, 0) // double-null terminator
+	const hdrSize = 20
+	out := make([]byte, hdrSize+len(u16)*2)
+	binary.LittleEndian.PutUint32(out[0:4], hdrSize) // pFiles
+	binary.LittleEndian.PutUint32(out[16:20], 1)     // fWide = TRUE
+	for i, ch := range u16 {
+		binary.LittleEndian.PutUint16(out[hdrSize+i*2:hdrSize+i*2+2], ch)
+	}
+	return out
 }
 
 func openClipboardRetry() error {
@@ -227,6 +316,24 @@ func readContentPlatform() (Content, error) {
 	}
 	defer procCloseClipboard.Call()
 
+	// 0. Check file drop list (CF_HDROP) first so copying files in Explorer is never shadowed by text/icons
+	if ok, _, _ := procIsClipboardFormatAvailable.Call(cfHDrop); ok != 0 {
+		if raw, found := readGlobalClipboardBytes(cfHDrop, maxDropBytes); found {
+			candidates := decodeCF_HDROP(raw)
+			if len(candidates) > 0 {
+				existing := make([]string, 0, len(candidates))
+				for _, p := range candidates {
+					if _, err := os.Stat(p); err == nil {
+						existing = append(existing, p)
+					}
+				}
+				if len(existing) > 0 {
+					return Content{FilePaths: existing}, nil
+				}
+			}
+		}
+	}
+
 	// 1. Check UTF-16 text first (unless empty)
 	if ok, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodeText); ok != 0 {
 		h, _, _ := procGetClipboardData.Call(cfUnicodeText)
@@ -272,6 +379,27 @@ func writeContentPlatform(c Content) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	capture.SwitchToInputDesktop()
+
+	if len(c.FilePaths) > 0 {
+		dropBytes := encodeCF_HDROP(c.FilePaths)
+		if len(dropBytes) == 0 {
+			return nil
+		}
+		if err := openClipboardRetry(); err != nil {
+			return err
+		}
+		defer procCloseClipboard.Call()
+		_, _, _ = procEmptyClipboard.Call()
+		if err := setGlobalClipboardData(cfHDrop, dropBytes); err != nil {
+			return err
+		}
+		if fmtEff := preferredDropEffectFormat(); fmtEff != 0 {
+			var eff [4]byte
+			binary.LittleEndian.PutUint32(eff[:], 1) // DROPEFFECT_COPY
+			_ = setGlobalClipboardData(fmtEff, eff[:])
+		}
+		return nil
+	}
 
 	if len(c.ImagePNG) > 0 {
 		img, _, err := image.Decode(bytes.NewReader(c.ImagePNG))

@@ -21,10 +21,11 @@ const (
 	MsgTermResize byte = 0x12 // Client -> Agent: resize PTY cols/rows
 	MsgTermClose  byte = 0x13 // Bidirectional: close PTY
 
-	MsgFileReq      byte = 0x20 // Client -> Agent: filesystem operations
-	MsgFileResp     byte = 0x21 // Agent -> Client: filesystem response / chunks
-	MsgFileChunkBin byte = 0x22 // Client -> Agent: raw binary upload chunk (zero base64/JSON for Gigabit LAN)
-	MsgFileChunkAck byte = 0x23 // Agent -> Client: compact binary upload chunk ack
+	MsgFileReq         byte = 0x20 // Client -> Agent: filesystem operations
+	MsgFileResp        byte = 0x21 // Agent -> Client: filesystem response / chunks
+	MsgFileChunkBin    byte = 0x22 // Client -> Agent: raw binary upload chunk (zero base64/JSON for Gigabit LAN)
+	MsgFileChunkAck    byte = 0x23 // Bidirectional: compact binary upload/download chunk ack
+	MsgFileDownloadBin byte = 0x24 // Agent -> Client: raw binary download chunk (zero base64/JSON, flow-controlled)
 
 	MsgPing byte = 0x30 // Bidirectional: RTT ping
 	MsgPong byte = 0x31 // Bidirectional: RTT pong
@@ -249,10 +250,22 @@ type InputModState struct {
 	Meta  bool `json:"meta"`
 }
 
+type ClipboardFileRef struct {
+	Path      string `json:"path"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	IsDir     bool   `json:"is_dir"`
+	FileCount int    `json:"file_count,omitempty"`
+}
+
 type ClipboardMsg struct {
-	Text        string `json:"text,omitempty"`
-	ImageBase64 string `json:"image_base64,omitempty"` // PNG bytes encoded as base64
-	ImageMime   string `json:"image_mime,omitempty"`   // e.g. "image/png"
+	Text        string             `json:"text,omitempty"`
+	ImageBase64 string             `json:"image_base64,omitempty"` // PNG bytes encoded as base64
+	ImageMime   string             `json:"image_mime,omitempty"`   // e.g. "image/png"
+	Files       []ClipboardFileRef `json:"files,omitempty"`        // Copied file/folder metadata (content pulled on demand)
+	TotalBytes  int64              `json:"total_bytes,omitempty"`
+	TotalFiles  int                `json:"total_files,omitempty"`
+	Truncated   bool               `json:"truncated,omitempty"`
 }
 
 type TermOpenMsg struct {
@@ -287,32 +300,43 @@ type FileEntry struct {
 	Mode    string `json:"mode,omitempty"`
 }
 
+type FileTreeEntry struct {
+	RelPath string `json:"rel_path"` // POSIX-style relative path (e.g. "Folder/sub/file.txt")
+	Path    string `json:"path"`     // Full remote OS path
+	Size    int64  `json:"size"`
+	IsDir   bool   `json:"is_dir"`
+}
+
 type FileReq struct {
-	ReqID        string  `json:"req_id"`
-	Op           string  `json:"op"` // desktop_dir, drop_target, roots, list, mkdir, delete, rename, download, upload_start, upload_chunk, upload_end
-	Path         string  `json:"path,omitempty"`
-	NewPath      string  `json:"new_path,omitempty"`
-	TransferID   string  `json:"transfer_id,omitempty"`
-	Data         string  `json:"data,omitempty"` // base64 chunk
-	Offset       int64   `json:"offset,omitempty"`
-	X            float64 `json:"x,omitempty"`             // normalized 0..1 drop X for drop_target
-	Y            float64 `json:"y,omitempty"`             // normalized 0..1 drop Y for drop_target
-	DisplayIndex int     `json:"display_index,omitempty"` // target display index for drop_target
+	ReqID        string   `json:"req_id"`
+	Op           string   `json:"op"` // desktop_dir, drop_target, roots, list, mkdir, delete, rename, download, download_tree, download_cancel, upload_start, upload_chunk, upload_end
+	Path         string   `json:"path,omitempty"`
+	Paths        []string `json:"paths,omitempty"` // multiple source paths for download_tree
+	NewPath      string   `json:"new_path,omitempty"`
+	TransferID   string   `json:"transfer_id,omitempty"`
+	Data         string   `json:"data,omitempty"` // base64 chunk
+	Offset       int64    `json:"offset,omitempty"`
+	Binary       bool     `json:"binary,omitempty"`        // true -> stream raw binary chunks over MsgFileDownloadBin with flow-control ACKs
+	X            float64  `json:"x,omitempty"`             // normalized 0..1 drop X for drop_target
+	Y            float64  `json:"y,omitempty"`             // normalized 0..1 drop Y for drop_target
+	DisplayIndex int      `json:"display_index,omitempty"` // target display index for drop_target
 }
 
 type FileResp struct {
-	ReqID      string      `json:"req_id"`
-	Op         string      `json:"op"`
-	OK         bool        `json:"ok"`
-	Error      string      `json:"error,omitempty"`
-	Path       string      `json:"path,omitempty"`
-	TargetKind string      `json:"target_kind,omitempty"` // "folder" or "desktop" for drop_target
-	Entries    []FileEntry `json:"entries,omitempty"`
-	TransferID string      `json:"transfer_id,omitempty"`
-	Data       string      `json:"data,omitempty"` // base64 chunk
-	Offset     int64       `json:"offset,omitempty"`
-	TotalSize  int64       `json:"total_size,omitempty"`
-	EOF        bool        `json:"eof,omitempty"`
+	ReqID       string          `json:"req_id"`
+	Op          string          `json:"op"`
+	OK          bool            `json:"ok"`
+	Error       string          `json:"error,omitempty"`
+	Path        string          `json:"path,omitempty"`
+	TargetKind  string          `json:"target_kind,omitempty"` // "folder" or "desktop" for drop_target
+	Entries     []FileEntry     `json:"entries,omitempty"`
+	TreeEntries []FileTreeEntry `json:"tree_entries,omitempty"`
+	TransferID  string          `json:"transfer_id,omitempty"`
+	Data        string          `json:"data,omitempty"` // base64 chunk
+	Offset      int64           `json:"offset,omitempty"`
+	TotalSize   int64           `json:"total_size,omitempty"`
+	TotalFiles  int             `json:"total_files,omitempty"`
+	EOF         bool            `json:"eof,omitempty"`
 }
 
 type PingPongMsg struct {
@@ -625,6 +649,39 @@ func EncodeFileChunkAck(seq uint32, okFlag bool, tid string, errMsg string) []by
 	buf[6] = byte(len(tid))
 	copy(buf[7:7+len(tid)], tid)
 	copy(buf[7+len(tid):], errBytes)
+	return buf
+}
+
+// DecodeFileChunkAck parses a MsgFileChunkAck payload (after the leading MsgType byte).
+func DecodeFileChunkAck(payload []byte) (seq uint32, okFlag bool, tid string, errMsg string, ok bool) {
+	if len(payload) < 6 {
+		return 0, false, "", "", false
+	}
+	seq = binary.BigEndian.Uint32(payload[0:4])
+	okFlag = payload[4] == 1
+	tidLen := int(payload[5])
+	if 6+tidLen > len(payload) {
+		return 0, false, "", "", false
+	}
+	tid = string(payload[6 : 6+tidLen])
+	if 6+tidLen < len(payload) {
+		errMsg = string(payload[6+tidLen:])
+	}
+	return seq, okFlag, tid, errMsg, true
+}
+
+// EncodeFileDownloadBin builds a full MsgFileDownloadBin packet (including leading MsgType byte).
+// Format: [1B 0x24][4B seqBE][1B tidLen][tid bytes][raw data...]
+func EncodeFileDownloadBin(seq uint32, tid string, data []byte) []byte {
+	if len(tid) > 255 {
+		tid = tid[:255]
+	}
+	buf := make([]byte, 1+4+1+len(tid)+len(data))
+	buf[0] = MsgFileDownloadBin
+	binary.BigEndian.PutUint32(buf[1:5], seq)
+	buf[5] = byte(len(tid))
+	copy(buf[6:6+len(tid)], tid)
+	copy(buf[6+len(tid):], data)
 	return buf
 }
 

@@ -5,15 +5,18 @@ import {
   ControlResp,
   decodeAudioFrame,
   decodeFileChunkAck,
+  decodeFileDownloadBin,
   decodeFramePacket,
   decodeH264FramePacket,
   decodeJSONPayload,
   decodeTunnelData,
+  encodeFileChunkAck,
   encodeFileChunkBin,
   encodeFrameAck,
   encodeJSONMessage,
   encodeTunnelData,
   FileChunkAck,
+  FileDownloadBin,
   FileResp,
   FramePacket,
   H264FramePacket,
@@ -60,6 +63,7 @@ export interface SessionCallbacks {
   onTermClose?: (id: string, reason: string) => void;
   onFileResp?: (resp: FileResp) => void;
   onFileChunkAck?: (ack: FileChunkAck) => void;
+  onFileDownloadBin?: (pkt: FileDownloadBin) => void;
   onControlResp?: (resp: ControlResp) => void;
   onTunnelReady?: (msg: TunnelReadyMsg) => void;
   onTunnelData?: (id: number, data: Uint8Array) => void;
@@ -743,7 +747,8 @@ function isClientPriorityMsgType(msgType: number): boolean {
     msgType === MsgType.TermData ||
     msgType === MsgType.TermResize ||
     msgType === MsgType.TermClose ||
-    msgType === MsgType.Clipboard
+    msgType === MsgType.Clipboard ||
+    msgType === MsgType.FileChunkAck
   );
 }
 
@@ -1493,7 +1498,7 @@ export class WangControlSession {
       }
       case MsgType.Clipboard: {
         const msg = decodeJSONPayload<ClipboardPayload>(payload);
-        if (msg.text || msg.image_base64) {
+        if (msg.text || msg.image_base64 || (msg.files && msg.files.length > 0)) {
           this.cb.onClipboard?.(msg);
         }
         break;
@@ -1516,6 +1521,13 @@ export class WangControlSession {
         const ack = decodeFileChunkAck(payload);
         if (ack) {
           this.cb.onFileChunkAck?.(ack);
+        }
+        break;
+      }
+      case MsgType.FileDownloadBin: {
+        const pkt = decodeFileDownloadBin(payload);
+        if (pkt) {
+          this.cb.onFileDownloadBin?.(pkt);
         }
         break;
       }
@@ -1732,6 +1744,10 @@ export class WangControlSession {
 
   public sendFileChunkBin(seq: number, transferId: string, chunk: Uint8Array): void {
     this.sendRaw(encodeFileChunkBin(seq, transferId, chunk));
+  }
+
+  public sendFileChunkAck(seq: number, ok: boolean, transferId: string, errMsg = ''): void {
+    this.sendRaw(encodeFileChunkAck(seq, ok, transferId, errMsg));
   }
 
   public updateAccessSecret(secret: string): void {

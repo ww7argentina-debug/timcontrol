@@ -16,6 +16,46 @@ contextBridge.exposeInMainWorld('wangcontrol', {
     ipcRenderer.invoke('wangcontrol:clipboard-read-payload'),
   writeClipboardPayload: (payload: { text?: string; image_base64?: string; image_mime?: string }): Promise<void> =>
     ipcRenderer.invoke('wangcontrol:clipboard-write-payload', payload),
+  readClipboardFiles: (): Promise<string[]> => ipcRenderer.invoke('wangcontrol:clipboard-read-files'),
+  writeClipboardFiles: (paths: string[]): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:clipboard-write-files', paths),
+  clipCacheBegin: (): Promise<{ ok: boolean; dirPath?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:clip-cache-begin'),
+  dlPickDir: (title?: string): Promise<{ ok: boolean; canceled?: boolean; dirPath?: string }> =>
+    ipcRenderer.invoke('wangcontrol:dl-pick-dir', title),
+  dlPickSave: (defaultName: string): Promise<{ ok: boolean; canceled?: boolean; filePath?: string }> =>
+    ipcRenderer.invoke('wangcontrol:dl-pick-save', defaultName),
+  dlCheckConflicts: (
+    baseDir: string,
+    relPaths: string[]
+  ): Promise<Array<{ relPath: string; existingPath: string; isDir: boolean; size: number; modTime: number }>> =>
+    ipcRenderer.invoke('wangcontrol:dl-check-conflicts', baseDir, relPaths),
+  dlMkdir: (dirPath: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:dl-mkdir', dirPath),
+  dlOpen: (filePath: string): Promise<{ ok: boolean; id?: number; path?: string; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:dl-open', filePath),
+  dlWrite: (id: number, chunk: Uint8Array): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('wangcontrol:dl-write', id, chunk),
+  dlClose: (id: number, abort?: boolean): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('wangcontrol:dl-close', id, abort),
+  dlReveal: (targetPath: string): Promise<void> => ipcRenderer.invoke('wangcontrol:dl-reveal', targetPath),
+  localExpandPaths: (paths: string[]): Promise<{
+    files: Array<{
+      localPath: string;
+      name: string;
+      size: number;
+      lastModified: number;
+      relativeParts: string[];
+      displayPath: string;
+    }>;
+    mkdirDirs: string[][];
+    topLevelFolders: string[];
+    topLevelFiles: string[];
+    skippedUnreadable: number;
+    totalBytes: number;
+  }> => ipcRenderer.invoke('wangcontrol:local-expand-paths', paths),
+  localReadChunk: (filePath: string, offset: number, length: number): Promise<Uint8Array> =>
+    ipcRenderer.invoke('wangcontrol:local-read-chunk', filePath, offset, length),
   checkUpdate: (opts: { repo?: string; token?: string }) => ipcRenderer.invoke('wangcontrol:check-update', opts),
   installUpdate: (opts: { assetUrl: string; browserUrl: string; assetName: string; token?: string }) =>
     ipcRenderer.invoke('wangcontrol:install-update', opts),

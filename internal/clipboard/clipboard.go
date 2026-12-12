@@ -1,9 +1,10 @@
 package clipboard
 
-// Content represents either UTF-8 text or a PNG image from the OS clipboard.
+// Content represents UTF-8 text, a PNG image, or local file paths from the OS clipboard.
 type Content struct {
-	Text     string
-	ImagePNG []byte
+	Text      string
+	ImagePNG  []byte
+	FilePaths []string
 }
 
 // Read returns current UTF-8 clipboard text.

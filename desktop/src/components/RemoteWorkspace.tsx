@@ -9,7 +9,9 @@ import {
   ChevronDown,
   ClipboardCopy,
   Cloud,
+  Download,
   EthernetPort,
+  FileDown,
   FolderOpen,
   Globe,
   KeyRound,
@@ -47,7 +49,9 @@ import { getEnabledRelays } from '../lib/relayClient';
 import { getActiveVpsBinding, VPS_PROVIDERS_CHANGED_EVENT } from '../lib/vpsProvider';
 import {
   buildBatchDoneSummary,
+  buildUploadBatchFromLocalPaths,
   captureDroppedPayload,
+  ExpandedUploadBatch,
   expandDroppedPayload,
   FileConflictDecision,
   FileConflictPromptData,
@@ -57,6 +61,7 @@ import {
   streamUploadFile,
   supportsBinaryUpload,
 } from '../lib/fileUpload';
+import { downloadRemoteTreeToDir } from '../lib/fileDownload';
 import { FileConflictModal } from './FileConflictModal';
 import { compareVersions, isVersionOlder, normalizeVersion } from '../lib/version';
 import { WebCodecsH264Decoder } from '../lib/h264Decoder';
@@ -64,10 +69,12 @@ import { RemoteAudioPlayer } from '../lib/audioPlayer';
 import { MacKeymapMode, mapKeyboardCode } from '../lib/keymap';
 import {
   AudioCodec,
+  ClipboardFileRef,
   ClipboardPayload,
   ControlResp,
   DeviceInfo,
   FileChunkAck,
+  FileDownloadBin,
   FileResp,
   FramePacket,
   H264FramePacket,
@@ -347,7 +354,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   clientAACSupportedRef.current = clientAACSupported;
   const [dragOverDesktop, setDragOverDesktop] = useState(false);
   const [dropToast, setDropToast] = useState<{
-    kind: 'uploading' | 'done' | 'error';
+    kind: 'uploading' | 'downloading' | 'done' | 'error';
     title: string;
     meta?: string;
     detail?: string;
@@ -359,7 +366,22 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     totalBytes?: number;
     speed?: string;
     eta?: string;
+    revealPath?: string;
   } | null>(null);
+  const [remoteClipCard, setRemoteClipCard] = useState<{
+    mode: 'offer' | 'ready';
+    files: ClipboardFileRef[];
+    totalBytes: number;
+    totalFiles: number;
+    truncated?: boolean;
+    stagedPaths?: string[];
+  } | null>(null);
+  const remoteClipCardTimerRef = useRef<number | null>(null);
+  const lastRemoteClipStagedPathsRef = useRef<Set<string>>(new Set());
+  const lastMouseNormRef = useRef<{ x: number; y: number; onCanvas: boolean }>({ x: 0.5, y: 0.5, onCanvas: false });
+  const pullRemoteClipFilesRef = useRef<
+    (files: ClipboardFileRef[], targetMode: 'clipboard' | 'folder') => Promise<void>
+  >(async () => {});
   const dropAbortRef = useRef(false);
   const dropBusyRef = useRef(false);
   const [dropConflict, setDropConflict] = useState<FileConflictPromptData | null>(null);
@@ -426,6 +448,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const pendingDropFileRef = useRef<Map<string, (resp: FileResp) => void>>(new Map());
 
   const clipPayloadKey = (p: ClipboardPayload): string => {
+    if (p.files && p.files.length > 0) {
+      const sig = p.files.map((f) => `${f.path}:${f.size}:${f.file_count || 0}`).join('|');
+      return `files:${p.total_files || p.files.length}:${p.total_bytes || 0}:${sig.slice(0, 160)}:${sig.slice(-64)}`;
+    }
     if (p.image_base64) {
       const b = p.image_base64;
       return `img:${b.length}:${b.slice(0, 32)}:${b.slice(-32)}`;
@@ -478,6 +504,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const termCloseListenersRef = useRef<Set<(id: string, reason: string) => void>>(new Set());
   const fileListenersRef = useRef<Set<(resp: FileResp) => void>>(new Set());
   const fileChunkAckListenersRef = useRef<Set<(ack: FileChunkAck) => void>>(new Set());
+  const fileDownloadBinListenersRef = useRef<Set<(pkt: FileDownloadBin) => void>>(new Set());
   const tunnelReadyListenersRef = useRef<Set<(msg: TunnelReadyMsg) => void>>(new Set());
   const tunnelDataListenersRef = useRef<Set<(id: number, data: Uint8Array) => void>>(new Set());
   const tunnelCloseListenersRef = useRef<Set<(msg: TunnelCloseMsg) => void>>(new Set());
@@ -538,6 +565,13 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     fileChunkAckListenersRef.current.add(fn);
     return () => {
       fileChunkAckListenersRef.current.delete(fn);
+    };
+  }, []);
+
+  const registerFileDownloadBin = useCallback((fn: (pkt: FileDownloadBin) => void) => {
+    fileDownloadBinListenersRef.current.add(fn);
+    return () => {
+      fileDownloadBinListenersRef.current.delete(fn);
     };
   }, []);
 
@@ -762,6 +796,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             remoteDesktopDirRef.current = '';
             setDualLaneActive(false);
             setAbrState(null);
+            if (remoteClipCardTimerRef.current) {
+              clearTimeout(remoteClipCardTimerRef.current);
+              remoteClipCardTimerRef.current = null;
+            }
+            setRemoteClipCard(null);
           }
           if (tr) {
             setTransport(tr);
@@ -845,7 +884,43 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         onClipboard: (payload) => {
           const key = clipPayloadKey(payload);
+          if (key && key === lastClipKeyRef.current) return;
           if (key) lastClipKeyRef.current = key;
+          if (payload.files && payload.files.length > 0) {
+            const totalBytes =
+              payload.total_bytes || payload.files.reduce((acc, f) => acc + (f.size || 0), 0);
+            const totalFiles = payload.total_files || payload.files.length;
+            const autoCapBytes = 100 * 1024 * 1024;
+            const autoCapFiles = 200;
+            const canAutoStage =
+              !payload.truncated &&
+              totalBytes <= autoCapBytes &&
+              totalFiles <= autoCapFiles &&
+              !dropBusyRef.current &&
+              Boolean(window.wangcontrol?.clipCacheBegin && window.wangcontrol?.writeClipboardFiles);
+            if (canAutoStage) {
+              void pullRemoteClipFilesRef.current(payload.files, 'clipboard');
+            } else {
+              if (remoteClipCardTimerRef.current) {
+                clearTimeout(remoteClipCardTimerRef.current);
+                remoteClipCardTimerRef.current = null;
+              }
+              setRemoteClipCard({
+                mode: 'offer',
+                files: payload.files,
+                totalBytes,
+                totalFiles,
+                truncated: payload.truncated,
+              });
+            }
+            return;
+          }
+          lastRemoteClipStagedPathsRef.current.clear();
+          if (remoteClipCardTimerRef.current) {
+            clearTimeout(remoteClipCardTimerRef.current);
+            remoteClipCardTimerRef.current = null;
+          }
+          setRemoteClipCard(null);
           if (window.wangcontrol?.writeClipboardPayload) {
             void window.wangcontrol.writeClipboardPayload(payload);
           } else if (window.wangcontrol && payload.text) {
@@ -873,6 +948,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         onFileChunkAck: (ack) => {
           fileChunkAckListenersRef.current.forEach((fn) => fn(ack));
+        },
+        onFileDownloadBin: (pkt) => {
+          fileDownloadBinListenersRef.current.forEach((fn) => fn(pkt));
         },
         onTunnelReady: (msg) => {
           tunnelReadyListenersRef.current.forEach((fn) => fn(msg));
@@ -1846,6 +1924,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (now - lastMoveTsRef.current < 16) return; // cap at ~60Hz
     lastMoveTsRef.current = now;
     const { x, y } = computeNormalizedCoords(e);
+    lastMouseNormRef.current = { x, y, onCanvas: true };
     sessionRef.current.sendInput({ kind: 'mouse_move', x, y });
   };
 
@@ -1885,6 +1964,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (status !== 'connected' || !sessionRef.current) return;
     void syncLocalClipboardToRemote(false);
     const { x, y } = computeNormalizedCoords(e);
+    lastMouseNormRef.current = { x, y, onCanvas: true };
     sessionRef.current.sendInput({ kind: 'mouse_down', button: e.button, x, y });
   };
 
@@ -1941,11 +2021,32 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       meta: e.metaKey,
     };
 
-    // On Cmd+V / Ctrl+V: ensure the latest Mac screenshot/text is synced to Windows right before pasting!
+    // On Cmd+V / Ctrl+V:
+    // 1. If local OS clipboard holds genuine local files (and NOT files just pulled from this remote host),
+    //    intercept paste and upload directly to the remote Explorer folder / Desktop (with conflict prompt!).
+    // 2. Otherwise ensure the latest local screenshot/text is synced before forwarding paste to the remote host.
     if (e.code === 'KeyV' && (e.metaKey || e.ctrlKey) && !e.repeat) {
       const sess = sessionRef.current;
       pendingPasteSyncRef.current = true;
-      void syncLocalClipboardToRemote(false).then((pushed) => {
+      void (async () => {
+        try {
+          const localFiles = await window.wangcontrol?.readClipboardFiles?.();
+          if (localFiles && localFiles.length > 0) {
+            const normLocal = (p: string) =>
+              window.wangcontrol?.platform === 'linux' ? p : p.toLowerCase();
+            const isFromThisRemote =
+              lastRemoteClipStagedPathsRef.current.size > 0 &&
+              localFiles.every((p) => lastRemoteClipStagedPathsRef.current.has(normLocal(p)));
+            if (!isFromThisRemote) {
+              pendingPasteSyncRef.current = false;
+              void handleLocalFilePasteToRemote(localFiles);
+              return;
+            }
+          }
+        } catch {
+          // fall through to standard clipboard paste
+        }
+        const pushed = await syncLocalClipboardToRemote(false);
         const delayMs = pushed === 'image' ? 110 : pushed === 'text' ? 35 : 0;
         const sendPaste = () => {
           pendingPasteSyncRef.current = false;
@@ -1956,7 +2057,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         } else {
           sendPaste();
         }
-      });
+      })();
       return;
     }
 
@@ -2016,6 +2117,23 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const handlePushClipboard = async () => {
+    try {
+      const localFiles = await window.wangcontrol?.readClipboardFiles?.();
+      if (localFiles && localFiles.length > 0) {
+        const normLocal = (p: string) =>
+          window.wangcontrol?.platform === 'linux' ? p : p.toLowerCase();
+        const isFromThisRemote =
+          lastRemoteClipStagedPathsRef.current.size > 0 &&
+          localFiles.every((p) => lastRemoteClipStagedPathsRef.current.has(normLocal(p)));
+        if (!isFromThisRemote) {
+          refocusDesktop();
+          void handleLocalFilePasteToRemote(localFiles);
+          return;
+        }
+      }
+    } catch {
+      // fall through
+    }
     const kind = await syncLocalClipboardToRemote(true);
     refocusDesktop();
     if (kind === 'image') {
@@ -2186,7 +2304,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const showTimedDropToast = (
     toast: {
-      kind: 'uploading' | 'done' | 'error';
+      kind: 'uploading' | 'downloading' | 'done' | 'error';
       title: string;
       meta?: string;
       detail?: string;
@@ -2198,6 +2316,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       totalBytes?: number;
       speed?: string;
       eta?: string;
+      revealPath?: string;
     },
     autoHideMs = 0
   ) => {
@@ -2297,6 +2416,486 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     return { path: desktopDir, kind: 'desktop' };
   };
 
+  const uploadExpandedBatchToRemote = async (
+    batch: ExpandedUploadBatch,
+    dropX: number,
+    dropY: number,
+    onCanvas: boolean,
+    errorTitle: string
+  ) => {
+    if (!sessionRef.current) return;
+    const { files, mkdirDirs, totalBytes } = batch;
+    if (files.length === 0 && mkdirDirs.length === 0) {
+      if (batch.skippedUnreadable > 0) {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            title: '无法读取待复制的内容',
+            detail: `${batch.skippedUnreadable} 个条目无权限或已失效`,
+          },
+          4500
+        );
+      }
+      return;
+    }
+
+    showTimedDropToast({
+      kind: 'uploading',
+      isTransfer: true,
+      title: '正在识别目标文件夹',
+      fileIndex: files.length > 0 ? 1 : 0,
+      fileCount: files.length,
+      doneBytes: 0,
+      totalBytes,
+      speed: '准备中',
+      eta: '计算中...',
+      detail: files[0]?.displayPath || batch.topLevelFolders[0] || '',
+      pct: 0,
+    });
+
+    const target = await resolveDropTarget(dropX, dropY, onCanvas);
+    if (dropAbortRef.current) return;
+    const targetDir = target.path;
+    const targetLabel =
+      target.kind === 'folder' ? `文件夹「${folderBaseName(targetDir)}」` : '远程桌面';
+    const remoteOsKind = (hostInfo?.os || tab.device.os || '').toLowerCase();
+    const isWin = remoteOsKind === 'windows' || targetDir.includes('\\');
+    const caseInsensitive = isWin || remoteOsKind === 'darwin';
+    const useBin = supportsBinaryUpload(hostInfo?.agent_version);
+
+    const plan = await resolveUploadConflicts({
+      batch,
+      targetDir,
+      hostLabel: tab.device.name,
+      isWindows: isWin,
+      caseInsensitive,
+      sendFileReqTracked: sendDropFileReq,
+      shouldAbort: () => dropAbortRef.current,
+      promptConflict: (data) =>
+        new Promise<FileConflictDecision>((resolve) => {
+          if (dropToastTimerRef.current) {
+            clearTimeout(dropToastTimerRef.current);
+            dropToastTimerRef.current = null;
+          }
+          setDropToast(null);
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
+          dropConflictResolverRef.current = resolve;
+          setDropConflict(data);
+        }),
+    });
+
+    if (plan.cancelled || dropAbortRef.current) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          title: '已取消文件复制',
+          detail: '未覆盖或修改远程主机上的已有文件',
+        },
+        2800
+      );
+      return;
+    }
+
+    const uploadFilesList = plan.files;
+    const uploadMkdirDirs = plan.mkdirDirs;
+    const effectiveTotalBytes = plan.totalBytes;
+
+    if (uploadFilesList.length === 0 && uploadMkdirDirs.length === 0) {
+      showTimedDropToast(
+        {
+          kind: 'done',
+          title: `已跳过 ${plan.skippedCount} 个同名文件`,
+          detail: `${targetDir}（未修改已有文件）`,
+        },
+        3500
+      );
+      return;
+    }
+
+    const startedAt = performance.now();
+    let completedBytes = 0;
+    let uploaded = 0;
+    let lastPaintAt = 0;
+
+    for (let d = 0; d < uploadMkdirDirs.length; d++) {
+      if (dropAbortRef.current) break;
+      const destDir = joinRemoteRelativePath(targetDir, uploadMkdirDirs[d], isWin);
+      const mkResp = await sendDropFileReq({ op: 'mkdir', path: destDir }, 30000);
+      if (!mkResp.ok) {
+        throw new Error(mkResp.error || `无法创建远程目录 ${uploadMkdirDirs[d].join('/')}`);
+      }
+    }
+
+    for (let i = 0; i < uploadFilesList.length; i++) {
+      if (dropAbortRef.current) break;
+      const entry = uploadFilesList[i];
+      const { file } = entry.item;
+      const destPath = entry.remotePath;
+      const displayPath = entry.finalDisplayPath;
+      const tid = `d${Date.now().toString(36)}-${i}`;
+
+      const startPct =
+        effectiveTotalBytes > 0
+          ? Math.min(99, Math.round((completedBytes / effectiveTotalBytes) * 100))
+          : Math.round((i / uploadFilesList.length) * 100);
+      const startElapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+      const curSpeedNum = completedBytes > 0 ? completedBytes / startElapsed : 0;
+
+      showTimedDropToast({
+        kind: 'uploading',
+        isTransfer: true,
+        title: `复制到${targetLabel}`,
+        fileIndex: i + 1,
+        fileCount: uploadFilesList.length,
+        doneBytes: completedBytes,
+        totalBytes: effectiveTotalBytes,
+        speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
+        eta: curSpeedNum > 0 ? formatETA(effectiveTotalBytes - completedBytes, curSpeedNum) : '计算中...',
+        detail: displayPath,
+        pct: startPct,
+      });
+
+      await streamUploadFile({
+        session: sessionRef.current,
+        file,
+        remotePath: destPath,
+        transferId: tid,
+        useBinary: useBin,
+        shouldAbort: () => dropAbortRef.current,
+        sendFileReqTracked: sendDropFileReq,
+        registerChunkAck: registerFileChunkAck,
+        onBytesConfirmed: (fileDone) => {
+          const now = performance.now();
+          if (now - lastPaintAt < 80 && fileDone < file.size) return;
+          lastPaintAt = now;
+          const overallDone = completedBytes + fileDone;
+          const totalPct =
+            effectiveTotalBytes > 0
+              ? Math.min(100, Math.round((overallDone / effectiveTotalBytes) * 100))
+              : Math.round(((i + 1) / uploadFilesList.length) * 100);
+          const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+          const bytesPerSec = overallDone / elapsedSec;
+          showTimedDropToast({
+            kind: 'uploading',
+            isTransfer: true,
+            title: `复制到${targetLabel}`,
+            fileIndex: i + 1,
+            fileCount: uploadFilesList.length,
+            doneBytes: overallDone,
+            totalBytes: effectiveTotalBytes,
+            speed: formatSpeed(bytesPerSec),
+            eta: formatETA(effectiveTotalBytes - overallDone, bytesPerSec),
+            detail: displayPath,
+            pct: totalPct,
+          });
+        },
+      });
+
+      if (dropAbortRef.current) break;
+      completedBytes += file.size;
+      uploaded += 1;
+    }
+
+    if (dropAbortRef.current) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          isTransfer: true,
+          title: '已取消文件复制',
+          fileIndex: uploaded,
+          fileCount: uploadFilesList.length,
+          doneBytes: completedBytes,
+          totalBytes: effectiveTotalBytes,
+          speed: '已停止',
+          eta: `已完成 ${uploaded}/${uploadFilesList.length} 个`,
+          detail: targetDir,
+        },
+        3500
+      );
+      return;
+    }
+
+    const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+    const avgSpeed = effectiveTotalBytes > 0 ? formatSpeed(effectiveTotalBytes / elapsedSec) : '完成';
+    const summary =
+      buildBatchDoneSummary(batch, uploaded, `复制到${targetLabel}`) +
+      formatConflictResolutionSummary(plan);
+    const doneDetail =
+      batch.topLevelFolders.length > 0 && uploaded > 0
+        ? `共 ${uploaded} 个文件 → ${targetDir}`
+        : uploaded === 1
+        ? `${uploadFilesList[0].finalDisplayPath} → ${targetDir}`
+        : targetDir;
+    showTimedDropToast(
+      {
+        kind: 'done',
+        isTransfer: true,
+        title: summary,
+        fileIndex: uploaded,
+        fileCount: uploaded,
+        doneBytes: effectiveTotalBytes,
+        totalBytes: effectiveTotalBytes,
+        speed: effectiveTotalBytes > 0 ? `均速 ${avgSpeed}` : '目录已创建',
+        eta: `耗时 ${elapsedSec.toFixed(1)}s`,
+        detail: doneDetail,
+        pct: 100,
+      },
+      5200
+    );
+    void errorTitle;
+  };
+
+  const handleLocalFilePasteToRemote = async (localPaths: string[]) => {
+    if (status !== 'connected' || !sessionRef.current || !window.wangcontrol?.localExpandPaths) return;
+    if (dropBusyRef.current) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          title: '当前有文件传输正在进行中',
+          detail: '请先完成或取消当前传输后再粘贴文件',
+        },
+        3000
+      );
+      return;
+    }
+    dropBusyRef.current = true;
+    dropAbortRef.current = false;
+    try {
+      const expanded = await window.wangcontrol.localExpandPaths(localPaths);
+      const batch = buildUploadBatchFromLocalPaths(expanded);
+      const pos = lastMouseNormRef.current;
+      await uploadExpandedBatchToRemote(batch, pos.x, pos.y, pos.onCanvas, '粘贴复制文件失败');
+    } catch (err) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          isTransfer: true,
+          title: '粘贴复制文件失败',
+          detail: err instanceof Error ? err.message : String(err),
+        },
+        6000
+      );
+    } finally {
+      dropBusyRef.current = false;
+    }
+  };
+
+  const pullRemoteClipFiles = async (files: ClipboardFileRef[], targetMode: 'clipboard' | 'folder') => {
+    if (!sessionRef.current || files.length === 0) return;
+    if (dropBusyRef.current) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          title: '当前有文件传输正在进行中',
+          detail: '请先完成或取消当前传输后再拉取远程文件',
+        },
+        3000
+      );
+      return;
+    }
+
+    let targetDir = '';
+    if (targetMode === 'folder') {
+      const picked = await window.wangcontrol?.dlPickDir?.('选择保存远程文件的文件夹');
+      if (!picked?.ok || !picked.dirPath) return;
+      targetDir = picked.dirPath;
+    } else {
+      const cacheRes = await window.wangcontrol?.clipCacheBegin?.();
+      if (!cacheRes?.ok || !cacheRes.dirPath) {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            title: '无法创建本机剪贴板暂存目录',
+            detail: cacheRes?.error || '未知错误',
+          },
+          5000
+        );
+        return;
+      }
+      targetDir = cacheRes.dirPath;
+    }
+
+    if (remoteClipCardTimerRef.current) {
+      clearTimeout(remoteClipCardTimerRef.current);
+      remoteClipCardTimerRef.current = null;
+    }
+    setRemoteClipCard(null);
+    dropBusyRef.current = true;
+    dropAbortRef.current = false;
+
+    const actionTitle = targetMode === 'clipboard' ? '正在复制到本机剪贴板' : '正在保存到本机文件夹';
+    const firstLabel =
+      files.length === 1 ? files[0].name : `${files[0].name} 等 ${files.length} 项`;
+    showTimedDropToast({
+      kind: 'downloading',
+      isTransfer: true,
+      title: actionTitle,
+      fileIndex: 1,
+      fileCount: Math.max(1, files.length),
+      doneBytes: 0,
+      totalBytes: files.reduce((a, f) => a + (f.size || 0), 0),
+      speed: '准备中',
+      eta: '计算中...',
+      detail: firstLabel,
+      pct: 0,
+    });
+
+    const startedAt = performance.now();
+    try {
+      const res = await downloadRemoteTreeToDir({
+        session: sessionRef.current,
+        remotePaths: files.map((f) => f.path),
+        targetDir,
+        agentVersion: hostInfo?.agent_version,
+        checkConflicts: targetMode === 'folder',
+        shouldAbort: () => dropAbortRef.current,
+        sendFileReqTracked: sendDropFileReq,
+        registerFileResp: registerFileListener,
+        registerFileDownloadBin,
+        promptConflict:
+          targetMode === 'folder'
+            ? (data) =>
+                new Promise<FileConflictDecision>((resolve) => {
+                  if (dropToastTimerRef.current) {
+                    clearTimeout(dropToastTimerRef.current);
+                    dropToastTimerRef.current = null;
+                  }
+                  setDropToast(null);
+                  if (document.activeElement instanceof HTMLElement) {
+                    document.activeElement.blur();
+                  }
+                  dropConflictResolverRef.current = resolve;
+                  setDropConflict(data);
+                })
+            : undefined,
+        onProgress: (p) => {
+          const pct =
+            p.totalBytes > 0
+              ? Math.min(99, Math.round((p.doneBytes / p.totalBytes) * 100))
+              : Math.min(99, Math.round((p.fileIndex / Math.max(1, p.fileCount)) * 100));
+          showTimedDropToast({
+            kind: 'downloading',
+            isTransfer: true,
+            title: actionTitle,
+            fileIndex: p.fileIndex,
+            fileCount: p.fileCount,
+            doneBytes: p.doneBytes,
+            totalBytes: p.totalBytes,
+            speed: formatSpeed(p.speedBps),
+            eta: formatETA(p.totalBytes - p.doneBytes, p.speedBps),
+            detail: p.currentName,
+            pct,
+          });
+        },
+      });
+
+      if (res.cancelled || dropAbortRef.current) {
+        showTimedDropToast(
+          {
+            kind: 'error',
+            isTransfer: true,
+            title: '已取消拉取远程文件',
+            speed: '已停止',
+            eta: '',
+            detail: firstLabel,
+          },
+          3000
+        );
+        return;
+      }
+
+      if (targetMode === 'clipboard') {
+        if (res.topLocalPaths.length === 0) {
+          showTimedDropToast(
+            {
+              kind: 'error',
+              title: '远程复制的项目已失效或无读取权限',
+              detail: firstLabel,
+            },
+            4500
+          );
+          return;
+        }
+        const normLocal = (p: string) =>
+          window.wangcontrol?.platform === 'linux' ? p : p.toLowerCase();
+        lastRemoteClipStagedPathsRef.current = new Set(res.topLocalPaths.map(normLocal));
+        const wr = await window.wangcontrol?.writeClipboardFiles?.(res.topLocalPaths);
+        if (!wr?.ok) {
+          showTimedDropToast(
+            {
+              kind: 'error',
+              title: '写入本机文件剪贴板失败',
+              detail: wr?.error || '未知错误',
+            },
+            5000
+          );
+          return;
+        }
+        if (dropToastTimerRef.current) {
+          clearTimeout(dropToastTimerRef.current);
+          dropToastTimerRef.current = null;
+        }
+        setDropToast(null);
+        setRemoteClipCard({
+          mode: 'ready',
+          files,
+          totalBytes: res.totalBytes,
+          totalFiles: Math.max(res.downloadedFiles, res.topLocalPaths.length),
+          stagedPaths: res.topLocalPaths,
+        });
+        remoteClipCardTimerRef.current = window.setTimeout(() => {
+          setRemoteClipCard((cur) => (cur?.mode === 'ready' ? null : cur));
+          remoteClipCardTimerRef.current = null;
+        }, 7000);
+        return;
+      }
+
+      // Saved to user-chosen local folder
+      const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+      const avgSpeed = res.totalBytes > 0 ? formatSpeed(res.totalBytes / elapsedSec) : '完成';
+      const summaryName =
+        res.topNames.length === 1
+          ? `已保存「${res.topNames[0]}」到本地`
+          : `已保存 ${res.topNames.length} 项到本地`;
+      const extraParts: string[] = [];
+      if (res.overwrittenCount > 0) extraParts.push(`覆盖 ${res.overwrittenCount} 个`);
+      if (res.renamedCount > 0) extraParts.push(`保留副本 ${res.renamedCount} 个`);
+      if (res.skippedCount > 0) extraParts.push(`跳过 ${res.skippedCount} 个`);
+      showTimedDropToast(
+        {
+          kind: 'done',
+          isTransfer: true,
+          title: summaryName + (extraParts.length > 0 ? `（${extraParts.join('，')}）` : ''),
+          fileIndex: res.downloadedFiles,
+          fileCount: res.downloadedFiles,
+          doneBytes: res.totalBytes,
+          totalBytes: res.totalBytes,
+          speed: res.totalBytes > 0 ? `均速 ${avgSpeed}` : '已完成',
+          eta: `耗时 ${elapsedSec.toFixed(1)}s`,
+          detail: targetDir,
+          pct: 100,
+          revealPath: res.topLocalPaths[0] || targetDir,
+        },
+        6500
+      );
+    } catch (err) {
+      showTimedDropToast(
+        {
+          kind: 'error',
+          isTransfer: true,
+          title: '复制远程文件失败',
+          detail: err instanceof Error ? err.message : String(err),
+        },
+        6000
+      );
+    } finally {
+      dropBusyRef.current = false;
+    }
+  };
+  pullRemoteClipFilesRef.current = pullRemoteClipFiles;
+
   const handleDesktopDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -2386,229 +2985,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         return;
       }
 
-      const { files, mkdirDirs, totalBytes } = batch;
-      if (files.length === 0 && mkdirDirs.length === 0) {
-        if (batch.skippedUnreadable > 0) {
-          showTimedDropToast(
-            {
-              kind: 'error',
-              title: '无法读取拖入的内容',
-              detail: `${batch.skippedUnreadable} 个条目无权限或已失效`,
-            },
-            4500
-          );
-        }
-        return;
-      }
-
-      showTimedDropToast({
-        kind: 'uploading',
-        isTransfer: true,
-        title: '正在识别目标文件夹',
-        fileIndex: files.length > 0 ? 1 : 0,
-        fileCount: files.length,
-        doneBytes: 0,
-        totalBytes,
-        speed: '准备中',
-        eta: '计算中...',
-        detail: files[0]?.displayPath || batch.topLevelFolders[0] || '',
-        pct: 0,
-      });
-
-      const target = await resolveDropTarget(dropX, dropY, onCanvas);
-      if (dropAbortRef.current) return;
-      const targetDir = target.path;
-      const targetLabel =
-        target.kind === 'folder' ? `文件夹「${folderBaseName(targetDir)}」` : '远程桌面';
-      const remoteOsKind = (hostInfo?.os || tab.device.os || '').toLowerCase();
-      const isWin = remoteOsKind === 'windows' || targetDir.includes('\\');
-      const caseInsensitive = isWin || remoteOsKind === 'darwin';
-      const useBin = supportsBinaryUpload(hostInfo?.agent_version);
-
-      // Pre-scan remote destination for same-name files before creating folders or writing a single byte
-      const plan = await resolveUploadConflicts({
-        batch,
-        targetDir,
-        hostLabel: tab.device.name,
-        isWindows: isWin,
-        caseInsensitive,
-        sendFileReqTracked: sendDropFileReq,
-        shouldAbort: () => dropAbortRef.current,
-        promptConflict: (data) =>
-          new Promise<FileConflictDecision>((resolve) => {
-            if (dropToastTimerRef.current) {
-              clearTimeout(dropToastTimerRef.current);
-              dropToastTimerRef.current = null;
-            }
-            setDropToast(null);
-            if (document.activeElement instanceof HTMLElement) {
-              document.activeElement.blur();
-            }
-            dropConflictResolverRef.current = resolve;
-            setDropConflict(data);
-          }),
-      });
-
-      if (plan.cancelled || dropAbortRef.current) {
-        showTimedDropToast(
-          {
-            kind: 'error',
-            title: '已取消文件复制',
-            detail: '未覆盖或修改远程主机上的已有文件',
-          },
-          2800
-        );
-        return;
-      }
-
-      const uploadFilesList = plan.files;
-      const uploadMkdirDirs = plan.mkdirDirs;
-      const effectiveTotalBytes = plan.totalBytes;
-
-      if (uploadFilesList.length === 0 && uploadMkdirDirs.length === 0) {
-        showTimedDropToast(
-          {
-            kind: 'done',
-            title: `已跳过 ${plan.skippedCount} 个同名文件`,
-            detail: `${targetDir}（未修改已有文件）`,
-          },
-          3500
-        );
-        return;
-      }
-
-      const startedAt = performance.now();
-      let completedBytes = 0;
-      let uploaded = 0;
-      let lastPaintAt = 0;
-
-      // Step 1: Create top-level dropped folders and empty nested subfolders first
-      for (let d = 0; d < uploadMkdirDirs.length; d++) {
-        if (dropAbortRef.current) break;
-        const destDir = joinRemoteRelativePath(targetDir, uploadMkdirDirs[d], isWin);
-        const mkResp = await sendDropFileReq({ op: 'mkdir', path: destDir }, 30000);
-        if (!mkResp.ok) {
-          throw new Error(mkResp.error || `无法创建远程目录 ${uploadMkdirDirs[d].join('/')}`);
-        }
-      }
-
-      // Step 2: Stream-upload all resolved files preserving exact relative directory hierarchy
-      for (let i = 0; i < uploadFilesList.length; i++) {
-        if (dropAbortRef.current) break;
-        const entry = uploadFilesList[i];
-        const { file } = entry.item;
-        const destPath = entry.remotePath;
-        const displayPath = entry.finalDisplayPath;
-        const tid = `d${Date.now().toString(36)}-${i}`;
-
-        const startPct =
-          effectiveTotalBytes > 0
-            ? Math.min(99, Math.round((completedBytes / effectiveTotalBytes) * 100))
-            : Math.round((i / uploadFilesList.length) * 100);
-        const startElapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
-        const curSpeedNum = completedBytes > 0 ? completedBytes / startElapsed : 0;
-
-        showTimedDropToast({
-          kind: 'uploading',
-          isTransfer: true,
-          title: `复制到${targetLabel}`,
-          fileIndex: i + 1,
-          fileCount: uploadFilesList.length,
-          doneBytes: completedBytes,
-          totalBytes: effectiveTotalBytes,
-          speed: curSpeedNum > 0 ? formatSpeed(curSpeedNum) : '准备中',
-          eta: curSpeedNum > 0 ? formatETA(effectiveTotalBytes - completedBytes, curSpeedNum) : '计算中...',
-          detail: displayPath,
-          pct: startPct,
-        });
-
-        await streamUploadFile({
-          session: sessionRef.current,
-          file,
-          remotePath: destPath,
-          transferId: tid,
-          useBinary: useBin,
-          shouldAbort: () => dropAbortRef.current,
-          sendFileReqTracked: sendDropFileReq,
-          registerChunkAck: registerFileChunkAck,
-          onBytesConfirmed: (fileDone) => {
-            const now = performance.now();
-            if (now - lastPaintAt < 80 && fileDone < file.size) return;
-            lastPaintAt = now;
-            const overallDone = completedBytes + fileDone;
-            const totalPct =
-              effectiveTotalBytes > 0
-                ? Math.min(100, Math.round((overallDone / effectiveTotalBytes) * 100))
-                : Math.round(((i + 1) / uploadFilesList.length) * 100);
-            const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
-            const bytesPerSec = overallDone / elapsedSec;
-            showTimedDropToast({
-              kind: 'uploading',
-              isTransfer: true,
-              title: `复制到${targetLabel}`,
-              fileIndex: i + 1,
-              fileCount: uploadFilesList.length,
-              doneBytes: overallDone,
-              totalBytes: effectiveTotalBytes,
-              speed: formatSpeed(bytesPerSec),
-              eta: formatETA(effectiveTotalBytes - overallDone, bytesPerSec),
-              detail: displayPath,
-              pct: totalPct,
-            });
-          },
-        });
-
-        if (dropAbortRef.current) break;
-        completedBytes += file.size;
-        uploaded += 1;
-      }
-
-      if (dropAbortRef.current) {
-        showTimedDropToast(
-          {
-            kind: 'error',
-            isTransfer: true,
-            title: '已取消文件复制',
-            fileIndex: uploaded,
-            fileCount: uploadFilesList.length,
-            doneBytes: completedBytes,
-            totalBytes: effectiveTotalBytes,
-            speed: '已停止',
-            eta: `已完成 ${uploaded}/${uploadFilesList.length} 个`,
-            detail: targetDir,
-          },
-          3500
-        );
-        return;
-      }
-
-      const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-      const avgSpeed = effectiveTotalBytes > 0 ? formatSpeed(effectiveTotalBytes / elapsedSec) : '完成';
-      const summary =
-        buildBatchDoneSummary(batch, uploaded, `复制到${targetLabel}`) +
-        formatConflictResolutionSummary(plan);
-      const doneDetail =
-        batch.topLevelFolders.length > 0 && uploaded > 0
-          ? `共 ${uploaded} 个文件 → ${targetDir}`
-          : uploaded === 1
-          ? `${uploadFilesList[0].finalDisplayPath} → ${targetDir}`
-          : targetDir;
-      showTimedDropToast(
-        {
-          kind: 'done',
-          isTransfer: true,
-          title: summary,
-          fileIndex: uploaded,
-          fileCount: uploaded,
-          doneBytes: effectiveTotalBytes,
-          totalBytes: effectiveTotalBytes,
-          speed: effectiveTotalBytes > 0 ? `均速 ${avgSpeed}` : '目录已创建',
-          eta: `耗时 ${elapsedSec.toFixed(1)}s`,
-          detail: doneDetail,
-          pct: 100,
-        },
-        5200
-      );
+      await uploadExpandedBatchToRemote(batch, dropX, dropY, onCanvas, '拖拽复制文件失败');
     } catch (err) {
       showTimedDropToast(
         {
@@ -3733,6 +4110,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         agentVersion={hostInfo?.agent_version}
         registerFileListener={registerFileListener}
         registerFileChunkAck={registerFileChunkAck}
+        registerFileDownloadBin={registerFileDownloadBin}
       />
 
       {/* Embedded Isolated LAN WebUI View (Unraid WebUI / Friend's Router / Docker WebUI) */}
@@ -3835,6 +4213,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               <div className={`transfer-icon-box ${dropToast.kind}`}>
                 {dropToast.kind === 'uploading' ? (
                   <Upload size={16} />
+                ) : dropToast.kind === 'downloading' ? (
+                  <Download size={16} />
                 ) : dropToast.kind === 'done' ? (
                   <CheckCircle2 size={17} />
                 ) : (
@@ -3862,16 +4242,26 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                     {dropToast.pct}%
                   </span>
                 )}
-                {dropToast.kind === 'uploading' && (
+                {(dropToast.kind === 'uploading' || dropToast.kind === 'downloading') && (
                   <button
                     type="button"
                     className="transfer-cancel-btn"
-                    title="取消本次复制"
+                    title="取消本次传输"
                     onClick={() => {
                       dropAbortRef.current = true;
                     }}
                   >
                     <X size={13} />
+                  </button>
+                )}
+                {dropToast.kind === 'done' && dropToast.revealPath && (
+                  <button
+                    type="button"
+                    className="transfer-cancel-btn"
+                    title="在本地打开所在位置"
+                    onClick={() => void window.wangcontrol?.dlReveal?.(dropToast.revealPath!)}
+                  >
+                    <FolderOpen size={13} />
                   </button>
                 )}
               </div>
@@ -3880,7 +4270,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             {typeof dropToast.pct === 'number' && dropToast.kind !== 'error' && (
               <div className="transfer-progress-track">
                 <div
-                  className={`transfer-progress-fill ${dropToast.kind}`}
+                  className={`transfer-progress-fill ${dropToast.kind === 'downloading' ? 'uploading' : dropToast.kind}`}
                   style={{ width: `${Math.max(2, dropToast.pct)}%` }}
                 />
               </div>
@@ -3901,7 +4291,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         ) : (
           <div className={`drop-toast ${dropToast.kind}`}>
             <div className="drop-toast-row">
-              {dropToast.kind === 'uploading' ? (
+              {dropToast.kind === 'uploading' || dropToast.kind === 'downloading' ? (
                 <RefreshCw size={15} className="spin" color="#60a5fa" style={{ flexShrink: 0 }} />
               ) : dropToast.kind === 'done' ? (
                 <CheckCircle2 size={15} color="#34d399" style={{ flexShrink: 0 }} />
@@ -3918,6 +4308,90 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             </div>
           </div>
         )
+      )}
+
+      {!dropToast && remoteClipCard && (
+        <div className={`clip-file-card ${remoteClipCard.mode}`}>
+          <div className="transfer-card-top">
+            <div className={`transfer-icon-box ${remoteClipCard.mode === 'ready' ? 'done' : 'downloading'}`}>
+              {remoteClipCard.mode === 'ready' ? <CheckCircle2 size={17} /> : <FileDown size={16} />}
+            </div>
+            <div className="transfer-card-info">
+              <div
+                className="transfer-card-title"
+                title={
+                  remoteClipCard.files.length === 1
+                    ? remoteClipCard.files[0].name
+                    : remoteClipCard.files.map((f) => f.name).join('、')
+                }
+              >
+                {remoteClipCard.mode === 'ready'
+                  ? '已复制到本机剪贴板'
+                  : remoteClipCard.files.length === 1
+                  ? `远程已复制「${remoteClipCard.files[0].name}」`
+                  : `远程已复制 ${remoteClipCard.files.length} 个项目`}
+              </div>
+              <div className="transfer-card-sub">
+                <span className="transfer-filename">
+                  {remoteClipCard.mode === 'ready'
+                    ? `${
+                        remoteClipCard.files.length === 1
+                          ? remoteClipCard.files[0].name
+                          : `${remoteClipCard.files.length} 项`
+                      } · 切回本机按 ${isMac ? '⌘V' : 'Ctrl+V'} 即可粘贴`
+                    : `${remoteClipCard.truncated ? '≥ ' : ''}${formatBytes(remoteClipCard.totalBytes)} · 共 ${
+                        remoteClipCard.truncated ? `${remoteClipCard.totalFiles}+` : remoteClipCard.totalFiles
+                      } 个文件`}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="transfer-cancel-btn"
+              title="关闭提示"
+              onClick={() => {
+                if (remoteClipCardTimerRef.current) {
+                  clearTimeout(remoteClipCardTimerRef.current);
+                  remoteClipCardTimerRef.current = null;
+                }
+                setRemoteClipCard(null);
+              }}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <div className="clip-file-card-actions">
+            {remoteClipCard.mode === 'offer' ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void pullRemoteClipFiles(remoteClipCard.files, 'clipboard')}
+                >
+                  <ClipboardCopy size={12} />
+                  复制到本机剪贴板
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void pullRemoteClipFiles(remoteClipCard.files, 'folder')}
+                >
+                  <FolderOpen size={12} />
+                  直接保存到文件夹
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void pullRemoteClipFiles(remoteClipCard.files, 'folder')}
+              >
+                <FolderOpen size={12} />
+                另存到文件夹...
+              </button>
+            )}
+          </div>
+        </div>
       )}
       <FileConflictModal prompt={dropConflict} onResolve={resolveDropConflict} />
     </div>
