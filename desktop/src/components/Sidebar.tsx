@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Cloud,
+  FolderInput,
   Globe,
   HardDrive,
   Home,
@@ -20,12 +21,14 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Server,
   Settings,
   SlidersHorizontal,
   Trash2,
   Unplug,
   Wifi,
+  X,
   Zap,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
@@ -140,7 +143,52 @@ const COLLAPSED_GROUPS_KEY = 'wangcontrol_collapsed_groups_v1';
 const LEGACY_COLLAPSED_GROUPS_KEY = 'timcontrol_collapsed_groups_v1';
 const DEVICE_ORDER_KEY = 'wangcontrol_device_order_v1';
 const GROUP_ORDER_KEY = 'wangcontrol_group_order_v1';
+const GROUP_NAMES_KEY = 'wangcontrol_group_names_v1';
+const DEVICE_GROUPS_KEY = 'wangcontrol_device_groups_v1';
 const DRAG_THRESHOLD_PX = 5;
+
+function loadStringRecord(key: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v.trim()) {
+            out[k] = v.trim();
+          }
+        }
+        return out;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function loadGroupNames(): Record<string, string> {
+  return loadStringRecord(GROUP_NAMES_KEY);
+}
+
+function loadDeviceGroups(): Record<string, string> {
+  return loadStringRecord(DEVICE_GROUPS_KEY);
+}
+
+function canonicalDefaultGroupKey(d: DeviceInfo): string {
+  if (d.is_relay_host) return RELAY_VPS_GROUP_KEY;
+  if (isUnraidDevice(d)) return 'Unraid';
+  const raw = (d.group || '').trim();
+  const norm = raw.toLowerCase();
+  if (norm === 'home lan' || norm === '家庭局域网') return 'Home LAN';
+  if (norm === 'unraid' || norm === 'unraid 主机' || norm === 'unraid nas' || norm === 'unraid server') return 'Unraid';
+  if (norm === 'unraid vm' || norm === 'unraid 虚拟机') return 'Unraid VM';
+  if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
+    return 'Overseas VPS';
+  }
+  return raw || '默认分组';
+}
 
 function loadCollapsedGroups(): Record<string, boolean> {
   try {
@@ -272,29 +320,62 @@ type PendingSidebarDrag =
       ghostHeight: number;
     };
 
-function getGroupDisplayMeta(rawName: string): {
+function getGroupDisplayMeta(
+  rawName: string,
+  customNames?: Record<string, string>
+): {
   label: string;
+  defaultLabel: string;
   tag: string;
   tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom';
   order: number;
+  isRenamed: boolean;
 } {
+  let defaultLabel = rawName.trim() || '默认分组';
+  let tag = '';
+  let tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom' = 'custom';
+  let order = 2;
+
   if (rawName === RELAY_VPS_GROUP_KEY) {
-    return { label: '中转 VPS', tag: '', tone: 'relay', order: 3 };
+    defaultLabel = '中转 VPS';
+    tag = '';
+    tone = 'relay';
+    order = 3;
+  } else {
+    const norm = rawName.trim().toLowerCase();
+    if (norm === 'home lan' || norm === '家庭局域网') {
+      defaultLabel = '家庭局域网';
+      tag = 'LAN';
+      tone = 'lan';
+      order = 0;
+    } else if (norm === 'unraid' || norm === 'unraid 主机' || norm === 'unraid nas' || norm === 'unraid server') {
+      defaultLabel = 'UNRAID';
+      tag = 'NAS';
+      tone = 'unraid';
+      order = 1;
+    } else if (norm === 'unraid vm' || norm === 'unraid 虚拟机') {
+      defaultLabel = 'UNRAID 虚拟机';
+      tag = 'VM';
+      tone = 'vm';
+      order = 2;
+    } else if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
+      defaultLabel = '公网 VPS';
+      tag = 'VPS';
+      tone = 'vps';
+      order = 4;
+    }
   }
-  const norm = rawName.trim().toLowerCase();
-  if (norm === 'home lan' || norm === '家庭局域网') {
-    return { label: '家庭局域网', tag: 'LAN', tone: 'lan', order: 0 };
-  }
-  if (norm === 'unraid' || norm === 'unraid 主机' || norm === 'unraid nas' || norm === 'unraid server') {
-    return { label: 'UNRAID', tag: 'NAS', tone: 'unraid', order: 1 };
-  }
-  if (norm === 'unraid vm' || norm === 'unraid 虚拟机') {
-    return { label: 'UNRAID 虚拟机', tag: 'VM', tone: 'vm', order: 2 };
-  }
-  if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
-    return { label: '公网 VPS', tag: 'VPS', tone: 'vps', order: 4 };
-  }
-  return { label: rawName.trim() || '默认分组', tag: '', tone: 'custom', order: 2 };
+
+  const custom = (customNames?.[rawName] || '').trim();
+  const isRenamed = Boolean(custom && custom !== defaultLabel);
+  return {
+    label: custom || defaultLabel,
+    defaultLabel,
+    tag,
+    tone,
+    order,
+    isRenamed,
+  };
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -353,6 +434,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(loadCollapsedGroups);
   const [deviceOrder, setDeviceOrder] = useState<Record<string, string[]>>(loadDeviceOrder);
   const [groupOrder, setGroupOrder] = useState<string[]>(loadGroupOrder);
+  const [groupNames, setGroupNames] = useState<Record<string, string>>(loadGroupNames);
+  const [deviceGroups, setDeviceGroups] = useState<Record<string, string>>(loadDeviceGroups);
+  const [renameGroupModal, setRenameGroupModal] = useState<{
+    groupKey: string;
+    defaultLabel: string;
+    currentLabel: string;
+    isRenamed: boolean;
+  } | null>(null);
+  const [renameGroupInput, setRenameGroupInput] = useState('');
+  const [moveDeviceModal, setMoveDeviceModal] = useState<DeviceInfo | null>(null);
+  const [moveTargetGroup, setMoveTargetGroup] = useState('');
+  const [moveCustomGroupInput, setMoveCustomGroupInput] = useState('');
   const [activeDrag, setActiveDrag] = useState<ActiveSidebarDrag | null>(null);
   const activeDragRef = useRef<ActiveSidebarDrag | null>(null);
   const pendingDragRef = useRef<PendingSidebarDrag | null>(null);
@@ -384,10 +477,127 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setCollapsedGroups(loadCollapsedGroups());
       setDeviceOrder(loadDeviceOrder());
       setGroupOrder(loadGroupOrder());
+      setGroupNames(loadGroupNames());
+      setDeviceGroups(loadDeviceGroups());
     };
     window.addEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
     return () => window.removeEventListener(VAULT_APPLIED_EVENT, onVaultApplied);
   }, []);
+
+  const persistGroupNames = (next: Record<string, string>) => {
+    setGroupNames(next);
+    try {
+      localStorage.setItem(GROUP_NAMES_KEY, JSON.stringify(next));
+      notifyLocalVaultChanged();
+    } catch {
+      // ignore
+    }
+  };
+
+  const persistDeviceGroups = (next: Record<string, string>) => {
+    setDeviceGroups(next);
+    try {
+      localStorage.setItem(DEVICE_GROUPS_KEY, JSON.stringify(next));
+      notifyLocalVaultChanged();
+    } catch {
+      // ignore
+    }
+  };
+
+  const openRenameGroupModal = (groupKey: string) => {
+    const meta = getGroupDisplayMeta(groupKey, groupNames);
+    setMenuState(null);
+    setRenameGroupInput(meta.label);
+    setRenameGroupModal({
+      groupKey,
+      defaultLabel: meta.defaultLabel,
+      currentLabel: meta.label,
+      isRenamed: meta.isRenamed,
+    });
+  };
+
+  const handleSaveGroupRename = () => {
+    if (!renameGroupModal) return;
+    const trimmed = renameGroupInput.trim();
+    const next = { ...groupNames };
+    if (!trimmed || trimmed === renameGroupModal.defaultLabel) {
+      delete next[renameGroupModal.groupKey];
+    } else {
+      next[renameGroupModal.groupKey] = trimmed;
+    }
+    persistGroupNames(next);
+    setRenameGroupModal(null);
+  };
+
+  const handleResetGroupRename = () => {
+    if (!renameGroupModal) return;
+    const next = { ...groupNames };
+    delete next[renameGroupModal.groupKey];
+    persistGroupNames(next);
+    setRenameGroupModal(null);
+  };
+
+  const openMoveDeviceModal = (dev: DeviceInfo) => {
+    const curGroup = (deviceGroups[dev.id] || '').trim() || canonicalDefaultGroupKey(dev);
+    setMenuState(null);
+    setMoveDeviceModal(dev);
+    setMoveTargetGroup(curGroup);
+    setMoveCustomGroupInput('');
+  };
+
+  const commitDeviceMove = (dev: DeviceInfo, targetKey: string | null) => {
+    const defaultKey = canonicalDefaultGroupKey(dev);
+    const prevKey = (deviceGroups[dev.id] || '').trim() || defaultKey;
+    const resolvedTarget = targetKey ? targetKey.trim() : defaultKey;
+
+    const nextMap = { ...deviceGroups };
+    if (!targetKey || resolvedTarget === defaultKey) {
+      delete nextMap[dev.id];
+    } else {
+      nextMap[dev.id] = resolvedTarget;
+    }
+    persistDeviceGroups(nextMap);
+
+    if (prevKey !== resolvedTarget) {
+      setDeviceOrder((prev) => {
+        const nextOrder = { ...prev };
+        if (Array.isArray(nextOrder[prevKey])) {
+          nextOrder[prevKey] = nextOrder[prevKey].filter((id) => id !== dev.id);
+        }
+        if (Array.isArray(nextOrder[resolvedTarget])) {
+          nextOrder[resolvedTarget] = [
+            ...nextOrder[resolvedTarget].filter((id) => id !== dev.id),
+            dev.id,
+          ];
+        }
+        try {
+          localStorage.setItem(DEVICE_ORDER_KEY, JSON.stringify(nextOrder));
+          notifyLocalVaultChanged();
+        } catch {
+          // ignore
+        }
+        return nextOrder;
+      });
+    }
+    setMoveDeviceModal(null);
+  };
+
+  const handleConfirmMoveDevice = () => {
+    if (!moveDeviceModal) return;
+    const customName = moveCustomGroupInput.trim();
+    if (customName) {
+      // Match existing group display label (so typing an already-existing group label joins it instead of duplicating!)
+      const existingMatch = grouped.find(
+        ([k]) =>
+          k !== RELAY_VPS_GROUP_KEY &&
+          (k.toLowerCase() === customName.toLowerCase() ||
+            getGroupDisplayMeta(k, groupNames).label.toLowerCase() === customName.toLowerCase())
+      );
+      commitDeviceMove(moveDeviceModal, existingMatch ? existingMatch[0] : customName);
+      return;
+    }
+    commitDeviceMove(moveDeviceModal, moveTargetGroup || canonicalDefaultGroupKey(moveDeviceModal));
+  };
   const [confirmDisconnectAll, setConfirmDisconnectAll] = useState(false);
   const confirmAllTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -471,14 +681,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const grouped = useMemo(() => {
     const map = new Map<string, DeviceInfo[]>();
     // Always keep Relay VPS group visible so configuring relays & checking online status stay one click away;
-    // Unraid group appears automatically once any UNRAID host is discovered (users can still add one via "+ 添加主机").
+    // other groups appear automatically once they have >= 1 device (empty groups auto-hide cleanly).
     map.set(RELAY_VPS_GROUP_KEY, []);
     for (const d of devices) {
-      const g = d.is_relay_host
-        ? RELAY_VPS_GROUP_KEY
-        : isUnraidDevice(d)
-        ? 'Unraid'
-        : d.group || '默认分组';
+      const g = (deviceGroups[d.id] || '').trim() || canonicalDefaultGroupKey(d);
       const arr = map.get(g) || [];
       arr.push(d);
       map.set(g, arr);
@@ -493,8 +699,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         if (ia !== undefined && ib !== undefined) return ia - ib;
         if (ia !== undefined) return -1;
         if (ib !== undefined) return 1;
-        const ma = getGroupDisplayMeta(a);
-        const mb = getGroupDisplayMeta(b);
+        const ma = getGroupDisplayMeta(a, groupNames);
+        const mb = getGroupDisplayMeta(b, groupNames);
         if (ma.order !== mb.order) return ma.order - mb.order;
         return a.localeCompare(b);
       })
@@ -515,7 +721,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         });
         return [g, ordered] as [string, DeviceInfo[]];
       });
-  }, [devices, groupOrder, deviceOrder]);
+  }, [devices, groupOrder, deviceOrder, deviceGroups, groupNames]);
   groupedRef.current = grouped;
 
   const computeDropTarget = (
@@ -897,7 +1103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
         {grouped.map(([groupName, items], groupIndex) => {
-            const gm = getGroupDisplayMeta(groupName);
+            const gm = getGroupDisplayMeta(groupName, groupNames);
             const isRelayGroup = groupName === RELAY_VPS_GROUP_KEY;
             const isGroupCollapsed = Boolean(collapsedGroups[groupName]);
             const isGroupDragging =
@@ -917,10 +1123,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <div
                 className={`group-header-row ${isGroupCollapsed ? 'collapsed' : ''}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openRenameGroupModal(groupName);
+                }}
                 onPointerDown={(e) => {
                   if (e.button !== 0 || grouped.length < 2) return;
                   const target = e.target as HTMLElement | null;
-                  if (target?.closest?.('.group-config-btn, .group-chevron-btn')) return;
+                  if (target?.closest?.('.group-config-btn, .group-chevron-btn, .group-rename-btn')) return;
                   const rect = e.currentTarget.getBoundingClientRect();
                   beginDragCandidate({
                     kind: 'group',
@@ -982,6 +1193,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   )}
                 </button>
                 <div className="group-header-right">
+                  <button
+                    type="button"
+                    className="group-rename-btn"
+                    title={`重命名分组「${gm.label}」（也可右键分组标题）`}
+                    aria-label={`重命名分组 ${gm.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openRenameGroupModal(groupName);
+                    }}
+                  >
+                    <Pencil size={11} />
+                  </button>
                   {isRelayGroup ? (
                     <button
                       type="button"
@@ -1660,6 +1883,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
+              <button
+                className="card-menu-item"
+                onClick={() => openMoveDeviceModal(dev)}
+              >
+                <FolderInput size={13} />
+                <span>移动到分组</span>
+                {deviceGroups[dev.id] && <span className="card-menu-active-tag">自定义</span>}
+              </button>
+
               {onSwitchRelayRole &&
                 (dev.os || '').toLowerCase() === 'linux' &&
                 !isUnraidDevice(dev) &&
@@ -1881,6 +2113,202 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>,
           document.body
         )}
+      {renameGroupModal &&
+        createPortal(
+          <div className="modal-backdrop">
+            <div className="modal-card" style={{ width: 416 }}>
+              <div className="modal-title" style={{ marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                  <span className="settings-nav-icon blue">
+                    <Pencil size={14} />
+                  </span>
+                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    重命名分组
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  title="关闭"
+                  aria-label="关闭"
+                  onClick={() => setRenameGroupModal(null)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="settings-pane-sub" style={{ marginBottom: 14 }}>
+                自定义左侧边栏分组显示名称（不影响主机底层功能，自动通过 E2EE 同步到其他主控端）。
+              </div>
+              <div className="field" style={{ marginBottom: 4 }}>
+                <label>分组显示名称（默认：{renameGroupModal.defaultLabel}）</label>
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={32}
+                  value={renameGroupInput}
+                  placeholder={renameGroupModal.defaultLabel}
+                  onChange={(e) => setRenameGroupInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveGroupRename();
+                    }
+                  }}
+                />
+              </div>
+              <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+                <div>
+                  {renameGroupModal.isRenamed && (
+                    <button type="button" className="btn btn-sm" onClick={handleResetGroupRename}>
+                      <RotateCcw size={12} />
+                      恢复默认
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn" onClick={() => setRenameGroupModal(null)}>
+                    取消
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={handleSaveGroupRename}>
+                    <Check size={13} />
+                    保存名称
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {moveDeviceModal &&
+        (() => {
+          const defaultKey = canonicalDefaultGroupKey(moveDeviceModal);
+          const defaultMeta = getGroupDisplayMeta(defaultKey, groupNames);
+          const currentKey = (deviceGroups[moveDeviceModal.id] || '').trim() || defaultKey;
+          const hasOverride = Boolean(deviceGroups[moveDeviceModal.id]);
+          const candidateKeys = Array.from(
+            new Set<string>([
+              ...grouped.map(([k]) => k).filter((k) => k !== RELAY_VPS_GROUP_KEY || moveDeviceModal.is_relay_host),
+              defaultKey,
+              'Home LAN',
+              'Overseas VPS',
+              'Unraid',
+            ])
+          ).filter((k) => k !== RELAY_VPS_GROUP_KEY || moveDeviceModal.is_relay_host);
+          const countByGroup = new Map<string, number>(grouped.map(([k, list]) => [k, list.length]));
+
+          return createPortal(
+            <div className="modal-backdrop">
+              <div className="modal-card" style={{ width: 432 }}>
+                <div className="modal-title" style={{ marginBottom: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                    <span className="settings-nav-icon blue">
+                      <FolderInput size={14} />
+                    </span>
+                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      移动主机到分组
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-icon"
+                    title="关闭"
+                    aria-label="关闭"
+                    onClick={() => setMoveDeviceModal(null)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <div className="settings-pane-sub" style={{ marginBottom: 12 }}>
+                  为主机「<strong style={{ color: 'var(--text-primary)' }}>{moveDeviceModal.name}</strong>」选择侧边栏分组，空分组将自动隐藏。
+                </div>
+
+                <div className="move-group-list">
+                  {candidateKeys.map((gKey) => {
+                    const meta = getGroupDisplayMeta(gKey, groupNames);
+                    const selected = !moveCustomGroupInput.trim() && moveTargetGroup === gKey;
+                    const cnt = countByGroup.get(gKey) || 0;
+                    return (
+                      <button
+                        key={gKey}
+                        type="button"
+                        className={`move-group-option ${selected ? 'selected' : ''}`}
+                        onClick={() => {
+                          setMoveCustomGroupInput('');
+                          setMoveTargetGroup(gKey);
+                        }}
+                      >
+                        <span className={`group-icon ${meta.tone}`}>
+                          {meta.tone === 'lan' ? (
+                            <Home size={11} />
+                          ) : meta.tone === 'unraid' ? (
+                            <HardDrive size={11} />
+                          ) : meta.tone === 'relay' ? (
+                            <Globe size={11} />
+                          ) : meta.tone === 'vps' ? (
+                            <Cloud size={11} />
+                          ) : meta.tone === 'vm' ? (
+                            <Server size={11} />
+                          ) : (
+                            <Layers size={11} />
+                          )}
+                        </span>
+                        <span className="move-group-option-label">{meta.label}</span>
+                        {gKey === defaultKey && <span className="move-group-option-tag">默认</span>}
+                        {gKey === currentKey && <span className="move-group-option-tag current">当前</span>}
+                        <span className="move-group-option-count">{cnt} 台</span>
+                        {selected && <Check size={13} color="#60a5fa" style={{ flexShrink: 0 }} />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="field" style={{ marginTop: 12, marginBottom: 4 }}>
+                  <label>或新建自定义分组</label>
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={moveCustomGroupInput}
+                    placeholder="输入新分组名（如：常用电脑、天津机房）"
+                    onChange={(e) => setMoveCustomGroupInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleConfirmMoveDevice();
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+                  <div>
+                    {hasOverride && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        title={`恢复自动分组（${defaultMeta.label}）`}
+                        onClick={() => commitDeviceMove(moveDeviceModal, null)}
+                      >
+                        <RotateCcw size={12} />
+                        恢复默认分组
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button type="button" className="btn" onClick={() => setMoveDeviceModal(null)}>
+                      取消
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={handleConfirmMoveDevice}>
+                      <Check size={13} />
+                      确认移动
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>,
+            document.body
+          );
+        })()}
     </aside>
   );
 };

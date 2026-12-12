@@ -156,6 +156,8 @@ export interface VaultPayload {
   sidebar_device_order: Record<string, string[]>;
   sidebar_group_order: string[];
   sidebar_collapsed_groups: Record<string, boolean>;
+  sidebar_group_names?: Record<string, string>;
+  sidebar_device_groups?: Record<string, string>;
   fleet_node_meta: Record<string, unknown>;
   fleet_probe_targets: unknown[];
   fleet_order: string[];
@@ -436,6 +438,8 @@ export function collectLocalVaultPayload(
     sidebar_device_order: readJSONStorage<Record<string, string[]>>('wangcontrol_device_order_v1', {}),
     sidebar_group_order: readJSONStorage<string[]>('wangcontrol_group_order_v1', []),
     sidebar_collapsed_groups: readJSONStorage<Record<string, boolean>>('wangcontrol_collapsed_groups_v1', {}),
+    sidebar_group_names: readJSONStorage<Record<string, string>>('wangcontrol_group_names_v1', {}),
+    sidebar_device_groups: readJSONStorage<Record<string, string>>('wangcontrol_device_groups_v1', {}),
     fleet_node_meta: readJSONStorage<Record<string, unknown>>('wangcontrol_node_meta_v1', {}),
     fleet_probe_targets: readJSONStorage<unknown[]>('wangcontrol_probe_targets_v1', []),
     fleet_order: readJSONStorage<string[]>('wangcontrol_fleet_order_v1', []),
@@ -526,6 +530,14 @@ export function mergeVaultPayloads(local: VaultPayload, incoming: VaultPayload):
       ...(local.sidebar_collapsed_groups || {}),
       ...(incoming.sidebar_collapsed_groups || {}),
     },
+    sidebar_group_names: {
+      ...(local.sidebar_group_names || {}),
+      ...(incoming.sidebar_group_names || {}),
+    },
+    sidebar_device_groups: {
+      ...(local.sidebar_device_groups || {}),
+      ...(incoming.sidebar_device_groups || {}),
+    },
     fleet_node_meta: {
       ...(local.fleet_node_meta || {}),
       ...(incoming.fleet_node_meta || {}),
@@ -595,6 +607,12 @@ export function applyVaultPayload(payload: VaultPayload, currentSettings: AppSet
     localStorage.setItem('wangcontrol_device_order_v1', JSON.stringify(payload.sidebar_device_order || {}));
     localStorage.setItem('wangcontrol_group_order_v1', JSON.stringify(payload.sidebar_group_order || []));
     localStorage.setItem('wangcontrol_collapsed_groups_v1', JSON.stringify(payload.sidebar_collapsed_groups || {}));
+    if (payload.sidebar_group_names && typeof payload.sidebar_group_names === 'object') {
+      localStorage.setItem('wangcontrol_group_names_v1', JSON.stringify(payload.sidebar_group_names));
+    }
+    if (payload.sidebar_device_groups && typeof payload.sidebar_device_groups === 'object') {
+      localStorage.setItem('wangcontrol_device_groups_v1', JSON.stringify(payload.sidebar_device_groups));
+    }
     localStorage.setItem('wangcontrol_node_meta_v1', JSON.stringify(payload.fleet_node_meta || {}));
     if (Array.isArray(payload.fleet_probe_targets) && payload.fleet_probe_targets.length > 0) {
       localStorage.setItem('wangcontrol_probe_targets_v1', JSON.stringify(payload.fleet_probe_targets));
