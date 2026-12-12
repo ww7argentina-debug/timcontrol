@@ -95,10 +95,21 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 	isAMF := enc == "h264_amf" || enc == "hevc_amf"
 	useAMFCap := isAMF && hasAMFCapture && !opts.DisableAMFCapture
 
-	// Tight VBV buffer (bitrate/2) prevents huge single-keyframe bursts from spiking LAN/Wi-Fi TCP RTT.
-	bufSize := bitrate / 2
-	if bufSize < 1000 {
+	// Tight anti-burst VBV leaky bucket (200ms window, capped at 3500k = ~437 KB) prevents
+	// 1-second IDR keyframes from dumping megabyte bursts into Wi-Fi AP TX queues!
+	bufSize := bitrate / 5
+	if bufSize < 800 {
+		bufSize = 800
+	}
+	if bufSize > 3500 {
+		bufSize = 3500
+	}
+	if bufSize > bitrate {
 		bufSize = bitrate
+	}
+	maxRate := bitrate * 11 / 10
+	if maxRate < bitrate+200 {
+		maxRate = bitrate + 200
 	}
 
 	var args []string
@@ -168,7 +179,7 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 	}
 	args = append(args,
 		"-b:v", fmt.Sprintf("%dk", bitrate),
-		"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
+		"-maxrate", fmt.Sprintf("%dk", maxRate),
 		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
 	if enc == "h264_nvenc" || enc == "h264_amf" {

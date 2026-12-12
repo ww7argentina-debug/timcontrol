@@ -64,7 +64,7 @@ type Handler struct {
 	lastAckSeq  atomic.Uint32
 	lastSentSeq atomic.Uint32
 	lastSentAt  atomic.Int64
-	sentAtRing  [64]atomic.Int64
+	sentAtRing  [256]atomic.Int64
 	ackRTTMs    atomic.Int64
 	minAckRTTMs atomic.Int64
 	minAckRTTAt atomic.Int64
@@ -276,6 +276,13 @@ func (h *Handler) Run() {
 	h.cipher = sc
 	h.ctrlToken = config.RandomHex(24)
 	registerCtrlAttach(h.ctrlToken, h)
+	if h.transportTag == "LAN" {
+		// Cap LAN media socket SO_SNDBUF to 256 KB (~80ms at 25Mbps, full Gigabit capable)
+		// so Windows TCP auto-tuning never buffers 2-4 MB of stale frames during a Wi-Fi stall.
+		if wsTr, ok := h.transport.(*WSTransport); ok {
+			wsTr.SetLowLatencySendBuffer(256 * 1024)
+		}
+	}
 	log.Printf("[session:%s] E2EE session established!", h.transportTag)
 
 	// Step 1.5: For desktop hosts, gracefully take over from any previous active controller
@@ -370,6 +377,9 @@ func (h *Handler) serveCtrlTransport(tr Transport) {
 	okBytes, _ := json.Marshal(map[string]any{"type": "ctrl_attached", "ok": true})
 	if err := tr.WriteText(okBytes); err != nil {
 		return
+	}
+	if wsTr, ok := tr.(*WSTransport); ok {
+		wsTr.SetPriorityDSCP()
 	}
 
 	h.ctrlMu.Lock()
@@ -925,7 +935,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			return err
 		}
 		nowMs := now.UnixMilli()
-		h.sentAtRing[seq&63].Store(nowMs)
+		h.sentAtRing[seq&255].Store(nowMs)
 		h.lastSentSeq.Store(seq)
 		h.lastSentAt.Store(nowMs)
 		return nil
@@ -1042,7 +1052,7 @@ func (h *Handler) screenLoop() {
 								return
 							}
 							nowMs := time.Now().UnixMilli()
-							h.sentAtRing[seq&63].Store(nowMs)
+							h.sentAtRing[seq&255].Store(nowMs)
 							h.lastSentSeq.Store(seq)
 							h.lastSentAt.Store(nowMs)
 						}
@@ -1069,7 +1079,7 @@ func (h *Handler) screenLoop() {
 					return
 				}
 				nowMs := time.Now().UnixMilli()
-				h.sentAtRing[pkt.Seq&63].Store(nowMs)
+				h.sentAtRing[pkt.Seq&255].Store(nowMs)
 				h.lastSentSeq.Store(pkt.Seq)
 				h.lastSentAt.Store(nowMs)
 			}
@@ -1229,7 +1239,7 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 		if len(payload) >= 4 {
 			seq := binary.BigEndian.Uint32(payload[:4])
 			h.lastAckSeq.Store(seq)
-			if sentMs := h.sentAtRing[seq&63].Load(); sentMs > 0 {
+			if sentMs := h.sentAtRing[seq&255].Load(); sentMs > 0 {
 				nowMs := time.Now().UnixMilli()
 				rtt := nowMs - sentMs
 				if rtt >= 0 && rtt < 5000 {
@@ -1245,13 +1255,24 @@ func (h *Handler) dispatch(msgType byte, payload []byte) {
 						h.minAckRTTMs.Store(rtt)
 						h.minAckRTTAt.Store(nowMs)
 					} else if nowMs-minAt > 20000 {
-						// Gently refresh baseline every 20s in case the physical route latency permanently shifted
-						nextMin := (minRTT*3 + rtt) / 4
-						if nextMin > rtt {
-							nextMin = rtt
+						// Only refresh baseline upward when the link is NOT actively bloated;
+						// otherwise chronic Wi-Fi bufferbloat would drag minAckRTT up and blind ABR!
+						curSmooth := h.ackRTTMs.Load()
+						allowDrift := curSmooth-minRTT < 40
+						if h.transportTag == "LAN" && (rtt >= 40 || minRTT >= 25) {
+							allowDrift = false
 						}
-						h.minAckRTTMs.Store(nextMin)
-						h.minAckRTTAt.Store(nowMs)
+						if allowDrift {
+							nextMin := (minRTT*3 + rtt) / 4
+							if nextMin > rtt {
+								nextMin = rtt
+							}
+							if h.transportTag == "LAN" && nextMin > 25 {
+								nextMin = 25
+							}
+							h.minAckRTTMs.Store(nextMin)
+							h.minAckRTTAt.Store(nowMs)
+						}
 					}
 				}
 			}
@@ -2117,7 +2138,7 @@ func (h *Handler) drainH264Stream(enc *encoder.H264Stream, w, hgt uint16, dispId
 				return
 			}
 			nowMs := time.Now().UnixMilli()
-			h.sentAtRing[seq&63].Store(nowMs)
+			h.sentAtRing[seq&255].Store(nowMs)
 			h.lastSentSeq.Store(seq)
 			h.lastSentAt.Store(nowMs)
 		}

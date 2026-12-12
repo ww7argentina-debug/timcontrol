@@ -23,8 +23,10 @@ type abrController struct {
 	width            int
 	height           int
 	lastAdjustAt     time.Time
+	lastSampleAt     time.Time
 	dropTimes        []time.Time
 	highQueueSince   time.Time
+	queuePressure    time.Duration
 	cleanSince       time.Time
 	softCeilingKbps  int
 	softCeilingUntil time.Time
@@ -150,13 +152,11 @@ func (a *abrController) RecordDrop(now time.Time) (int, bool) {
 		a.lastStepUpAt = time.Time{}
 		a.dropTimes = a.dropTimes[:0]
 		a.highQueueSince = time.Time{}
+		a.queuePressure = 0
 		return a.currentKbps, true
 	}
 
 	minDrops := 2
-	if a.transportTag == "LAN" {
-		minDrops = 3
-	}
 	if len(a.dropTimes) < minDrops {
 		return a.currentKbps, false
 	}
@@ -175,14 +175,21 @@ func (a *abrController) RecordDrop(now time.Time) (int, bool) {
 	a.lastAdjustAt = now
 	a.dropTimes = a.dropTimes[:0]
 	a.highQueueSince = time.Time{}
+	a.queuePressure = 0
 	return a.currentKbps, true
 }
 
 // ObserveSample evaluates live queuing delay (ackRTT - minAckRTT) and in-flight depth to either
-// proactively shed bitrate during sustained bufferbloat OR smoothly recover bitrate when clear.
+// proactively shed bitrate during sustained/sawtooth Wi-Fi bufferbloat OR smoothly recover when clear.
 func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, inFlight, softLimit uint32) (int, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
+	var dt time.Duration
+	if !a.lastSampleAt.IsZero() && now.After(a.lastSampleAt) {
+		dt = now.Sub(a.lastSampleAt)
+	}
+	a.lastSampleAt = now
 
 	if ackRTTMs <= 0 || minRTTMs <= 0 {
 		return a.currentKbps, false
@@ -196,8 +203,10 @@ func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, i
 	sustainDur := 2500 * time.Millisecond
 	switch a.transportTag {
 	case "LAN":
-		queueHighMs = 120
-		sustainDur = 4000 * time.Millisecond
+		// Wired Gigabit LAN stays <10ms queue delay (0 false positives), while home Wi-Fi
+		// bufferbloat crosses 55ms immediately when 25-33Mbps bursts saturate the AP TX queue.
+		queueHighMs = 55
+		sustainDur = 2500 * time.Millisecond
 	case "Relay":
 		queueHighMs = 75
 		sustainDur = 2500 * time.Millisecond
@@ -207,14 +216,21 @@ func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, i
 		a.cleanSince = time.Time{}
 		if a.highQueueSince.IsZero() {
 			a.highQueueSince = now
-			return a.currentKbps, false
+			// Accumulate first tick only if we already had non-zero sawtooth pressure;
+			// otherwise start fresh so a lone transient spike never triggers immediate step-down.
+			if a.queuePressure == 0 {
+				return a.currentKbps, false
+			}
+		}
+		if dt > 0 {
+			a.queuePressure += dt
 		}
 		if a.currentKbps <= a.floorKbps {
 			return a.currentKbps, false
 		}
 
 		// Quick revert if a recent step-up caused immediate bufferbloat
-		if !a.lastStepUpAt.IsZero() && now.Sub(a.lastStepUpAt) < 10*time.Second && now.Sub(a.highQueueSince) >= 1500*time.Millisecond {
+		if !a.lastStepUpAt.IsZero() && now.Sub(a.lastStepUpAt) < 10*time.Second && a.queuePressure >= 1500*time.Millisecond {
 			failed := a.currentKbps
 			revert := a.lastStepUpFrom
 			if revert < a.floorKbps || revert >= failed {
@@ -232,10 +248,11 @@ func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, i
 			a.lastAdjustAt = now
 			a.lastStepUpAt = time.Time{}
 			a.highQueueSince = time.Time{}
+			a.queuePressure = 0
 			return a.currentKbps, true
 		}
 
-		if now.Sub(a.highQueueSince) >= sustainDur && now.Sub(a.lastAdjustAt) >= 6*time.Second {
+		if a.queuePressure >= sustainDur && now.Sub(a.lastAdjustAt) >= 5*time.Second {
 			next := roundBitrate100(float64(a.currentKbps) * 0.68)
 			if next < a.floorKbps {
 				next = a.floorKbps
@@ -244,14 +261,28 @@ func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, i
 				a.currentKbps = next
 				a.lastAdjustAt = now
 				a.highQueueSince = time.Time{}
+				a.queuePressure = 0
 				return a.currentKbps, true
 			}
 		}
 		return a.currentKbps, false
 	}
 
-	// Queue delay is healthy -> reset highQueue timer and evaluate gradual upward recovery
-	a.highQueueSince = time.Time{}
+	// Leaky-bucket decay: a single brief dip between Wi-Fi spikes no longer wipes out
+	// accumulated bufferbloat pressure, whereas genuinely clean queues drain back to 0 rapidly.
+	if a.queuePressure > 0 && dt > 0 {
+		decay := dt
+		if queueMs > queueHighMs/2 {
+			decay = dt / 3
+		}
+		a.queuePressure -= decay
+		if a.queuePressure <= 0 {
+			a.queuePressure = 0
+			a.highQueueSince = time.Time{}
+		}
+	} else if a.queuePressure == 0 {
+		a.highQueueSince = time.Time{}
+	}
 	a.pruneDropsLocked(now)
 
 	if a.currentKbps >= a.targetKbps {

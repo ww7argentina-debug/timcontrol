@@ -281,10 +281,11 @@ export class WebCodecsH264Decoder {
       }
       return;
     }
-    // Backpressure guard: if decodeQueueSize piles up (>= 14 frames behind on a burst or slow software
-    // fallback), skip waiting delta frames and wait for the next 1s IDR (throttling explicit keyframe
-    // requests to >= 3s so transient macOS VSync hiccups never trigger repeated encoder restarts!).
-    if (!isKeyframe && this.decoder.decodeQueueSize >= 14) {
+    // Backpressure guard: allow hardware decoders (e.g. Apple Silicon VideoToolbox) to absorb
+    // a 150ms Wi-Fi AWDL burst at 120fps (~18 frames arriving together) without dropping the
+    // entire remaining 1-second GOP; keep a tighter 10-frame guard for software fallback.
+    const maxDecodeQueue = this.preferSoftware ? 10 : 22;
+    if (!isKeyframe && this.decoder.decodeQueueSize >= maxDecodeQueue) {
       this.awaitingKeyframe = true;
       const now = performance.now();
       if (now - this.lastNeedKeyAt > 3000) {

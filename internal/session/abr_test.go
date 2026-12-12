@@ -65,9 +65,39 @@ func TestABRLANIgnoresMildJitter(t *testing.T) {
 	t0 := time.Now()
 	abr := newABRController("LAN", 25000, 3840, 2160, t0)
 
-	// 80ms jitter on LAN is below LAN 120ms threshold -> keep full 25Mbps!
-	abr.ObserveSample(t0.Add(7*time.Second), 85, 5, 6, 12)
-	if kbps, changed := abr.ObserveSample(t0.Add(15*time.Second), 85, 5, 6, 12); changed || kbps != 25000 {
+	// Mild 25ms LAN/Wi-Fi jitter (+20ms queue) stays well below LAN 55ms threshold -> keep full 25Mbps!
+	abr.ObserveSample(t0.Add(7*time.Second), 25, 5, 6, 12)
+	if kbps, changed := abr.ObserveSample(t0.Add(15*time.Second), 25, 5, 6, 12); changed || kbps != 25000 {
 		t.Fatalf("LAN should stay at 25000kbps under mild jitter, got (%d, %v)", kbps, changed)
+	}
+}
+
+func TestABRLANWiFiSawtoothStepsDown(t *testing.T) {
+	t0 := time.Now()
+	abr := newABRController("LAN", 25000, 1600, 1200, t0)
+
+	// Simulate sawtooth Wi-Fi bufferbloat under 120Hz gaming: 150ms spikes interleaved with brief 40ms dips.
+	samples := []struct {
+		sec    int
+		ackRTT int64
+	}{
+		{6, 150},
+		{7, 145},
+		{8, 42}, // brief dip in gray zone (37ms queue) should NOT wipe accumulated pressure
+		{9, 170},
+		{10, 190},
+	}
+	stepped := false
+	finalKbps := 25000
+	for _, s := range samples {
+		kbps, changed := abr.ObserveSample(t0.Add(time.Duration(s.sec)*time.Second), s.ackRTT, 5, 14, 12)
+		if changed {
+			stepped = true
+			finalKbps = kbps
+			break
+		}
+	}
+	if !stepped || finalKbps >= 25000 {
+		t.Fatalf("expected LAN Wi-Fi sawtooth bufferbloat to step down bitrate, got stepped=%v kbps=%d", stepped, finalKbps)
 	}
 }

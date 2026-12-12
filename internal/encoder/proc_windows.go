@@ -7,10 +7,14 @@ import (
 	"syscall"
 )
 
-const createNoWindowFlag = 0x08000000
+const (
+	createNoWindowFlag       = 0x08000000
+	aboveNormalPriorityClass = 0x00008000
+)
 
 // hideConsoleWindow prevents ffmpeg.exe from flashing a visible console window
-// when spawned inside an interactive Windows desktop session (Session 1+).
+// when spawned inside an interactive Windows desktop session (Session 1+),
+// and sets ABOVE_NORMAL priority so full-screen 100%-CPU games never starve capture/encode.
 func hideConsoleWindow(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
@@ -19,5 +23,5 @@ func hideConsoleWindow(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
-	cmd.SysProcAttr.CreationFlags |= createNoWindowFlag
+	cmd.SysProcAttr.CreationFlags |= createNoWindowFlag | aboveNormalPriorityClass
 }

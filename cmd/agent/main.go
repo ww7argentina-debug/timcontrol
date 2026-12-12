@@ -52,6 +52,9 @@ func main() {
 		updater.CleanOldBackups(selfExe)
 	}
 
+	// Keep remote control, Ping/Pong, and video forwarding responsive even under 100%-CPU games.
+	boostAgentProcessPriority()
+
 	if *workerMode {
 		if err := runDesktopWorker(*workerAddr, *workerToken); err != nil {
 			log.Fatalf("desktop worker error: %v", err)

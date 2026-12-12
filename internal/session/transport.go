@@ -63,6 +63,28 @@ func (w *WSTransport) Close() error {
 	return w.ws.Close()
 }
 
+// SetPriorityDSCP marks the underlying TCP socket with DSCP EF (Wi-Fi WMM Voice AC_VO)
+// so control-lane Ping/Pong, mouse/keyboard input, and terminal I/O jump ahead of bulk video on Wi-Fi routers.
+func (w *WSTransport) SetPriorityDSCP() {
+	if w == nil || w.ws == nil {
+		return
+	}
+	if tc, ok := w.ws.UnderlyingConn().(*net.TCPConn); ok {
+		setTCPPriorityDSCP(tc)
+	}
+}
+
+// SetLowLatencySendBuffer caps kernel SO_SNDBUF on local LAN video sockets so transient Wi-Fi
+// stalls cannot silently buffer megabytes of stale video frames inside the OS TCP stack.
+func (w *WSTransport) SetLowLatencySendBuffer(bytes int) {
+	if w == nil || w.ws == nil || bytes <= 0 {
+		return
+	}
+	if tc, ok := w.ws.UnderlyingConn().(*net.TCPConn); ok {
+		_ = tc.SetWriteBuffer(bytes)
+	}
+}
+
 // DataChannelTransport adapts a chunk-reassembled WebRTC RTCDataChannel to Transport.
 // WebRTC DataChannels have ~64KB SCTP message size limits across browsers, so we chunk large frames
 // with a tiny 9-byte header: [1B flags: bit0=binary, bit1=final][4B msgID][4B totalLen] + chunk bytes!
